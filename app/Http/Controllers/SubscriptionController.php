@@ -533,7 +533,7 @@ class SubscriptionController extends Controller
         }
 
         $transactionUtil = app(TransactionUtil::class);
-        $refCount = $transactionUtil->setAndGetReferenceCount('expense_payment');
+        $refCount = $transactionUtil->setAndGetReferenceCount('expense_payment', $transaction->business_id);
 
         TransactionPayment::create([
             'transaction_id' => $transaction->id,
@@ -549,7 +549,7 @@ class SubscriptionController extends Controller
             'checkout_request_id' => $payment->checkout_request_id,
             'mpesa_receipt_number' => $payment->mpesa_receipt_number,
             'mpesa_status' => $payment->transaction_status,
-            'payment_ref_no' => $transactionUtil->generateReferenceNumber('expense_payment', $refCount),
+            'payment_ref_no' => $transactionUtil->generateReferenceNumber('expense_payment', $refCount, $transaction->business_id),
             'account_id' => TransactionPayment::resolveDefaultAccountId('mpesa', $transaction->location_id, $transaction->business_id, $transaction->type),
         ]);
 
