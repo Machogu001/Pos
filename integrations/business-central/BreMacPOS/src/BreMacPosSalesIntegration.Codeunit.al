@@ -69,25 +69,21 @@ codeunit 50243 "BreMac POS Sales Integration"
     end;
 
     /// <summary>
-    /// Authorizes and registers a reprint of a posted sales invoice before
-    /// POS requests a fresh rendered PDF, so fields such as "No. Printed"
-    /// contain the newly assigned copy number. Raise an Error from the
-    /// OnBeforeAuthorizePostedInvoiceReprint
+    /// Authorizes a reprint before POS renders the report. The report's
+    /// standard "Sales Inv.-Printed" processing increments "No. Printed";
+    /// incrementing it here as well causes one copy number to be skipped.
+    /// Raise an Error from the OnBeforeAuthorizePostedInvoiceReprint
     /// subscriber (or from a "Sales Inv.-Printed" subscriber) to refuse the
     /// reprint; the POS then shows the error and prints nothing.
     /// </summary>
     procedure AuthorizePostedInvoiceReprint(InvoiceId: Text): Text
     var
         SalesInvoiceHeader: Record "Sales Invoice Header";
-        SalesInvPrinted: Codeunit "Sales Inv.-Printed";
         Response: JsonObject;
         ResponseText: Text;
     begin
         FindPostedInvoiceById(InvoiceId, SalesInvoiceHeader);
         OnBeforeAuthorizePostedInvoiceReprint(SalesInvoiceHeader);
-        // Registers the print exactly like the posted invoice Print action:
-        // increments "No. Printed" and runs the standard print subscribers.
-        SalesInvPrinted.Run(SalesInvoiceHeader);
         Response.Add('success', true);
         Response.Add('id', Format(SalesInvoiceHeader.SystemId));
         Response.Add('number', SalesInvoiceHeader."No.");

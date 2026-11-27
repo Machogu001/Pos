@@ -64,6 +64,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Razorpay\Api\Api;
 use Stripe\Charge;
@@ -1026,7 +1027,7 @@ class SellPosController extends Controller
                     //With BC enabled and the sale synced, stay in POS and print
                     //the BC report through the in-page browser print dialog
                     //instead of opening the public invoice page.
-                    $bc_print_url = $this->businessCentralInvoiceUrl((int) $business_id, (int) $transaction->id);
+                    $bc_print_url = $this->businessCentralInvoiceUrl((int) $business_id, (int) $transaction->id, true);
                     if (! empty($bc_print_url)) {
                         return redirect()
                             ->action([\App\Http\Controllers\SellController::class, 'index'])
@@ -1075,7 +1076,18 @@ class SellPosController extends Controller
                 }
 
                 if ($print_invoice) {
-                    $receipt = $this->receiptContent($business_id, $input['location_id'], $transaction->id, null, false, true, $invoice_layout_id);
+                    $receipt = $this->receiptContent(
+                        $business_id,
+                        $input['location_id'],
+                        $transaction->id,
+                        null,
+                        false,
+                        true,
+                        $invoice_layout_id,
+                        false,
+                        null,
+                        $input['status'] === 'final'
+                    );
                 }
 
                 $output = ['success' => 1, 'msg' => $msg, 'receipt' => $receipt];
@@ -1191,7 +1203,8 @@ class SellPosController extends Controller
         $from_pos_screen = true,
         $invoice_layout_id = null,
         $is_delivery_note = false,
-        $design_override = null
+        $design_override = null,
+        $initial_bc_print = false
     ) {
         $output = ['is_enabled' => false,
             'print_type' => 'browser',
@@ -1247,7 +1260,11 @@ class SellPosController extends Controller
 
         //Prefer the Business Central posted invoice report layout when available.
         if ($receipt_printer_type != 'printer') {
-            $bc_invoice_url = $this->businessCentralInvoiceUrl((int) $business_id, (int) $transaction_id);
+            $bc_invoice_url = $this->businessCentralInvoiceUrl(
+                (int) $business_id,
+                (int) $transaction_id,
+                $initial_bc_print
+            );
             if (!empty($bc_invoice_url)) {
                 $output['bc_invoice_url'] = $bc_invoice_url;
             }
@@ -1271,7 +1288,11 @@ class SellPosController extends Controller
      * Returns the secure print URL of the posted Business Central invoice
      * when the integration is enabled and the sale is synced, else null.
      */
-    private function businessCentralInvoiceUrl(int $business_id, int $transaction_id): ?string
+    private function businessCentralInvoiceUrl(
+        int $business_id,
+        int $transaction_id,
+        bool $initial_print = false
+    ): ?string
     {
         try {
             if (!app(BusinessCentralSyncService::class)->enabledFor($business_id)) {
@@ -1285,9 +1306,25 @@ class SellPosController extends Controller
                 ->whereNotNull('bc_id')
                 ->exists();
 
-            return $has_synced_invoice
-                ? route('sell.printBusinessCentralInvoice', ['transaction_id' => $transaction_id])
-                : null;
+            if (! $has_synced_invoice) {
+                return null;
+            }
+
+            if ($initial_print) {
+                return URL::temporarySignedRoute(
+                    'sell.printBusinessCentralInvoice',
+                    now()->addMinutes(15),
+                    [
+                        'transaction_id' => $transaction_id,
+                        'initial_print' => 1,
+                        'format' => 'html',
+                    ]
+                );
+            }
+
+            return route('sell.printBusinessCentralInvoice', [
+                'transaction_id' => $transaction_id,
+            ]);
         } catch (\Throwable $e) {
             \Log::warning('Could not resolve Business Central invoice print URL.', [
                 'transaction_id' => $transaction_id,
@@ -2083,6 +2120,20 @@ class SellPosController extends Controller
                 }
 
                 if ($request->input('is_save_and_print') == 1) {
+                    if (($input['status'] ?? null) === 'final' && $status_before !== 'final') {
+                        $bc_print_url = $this->businessCentralInvoiceUrl(
+                            (int) $business_id,
+                            (int) $transaction->id,
+                            true
+                        );
+                        if (! empty($bc_print_url)) {
+                            return redirect()
+                                ->action([\App\Http\Controllers\SellController::class, 'index'])
+                                ->with('status', ['success' => 1, 'msg' => trans('sale.pos_sale_updated')])
+                                ->with('bc_print_url', $bc_print_url);
+                        }
+                    }
+
                     $url = $this->transactionUtil->getInvoiceUrl($id, $business_id);
 
                     return redirect()->to($url . '?print_on_load=true');
@@ -2105,7 +2156,18 @@ class SellPosController extends Controller
                 } elseif ($input['status'] == 'final') {
                     $msg = trans('sale.pos_sale_updated');
                     if (!$is_direct_sale && $can_print_invoice) {
-                        $receipt = $this->receiptContent($business_id, $input['location_id'], $transaction->id, null, false, true, $invoice_layout_id);
+                        $receipt = $this->receiptContent(
+                            $business_id,
+                            $input['location_id'],
+                            $transaction->id,
+                            null,
+                            false,
+                            true,
+                            $invoice_layout_id,
+                            false,
+                            null,
+                            $status_before !== 'final'
+                        );
                     } else {
                         $receipt = '';
                     }
@@ -2649,12 +2711,16 @@ class SellPosController extends Controller
         try {
             $settings = AdminSetting::firstOrFail();
             $client = new BusinessCentralClient($settings);
+            $is_initial_print = $request->boolean('initial_print')
+                && URL::hasValidSignature($request);
 
             //No fallback to another report or the Print/Send API layout:
             //if BC refuses (e.g. the user lacks reprint permission), the BC
             //error is surfaced instead of printing a different document.
-            if ($client->hasSalesCodeunit()) {
+            if ($client->hasSalesCodeunit() && ! $is_initial_print) {
                 $pdf = $client->reprintSalesInvoiceReportPdf($mapping->bc_id);
+            } elseif ($client->hasSalesCodeunit()) {
+                $pdf = $client->salesInvoiceReportPdf($mapping->bc_id);
             } else {
                 //Standard API path: no caching, so BC re-checks read permission
                 //on every print.
@@ -3407,7 +3473,18 @@ class SellPosController extends Controller
 
             DB::commit();
 
-            $receipt = $this->receiptContent($business_id, $transaction->location_id, $transaction->id);
+            $receipt = $this->receiptContent(
+                $business_id,
+                $transaction->location_id,
+                $transaction->id,
+                null,
+                false,
+                true,
+                null,
+                false,
+                null,
+                true
+            );
 
             $output = [
                 'success' => 1,

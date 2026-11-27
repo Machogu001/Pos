@@ -388,7 +388,9 @@ function __sum_stock(table, class_name, label_direction = 'right') {
 //non-integrated receipt printing. On BC refusal (e.g. missing reprint
 //permission) the BC error is shown and nothing else is printed.
 function __print_bc_invoice(bc_invoice_url) {
-    var url = bc_invoice_url + (bc_invoice_url.indexOf('?') === -1 ? '?' : '&') + 'format=html';
+    var url = /[?&]format=html(?:&|$)/.test(bc_invoice_url)
+        ? bc_invoice_url
+        : bc_invoice_url + (bc_invoice_url.indexOf('?') === -1 ? '?' : '&') + 'format=html';
     //Rendering can take a while on the BC side; show progress so the user
     //knows the print dialog is on its way.
     var progress_toast = typeof toastr !== 'undefined'

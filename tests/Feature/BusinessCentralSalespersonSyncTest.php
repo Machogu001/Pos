@@ -680,6 +680,12 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             $resolveUrl->invoke($controller, $business->id, 4242)
         );
 
+        $initial_print_url = $resolveUrl->invoke($controller, $business->id, 4242, true);
+        $initial_print_request = \Illuminate\Http\Request::create($initial_print_url);
+        $this->assertTrue(\Illuminate\Support\Facades\URL::hasValidSignature($initial_print_request));
+        $this->assertSame('1', $initial_print_request->query('initial_print'));
+        $this->assertSame('html', $initial_print_request->query('format'));
+
         // Disabled integration must never route printing through BC.
         AdminSetting::first()->update(['business_central_enabled' => false]);
         $this->assertNull($resolveUrl->invoke($controller, $business->id, 4242));
@@ -745,7 +751,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         });
     }
 
-    public function test_invoice_reprint_is_registered_before_a_fresh_report_is_rendered(): void
+    public function test_invoice_reprint_is_authorized_before_a_fresh_report_is_rendered(): void
     {
         $this->configureIntegration();
         $settings = AdminSetting::first();

@@ -225,9 +225,8 @@ class BusinessCentralClient
     }
 
     /**
-     * Asks BC to authorize and register a reprint of a posted invoice without
-     * rendering the report again. BC enforces its reprint rules and increments
-     * the invoice's "No. Printed" counter; a refusal throws.
+     * Asks BC to authorize a reprint without rendering the report. The report
+     * render registers the print and increments "No. Printed" exactly once.
      */
     public function authorizeSalesInvoiceReprint(string $invoiceId): array
     {
@@ -239,8 +238,8 @@ class BusinessCentralClient
     }
 
     /**
-     * Registers the reprint in BC before rendering a fresh PDF so report
-     * fields such as "No. Printed" contain the newly assigned copy number.
+     * Authorizes the reprint in BC before rendering a fresh PDF. Rendering the
+     * report performs the standard print registration exactly once.
      */
     public function reprintSalesInvoiceReportPdf(string $invoiceId): string
     {
