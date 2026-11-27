@@ -1,0 +1,363 @@
+/* Admin dashboard styles extracted from resources/views/admin/dashboard.blade.php */
+
+/* Reuse the polished subscriptions styles so dashboard fits consistently */
+.bg-gradient-primary {
+    background: linear-gradient(
+        135deg,
+        rgba(var(--bs-primary-rgb, 13, 110, 253), 1),
+        rgba(var(--bs-primary-rgb, 13, 110, 253), 0.75)
+    ) !important;
+}
+
+.bg-gradient-success {
+    background: linear-gradient(
+        135deg,
+        rgba(var(--bs-success-rgb, 25, 135, 84), 1),
+        rgba(var(--bs-success-rgb, 25, 135, 84), 0.75)
+    ) !important;
+}
+
+.bg-gradient-warning {
+    background: linear-gradient(
+        135deg,
+        rgba(var(--bs-warning-rgb, 255, 193, 7), 1),
+        rgba(var(--bs-warning-rgb, 255, 193, 7), 0.75)
+    ) !important;
+}
+
+.bg-gradient-danger {
+    background: linear-gradient(
+        135deg,
+        rgba(var(--bs-danger-rgb, 220, 53, 69), 1),
+        rgba(var(--bs-danger-rgb, 220, 53, 69), 0.75)
+    ) !important;
+}
+
+.card {
+    transition: all 0.3s ease;
+    border: none !important;
+    border-radius: 0.5rem;
+}
+
+.card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 .75rem 1.5rem rgba(0, 0, 0, .08) !important;
+}
+
+.card-body { padding: 1.25rem; }
+
+.table {
+    border-collapse: separate;
+    border-spacing: 0;
+}
+
+.table th {
+    font-weight: 600;
+    font-size: 0.875rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: #6c757d;
+    border-top: none;
+    background-color: #f8f9fc;
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    padding: .75rem 1rem;
+}
+
+.table td { vertical-align: middle; border-top: 1px solid #f3f4f6; padding: .6rem 1rem; }
+
+.table tbody tr { transition: all 0.18s ease; }
+.table tbody tr:hover { background-color: #f8f9fc; }
+
+.btn { transition: all 0.2s ease; border-radius: 0.5rem; font-weight: 500; }
+.btn:hover { transform: translateY(-1px); box-shadow: 0 0.25rem 0.5rem rgba(0,0,0,0.08); }
+
+.btn-sm { padding: 0.375rem 0.75rem; font-size: 0.875rem; }
+
+.form-control, .form-select { border-radius: 0.5rem; border: 1px solid var(--bs-border-color, #e3e6f0); transition: all 0.2s ease; }
+.form-control:focus, .form-select:focus { border-color: rgba(var(--bs-primary-rgb, 13, 110, 253), 1); box-shadow: 0 0 0 0.15rem rgba(var(--bs-primary-rgb, 13, 110, 253), 0.12); }
+
+.modal-content { border-radius: 1rem; border: none; box-shadow: 0 1rem 3rem rgba(0,0,0,0.14); }
+.modal-header { border-bottom: 1px solid #f3f4f6; border-radius: 1rem 1rem 0 0; background-color: #f8f9fc; }
+.modal-footer { border-top: 1px solid #f3f4f6; border-radius: 0 0 1rem 1rem; background-color: #f8f9fc; }
+
+.alert { border-radius: 0.75rem; border: none; }
+
+@media (max-width: 768px) {
+    .card-body { padding: 1rem !important; }
+    .table-responsive { font-size: 0.9rem; }
+    .btn { font-size: 0.9rem; padding: 0.375rem 0.75rem; }
+    .container-fluid { padding-left: 1rem !important; padding-right: 1rem !important; }
+}
+
+/* Small helper: ensure the stats cards align with subscriptions sizing */
+.card .card-body .h2, .card .card-body h2 { font-size: 1.6rem; }
+
+/* Keep ajax form overlay */
+.ajax-form { position: relative; }
+.form-disabled-overlay { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background-color: rgba(255, 255, 255, 0.7); display: none; z-index: 100; border-radius: 0.375rem; }
+.ajax-form.loading .form-disabled-overlay { display: block; }
+
+/* Dashboard-specific tweaks */
+.stats-card { min-height: 110px; display: flex; align-items: center; }
+.stats-card h6 { font-size: 0.85rem; margin-bottom: 0.25rem; }
+.stats-card h2 { font-size: 1.6rem; margin: 0; }
+
+/* Cap tables inside dashboard cards so very long lists don't push the page too far */
+.card .table-responsive { max-height: 260px; overflow: auto; }
+.table td, .table th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Make payroll tax bands editor fully visible and allow wrapping there */
+/* The general card table max-height remains for long lists, but the band editor
+   should expand so users can view and edit bands comfortably. */
+#bandEditor .table-responsive {
+    max-height: none !important;
+    overflow: visible !important;
+}
+#bandEditor .table {
+    table-layout: auto; /* allow columns to size naturally for inputs */
+    width: 100%;
+}
+#bandEditor .table td,
+#bandEditor .table th {
+    white-space: normal !important; /* allow wrapping for better visibility */
+    overflow: visible !important;
+    text-overflow: initial !important;
+}
+
+/* Ensure the band editor card/container doesn't clip its content */
+#bandEditor .card {
+    overflow: visible !important;
+}
+
+/* Make inputs in the bands table expand to available column width */
+#bandsTable input.form-control {
+    width: 100% !important;
+    box-sizing: border-box !important;
+    min-width: 80px;
+}
+
+/* Provide a reasonable large max-height fallback with internal scroll if page constraints force it */
+@media (min-width: 768px) {
+    #bandEditor .table-responsive {
+        max-height: 600px !important;
+        overflow: auto !important;
+    }
+}
+
+/* Slight separation between sidebar and main on wide screens */
+@media (min-width: 992px) {
+    body:not(.sidebar-collapse) main { padding-left: 0.5rem; }
+}
+
+/* Dashboard wrapper: keep main dashboard centered and padded so content
+   doesn't sit flush to the left (helps on wide layouts with sidebars). */
+.dashboard-wrapper {
+    width: 100%;
+    /* Adaptive width: grows with viewport but stays readable on very wide screens */
+    max-width: clamp(960px, 96vw, 1600px);
+    margin-left: auto !important;
+    margin-right: auto !important;
+    /* Adaptive padding: smaller on mobile, comfortable on desktop */
+    padding-left: clamp(0.75rem, 2vw, 1.25rem) !important;
+    padding-right: clamp(0.75rem, 2vw, 1.25rem) !important;
+}
+
+@media (max-width: 768px) {
+    .dashboard-wrapper {
+        max-width: 100%;
+    }
+}
+
+/* Settings form readability */
+.settings-form .form-label {
+    margin-bottom: 0.25rem;
+}
+
+.settings-form small.text-muted {
+    display: block;
+    margin-top: 0.25rem;
+    line-height: 1.25;
+}
+
+.settings-form .input-group-text {
+    font-weight: 500;
+}
+
+/* If you have a sidebar and need a custom offset, uncomment and adjust
+   the rule below. The default behavior centers the dashboard. */
+/*
+@media (min-width: 1200px) {
+    body:not(.sidebar-collapse) .dashboard-wrapper {
+        margin-left: 60px; // adjust to your sidebar width if needed
+    }
+}
+*/
+
+/* RESPONSIVE IMPROVEMENTS */
+/* Ensure proper dashboard sizing (avoid breaking global containers) */
+.dashboard-wrapper {
+    max-width: 100%;
+    overflow-x: hidden;
+}
+
+/* Fix header banner responsiveness */
+@media (max-width: 768px) {
+    .bg-gradient-primary .row {
+        text-align: center;
+    }
+    
+    .bg-gradient-primary .text-md-end {
+        text-align: center !important;
+        margin-top: 1rem;
+    }
+    
+    .card-body { padding: 1rem !important; }
+    .table-responsive { font-size: 0.9rem; }
+    .btn { font-size: 0.9rem; padding: 0.375rem 0.75rem; }
+    .container-fluid { padding-left: 1rem !important; padding-right: 1rem !important; }
+}
+
+/* Ensure cards don't overflow */
+.card {
+    min-width: 0; /* Prevent flexbox overflow */
+    word-wrap: break-word;
+}
+
+/* Fix table responsiveness */
+.table-responsive {
+    -webkit-overflow-scrolling: touch;
+}
+
+/* Ensure form elements don't overflow */
+.form-select, 
+.form-control {
+    max-width: 100%;
+}
+
+/* Fix stats cards on mobile */
+@media (max-width: 576px) {
+    .col-6 {
+        padding-left: 0.25rem;
+        padding-right: 0.25rem;
+    }
+    
+    .stats-card .card-body {
+        padding: 0.75rem !important;
+    }
+    
+    .stats-card h2 {
+        font-size: 1.3rem !important;
+    }
+}
+
+/* Ensure settings form fits */
+.settings-form .row {
+    margin-left: -0.5rem;
+    margin-right: -0.5rem;
+}
+
+.settings-form .col-md-4,
+.settings-form .col-md-6,
+.settings-form .col-md-3 {
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+}
+
+/* Fix band editor table */
+#bandsTable {
+    min-width: 300px;
+}
+
+#bandsTable input {
+    min-width: 80px;
+}
+
+/* Ensure modal doesn't break layout */
+.modal {
+    z-index: 1060;
+}
+
+/* Fix button groups on small screens */
+.btn-group {
+    flex-wrap: wrap;
+}
+
+@media (max-width: 768px) {
+    .btn-group .btn {
+        margin-bottom: 0.25rem;
+    }
+}
+
+/* Ensure proper spacing in tables */
+.table td, .table th {
+    padding: 0.75rem 0.5rem;
+}
+
+/* Fix form elements in tables */
+.table .form-select,
+.table .form-control {
+    min-width: 120px;
+}
+
+/* Ensure gradient backgrounds don't cause overflow */
+.bg-gradient-primary,
+.bg-gradient-success,
+.bg-gradient-warning,
+.bg-gradient-danger {
+    background-clip: border-box;
+}
+
+/* Native toast styles */
+.native-toast {
+    position: fixed;
+    top: 1rem;
+    right: 1rem;
+    z-index: 9999;
+    min-width: 300px;
+    max-width: 500px;
+    border-radius: 0.75rem;
+    box-shadow: 0 0.5rem 1rem rgba(0, 0, 0, 0.15);
+    transform: translateX(100%);
+    transition: all 0.3s ease;
+    opacity: 0;
+}
+
+.native-toast.show {
+    transform: translateX(0);
+    opacity: 1;
+}
+
+.native-toast-success {
+    background-color: var(--bs-success, #10b981);
+    color: white;
+}
+
+.native-toast-error {
+    background-color: var(--bs-danger, #ef4444);
+    color: white;
+}
+
+.native-toast-content {
+    padding: 1rem 1.25rem;
+    display: flex;
+    align-items: center;
+    font-weight: 500;
+    font-size: 0.95rem;
+}
+
+.native-toast-close {
+    background: none;
+    border: none;
+    color: inherit;
+    margin-left: auto;
+    padding: 0.25rem;
+    cursor: pointer;
+    opacity: 0.7;
+    transition: opacity 0.2s ease;
+}
+
+.native-toast-close:hover {
+    opacity: 1;
+}
