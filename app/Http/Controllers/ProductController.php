@@ -76,6 +76,10 @@ class ProductController extends Controller
             //Filter by location
             $location_id = request()->get('location_id', null);
             $permitted_locations = auth()->user()->permitted_locations();
+            $has_location_filter = ! empty($location_id) && $location_id != 'none';
+            $can_access_location = $has_location_filter
+                && ($permitted_locations == 'all' || in_array($location_id, $permitted_locations));
+            $selected_location_id = $can_access_location ? (int) $location_id : null;
 
             $query = Product::with(['media'])
                 ->leftJoin('brands', 'products.brand_id', '=', 'brands.id')
@@ -84,9 +88,11 @@ class ProductController extends Controller
                 ->leftJoin('categories as c2', 'products.sub_category_id', '=', 'c2.id')
                 ->leftJoin('tax_rates', 'products.tax', '=', 'tax_rates.id')
                 ->join('variations as v', 'v.product_id', '=', 'products.id')
-                ->leftJoin('variation_location_details as vld', function ($join) use ($permitted_locations) {
+                ->leftJoin('variation_location_details as vld', function ($join) use ($permitted_locations, $selected_location_id) {
                     $join->on('vld.variation_id', '=', 'v.id');
-                    if ($permitted_locations != 'all') {
+                    if (! empty($selected_location_id)) {
+                        $join->where('vld.location_id', $selected_location_id);
+                    } elseif ($permitted_locations != 'all') {
                         $join->whereIn('vld.location_id', $permitted_locations);
                     }
                 })
@@ -94,10 +100,12 @@ class ProductController extends Controller
                 ->where('products.business_id', $business_id)
                 ->where('products.type', '!=', 'modifier');
 
-            if (! empty($location_id) && $location_id != 'none') {
-                if ($permitted_locations == 'all' || in_array($location_id, $permitted_locations)) {
-                    $query->whereHas('product_locations', function ($query) use ($location_id) {
-                        $query->where('product_locations.location_id', '=', $location_id);
+            if ($has_location_filter) {
+                if (! $can_access_location) {
+                    $query->whereRaw('1 = 0');
+                } else {
+                    $query->whereHas('product_locations', function ($query) use ($selected_location_id) {
+                        $query->where('product_locations.location_id', '=', $selected_location_id);
                     });
                 }
             } elseif ($location_id == 'none') {
@@ -196,8 +204,13 @@ class ProductController extends Controller
             return Datatables::of($products)
                 ->addColumn(
                     'product_locations',
-                    function ($row) {
-                        return $row->product_locations->implode('name', ', ');
+                    function ($row) use ($selected_location_id) {
+                        $locations = $row->product_locations;
+                        if (! empty($selected_location_id)) {
+                            $locations = $locations->where('id', $selected_location_id);
+                        }
+
+                        return $locations->implode('name', ', ');
                     }
                 )
                 ->editColumn('category', '{{$category}} @if(!empty($sub_category))<br/> -- {{$sub_category}}@endif')
