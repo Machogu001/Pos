@@ -132,6 +132,7 @@ The command exits successfully without contacting BC when the integration is dis
 | Vendor number and details | POS supplier and vendor mapping |
 | Salesperson/purchaser ID and code | Imported salesperson available for POS user mapping |
 | POS transaction creator | Mapped BC salesperson on the sales invoice |
+| POS cashier's full name | "Your Reference" on the BC order and posted invoice |
 | Location GUID/code | Configured POS branch/location mapping |
 | Remaining Item Ledger Entry quantity | POS branch quantity available |
 | POS invoice number | BC external document number |

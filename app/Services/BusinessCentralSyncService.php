@@ -373,6 +373,9 @@ class BusinessCentralSyncService
                         'salespersonCode' => $salesperson->code,
                         'locationCode' => $locationMapping->bc_location_code,
                         'allocateItemTracking' => $this->allocatesItemTracking(),
+                        // The cashier's name lands in BC's "Your Reference"
+                        // so every posted document links back to the POS user.
+                        'posUserName' => trim((string) optional(User::find($transaction->created_by))->user_full_name),
                         'lines' => $linePayloads,
                     ]);
                 } catch (ConnectionException $connectionError) {

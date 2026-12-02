@@ -284,6 +284,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         LocationCode: Code[10];
         AllocateTracking: Boolean;
         BranchCode: Text;
+        PosUserName: Text;
         PostingDate: Date;
         SalespersonCode: Code[20];
     begin
@@ -294,6 +295,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         LocationCode := CopyStr(GetRequiredText(Payload, 'locationCode'), 1, MaxStrLen(LocationCode));
         PostingDate := GetRequiredDate(Payload, 'postingDate');
         AllocateTracking := GetOptionalBoolean(Payload, 'allocateItemTracking');
+        PosUserName := GetOptionalText(Payload, 'posUserName');
         Lines := GetRequiredArray(Payload, 'lines');
 
         Customer.Get(CustomerNumber);
@@ -324,6 +326,10 @@ codeunit 50603 "BreMac POS Sales Integration"
         SalesHeader.Validate("Salesperson Code", SalespersonCode);
         SalesHeader.Validate("Location Code", LocationCode);
         SalesHeader."Location Code" := LocationCode;
+        // The POS cashier's name travels on "Your Reference" so every posted
+        // document links back to the user who made the sale.
+        if PosUserName <> '' then
+            SalesHeader.Validate("Your Reference", CopyStr(PosUserName, 1, MaxStrLen(SalesHeader."Your Reference")));
         ApplyBranchCodeToHeader(SalesHeader, BranchCode);
         SalesHeader.Ship := true;
         SalesHeader.Invoice := true;

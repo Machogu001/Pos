@@ -952,6 +952,8 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         ]);
         BusinessCentralSyncService::$salePostStatusToken = 'statustoken1';
         $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($makeSale('SNV0200')));
+        // The cashier's name rides along so BC links the document to them.
+        Http::assertSent(fn ($request) => str_contains($request->body(), 'posUserName'));
         $status = BusinessCentralSyncService::salePostStatus('statustoken1');
         $this->assertSame('done', $status['state']);
         $this->assertSame(1, $status['line_count']);
