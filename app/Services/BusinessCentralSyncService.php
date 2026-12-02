@@ -18,6 +18,7 @@ use App\User;
 use App\VariationLocationDetails;
 use App\Utils\ProductUtil;
 use Carbon\Carbon;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -53,6 +54,13 @@ class BusinessCentralSyncService
     protected float $lastStepFractionReportAt = 0.0;
 
     protected bool $forceFullSync = false;
+
+    /**
+     * Cache token under which the current sale posting reports live status,
+     * polled by the POS page while the cashier waits. Static so the finalize
+     * request can hand it to whichever service instance performs the sync.
+     */
+    public static ?string $salePostStatusToken = null;
 
     protected ?AdminSetting $settings;
 
@@ -261,6 +269,33 @@ class BusinessCentralSyncService
         $this->reportSyncProgress(['progress' => (int) round($progress)]);
     }
 
+    /**
+     * Live status of one sale posting, shown on the POS page so cashiers see
+     * what Business Central is doing instead of a silent spinner.
+     */
+    public static function salePostStatus(string $token): array
+    {
+        $token = preg_replace('/[^A-Za-z0-9_\-]/', '', $token);
+        $status = $token === '' ? null : Cache::get('bc_sale_post_status_'.$token);
+
+        return is_array($status) && ! empty($status) ? $status : ['state' => 'idle'];
+    }
+
+    protected function reportSalePostStatus(array $attributes): void
+    {
+        $token = preg_replace('/[^A-Za-z0-9_\-]/', '', (string) self::$salePostStatusToken);
+        if ($token === '') {
+            return;
+        }
+        try {
+            $key = 'bc_sale_post_status_'.$token;
+            $attributes['updated_at'] = now()->toDateTimeString();
+            Cache::put($key, array_merge((array) Cache::get($key, []), $attributes), now()->addMinutes(15));
+        } catch (Throwable $e) {
+            // Status display must never break the sale itself.
+        }
+    }
+
     public function syncSale(Transaction $transaction): bool
     {
         if (! $this->enabledFor((int) $transaction->business_id)
@@ -276,6 +311,11 @@ class BusinessCentralSyncService
         }
 
         try {
+            $this->reportSalePostStatus([
+                'state' => 'preparing',
+                'step' => 'Checking the Business Central branch, customer, and salesperson',
+                'started_at' => now()->toDateTimeString(),
+            ]);
             $locationMapping = BusinessCentralLocationMapping::where('business_id', $transaction->business_id)
                 ->where('pos_location_id', $transaction->location_id)
                 ->where('enabled', true)
@@ -318,21 +358,47 @@ class BusinessCentralSyncService
             }
 
             if ($client->hasSalesCodeunit()) {
-                $posted = $client->postSale([
-                    'externalDocumentNumber' => (string) $transaction->invoice_no,
-                    'customerNumber' => $customerNumber,
-                    'postingDate' => $invoiceDate,
-                    'salespersonCode' => $salesperson->code,
-                    'locationCode' => $locationMapping->bc_location_code,
-                    'allocateItemTracking' => $this->allocatesItemTracking(),
-                    'lines' => $linePayloads,
+                $this->reportSalePostStatus([
+                    'state' => 'posting',
+                    'step' => $this->allocatesItemTracking()
+                        ? 'Business Central is allocating lot numbers and posting'
+                        : 'Business Central is posting the sale',
+                    'line_count' => count($linePayloads),
                 ]);
+                try {
+                    $posted = $client->postSale([
+                        'externalDocumentNumber' => (string) $transaction->invoice_no,
+                        'customerNumber' => $customerNumber,
+                        'postingDate' => $invoiceDate,
+                        'salespersonCode' => $salesperson->code,
+                        'locationCode' => $locationMapping->bc_location_code,
+                        'allocateItemTracking' => $this->allocatesItemTracking(),
+                        'lines' => $linePayloads,
+                    ]);
+                } catch (ConnectionException $connectionError) {
+                    // BC keeps processing when the HTTP connection times out;
+                    // treat the posting as done when the invoice exists so a
+                    // slow posting never cancels an actually posted sale.
+                    $this->reportSalePostStatus([
+                        'state' => 'posting',
+                        'step' => 'Connection interrupted; verifying whether Business Central posted the sale',
+                    ]);
+                    $posted = $this->findPostedInvoiceByExternalNumber($client, $externalNumber);
+                    if ($posted === null) {
+                        throw $connectionError;
+                    }
+                }
                 $mapping->update([
                     'bc_id' => $posted['id'] ?? null,
                     'bc_number' => $posted['number'] ?? null,
                     'status' => 'synced',
                     'last_error' => null,
                     'last_synced_at' => now(),
+                ]);
+                $this->reportSalePostStatus([
+                    'state' => 'done',
+                    'step' => 'Posted as '.($posted['number'] ?? 'a Business Central invoice'),
+                    'invoice_number' => $posted['number'] ?? null,
                 ]);
 
                 return true;
@@ -421,8 +487,36 @@ class BusinessCentralSyncService
             }
             $mapping->update(['status' => 'failed', 'last_error' => mb_substr($e->getMessage(), 0, 65535)]);
             $this->recordFailure($e);
+            $this->reportSalePostStatus([
+                'state' => 'failed',
+                'step' => mb_substr(trim(strip_tags($e->getMessage())), 0, 300),
+            ]);
             throw $e;
         }
+    }
+
+    /**
+     * Resolves the posted, non-draft invoice carrying the sale's external
+     * document number; used to recover when the posting response was lost.
+     */
+    protected function findPostedInvoiceByExternalNumber(BusinessCentralClient $client, string $externalNumber): ?array
+    {
+        try {
+            $invoices = $client->getCollection('salesInvoices', [
+                '$filter' => "externalDocumentNumber eq '".$externalNumber."'",
+                '$select' => 'id,number,externalDocumentNumber,status,totalAmountIncludingTax',
+            ]);
+        } catch (Throwable $e) {
+            return null;
+        }
+        foreach ($invoices as $invoice) {
+            if (strtolower((string) ($invoice['status'] ?? '')) !== 'draft'
+                && (float) ($invoice['totalAmountIncludingTax'] ?? 0) != 0.0) {
+                return $invoice;
+            }
+        }
+
+        return null;
     }
 
     public function syncPendingSales(): int

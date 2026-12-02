@@ -849,6 +849,140 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             ),
         ]);
 
+        $makeSale = $this->createSaleFixture($business);
+
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($makeSale('SNV0100')));
+        Http::assertSent(fn ($request) => str_contains($request->body(), '&quot;allocateItemTracking&quot;:true')
+            || str_contains($request->body(), '"allocateItemTracking":true'));
+
+        // Toggle off: the payload must say false so BC posts exactly as before.
+        AdminSetting::first()->update(['business_central_item_tracking_enabled' => false]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($makeSale('SNV0101')));
+        $bodies = [];
+        Http::assertSent(function ($request) use (&$bodies) {
+            $bodies[] = $request->body();
+
+            return true;
+        });
+        $lastBody = end($bodies);
+        $this->assertTrue(
+            str_contains($lastBody, '&quot;allocateItemTracking&quot;:false')
+            || str_contains($lastBody, '"allocateItemTracking":false'),
+            'The sale payload must request no tracking allocation when the toggle is off.'
+        );
+    }
+
+    public function test_sync_fetches_only_changes_after_a_successful_sync(): void
+    {
+        $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_last_sync_at' => now()->subDay(),
+        ]);
+        Http::fake([
+            'https://bc.test/BC240/api/v2.0/companies(company-id)/items*' => Http::response(['value' => []]),
+            'https://bc.test/BC240/api/v2.0/companies(company-id)/customers*' => Http::response(['value' => []]),
+        ]);
+
+        $service = app(BusinessCentralSyncService::class);
+        $this->assertSame(0, $service->syncItems());
+        $this->assertSame(0, $service->syncCustomers());
+
+        Http::assertSent(function ($request) {
+            return str_contains($request->url(), 'companies(company-id)/items')
+                && str_contains(urldecode($request->url()), 'lastModifiedDateTime gt ');
+        });
+        Http::assertSent(function ($request) {
+            return str_contains($request->url(), 'companies(company-id)/customers')
+                && str_contains(urldecode($request->url()), 'lastModifiedDateTime gt ');
+        });
+    }
+
+    public function test_first_sync_and_changed_branch_mappings_fetch_everything(): void
+    {
+        $business = $this->configureIntegration();
+        Http::fake([
+            'https://bc.test/BC240/api/v2.0/companies(company-id)/items*' => Http::response(['value' => []]),
+        ]);
+
+        // No prior successful sync: no delta filter.
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncItems());
+        Http::assertSent(function ($request) {
+            return str_contains($request->url(), 'companies(company-id)/items')
+                && ! str_contains(urldecode($request->url()), 'lastModifiedDateTime gt ');
+        });
+
+        // A branch mapping changed after the last sync: items re-run in full
+        // so every product attaches to the new location set.
+        AdminSetting::first()->update(['business_central_last_sync_at' => now()->subDay()]);
+        BusinessCentralLocationMapping::create([
+            'business_id' => $business->id,
+            'pos_location_id' => 99,
+            'bc_location_code' => 'HQ',
+            'enabled' => true,
+        ]);
+        Http::fake([
+            'https://bc.test/BC240/api/v2.0/companies(company-id)/items*' => function ($request) {
+                $this->assertStringNotContainsString('lastModifiedDateTime gt ', urldecode($request->url()));
+
+                return Http::response(['value' => []]);
+            },
+        ]);
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncItems());
+    }
+
+    public function test_sale_posting_reports_live_status_and_recovers_from_lost_connections(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration',
+        ]);
+        $makeSale = $this->createSaleFixture($business);
+
+        // The cashier-facing status token records the phases and the result.
+        Http::fake([
+            'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration' => Http::response(
+                '<?xml version="1.0" encoding="utf-8"?>'
+                .'<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">'
+                .'<soap:Body><PostSaleV4_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration">'
+                .'<return_value>{"success":true,"id":"posted-id","number":"INV-1"}</return_value>'
+                .'</PostSaleV4_Result></soap:Body></soap:Envelope>',
+                200,
+                ['Content-Type' => 'text/xml']
+            ),
+        ]);
+        BusinessCentralSyncService::$salePostStatusToken = 'statustoken1';
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($makeSale('SNV0200')));
+        $status = BusinessCentralSyncService::salePostStatus('statustoken1');
+        $this->assertSame('done', $status['state']);
+        $this->assertSame(1, $status['line_count']);
+        $this->assertSame('INV-1', $status['invoice_number']);
+
+        // A dropped connection must never cancel a sale BC actually posted:
+        // the sync verifies the posted invoice and marks the sale synced.
+        Http::fake([
+            'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration' => function () {
+                throw new \Illuminate\Http\Client\ConnectionException('cURL error 28: Operation timed out');
+            },
+            'https://bc.test/BC240/api/v2.0/companies(company-id)/salesInvoices*' => Http::response([
+                'value' => [[
+                    'id' => 'recovered-id',
+                    'number' => 'INV-2',
+                    'externalDocumentNumber' => 'SNV0201',
+                    'status' => 'Paid',
+                    'totalAmountIncludingTax' => 15,
+                ]],
+            ]),
+        ]);
+        BusinessCentralSyncService::$salePostStatusToken = null;
+        $sale = $makeSale('SNV0201');
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        $mapping = BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $sale->id)->first();
+        $this->assertSame('synced', $mapping->status);
+        $this->assertSame('INV-2', $mapping->bc_number);
+    }
+
+    protected function createSaleFixture(Business $business): \Closure
+    {
         $invoiceLayout = InvoiceLayout::create(['name' => 'Default Layout', 'business_id' => $business->id]);
         $invoiceScheme = InvoiceScheme::create([
             'business_id' => $business->id,
@@ -942,7 +1076,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'blocked' => false,
         ]);
 
-        $makeSale = function (string $invoiceNo) use ($business, $locationId, $contact, $product, $variation) {
+        return function (string $invoiceNo) use ($business, $locationId, $contact, $product, $variation) {
             $transaction = Transaction::create([
                 'business_id' => $business->id,
                 'location_id' => $locationId,
@@ -968,84 +1102,6 @@ class BusinessCentralSalespersonSyncTest extends TestCase
 
             return $transaction;
         };
-
-        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($makeSale('SNV0100')));
-        Http::assertSent(fn ($request) => str_contains($request->body(), '&quot;allocateItemTracking&quot;:true')
-            || str_contains($request->body(), '"allocateItemTracking":true'));
-
-        // Toggle off: the payload must say false so BC posts exactly as before.
-        AdminSetting::first()->update(['business_central_item_tracking_enabled' => false]);
-        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($makeSale('SNV0101')));
-        $bodies = [];
-        Http::assertSent(function ($request) use (&$bodies) {
-            $bodies[] = $request->body();
-
-            return true;
-        });
-        $lastBody = end($bodies);
-        $this->assertTrue(
-            str_contains($lastBody, '&quot;allocateItemTracking&quot;:false')
-            || str_contains($lastBody, '"allocateItemTracking":false'),
-            'The sale payload must request no tracking allocation when the toggle is off.'
-        );
-    }
-
-    public function test_sync_fetches_only_changes_after_a_successful_sync(): void
-    {
-        $this->configureIntegration();
-        AdminSetting::first()->update([
-            'business_central_last_sync_at' => now()->subDay(),
-        ]);
-        Http::fake([
-            'https://bc.test/BC240/api/v2.0/companies(company-id)/items*' => Http::response(['value' => []]),
-            'https://bc.test/BC240/api/v2.0/companies(company-id)/customers*' => Http::response(['value' => []]),
-        ]);
-
-        $service = app(BusinessCentralSyncService::class);
-        $this->assertSame(0, $service->syncItems());
-        $this->assertSame(0, $service->syncCustomers());
-
-        Http::assertSent(function ($request) {
-            return str_contains($request->url(), 'companies(company-id)/items')
-                && str_contains(urldecode($request->url()), 'lastModifiedDateTime gt ');
-        });
-        Http::assertSent(function ($request) {
-            return str_contains($request->url(), 'companies(company-id)/customers')
-                && str_contains(urldecode($request->url()), 'lastModifiedDateTime gt ');
-        });
-    }
-
-    public function test_first_sync_and_changed_branch_mappings_fetch_everything(): void
-    {
-        $business = $this->configureIntegration();
-        Http::fake([
-            'https://bc.test/BC240/api/v2.0/companies(company-id)/items*' => Http::response(['value' => []]),
-        ]);
-
-        // No prior successful sync: no delta filter.
-        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncItems());
-        Http::assertSent(function ($request) {
-            return str_contains($request->url(), 'companies(company-id)/items')
-                && ! str_contains(urldecode($request->url()), 'lastModifiedDateTime gt ');
-        });
-
-        // A branch mapping changed after the last sync: items re-run in full
-        // so every product attaches to the new location set.
-        AdminSetting::first()->update(['business_central_last_sync_at' => now()->subDay()]);
-        BusinessCentralLocationMapping::create([
-            'business_id' => $business->id,
-            'pos_location_id' => 99,
-            'bc_location_code' => 'HQ',
-            'enabled' => true,
-        ]);
-        Http::fake([
-            'https://bc.test/BC240/api/v2.0/companies(company-id)/items*' => function ($request) {
-                $this->assertStringNotContainsString('lastModifiedDateTime gt ', urldecode($request->url()));
-
-                return Http::response(['value' => []]);
-            },
-        ]);
-        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncItems());
     }
 
     protected function configureIntegration(): Business

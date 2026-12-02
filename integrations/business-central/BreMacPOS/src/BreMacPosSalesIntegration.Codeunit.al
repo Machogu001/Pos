@@ -446,20 +446,27 @@ codeunit 50603 "BreMac POS Sales Integration"
 
     local procedure AllocateLineTracking(SalesLine: Record "Sales Line")
     var
+        ReservationEntry: Record "Reservation Entry";
+        LastEntryNo: Integer;
         RemainingQty: Decimal;
     begin
         ClearLineTracking(SalesLine);
+        // Serialize entry-number assignment so concurrent POS postings never
+        // collide on the same Reservation Entry number.
+        ReservationEntry.LockTable();
+        if ReservationEntry.FindLast() then
+            LastEntryNo := ReservationEntry."Entry No.";
         RemainingQty := SalesLine."Quantity (Base)";
-        RemainingQty := AllocateFromLedger(SalesLine, RemainingQty, true);
+        RemainingQty := AllocateFromLedger(SalesLine, RemainingQty, true, LastEntryNo);
         if RemainingQty > 0 then
-            RemainingQty := AllocateFromLedger(SalesLine, RemainingQty, false);
+            RemainingQty := AllocateFromLedger(SalesLine, RemainingQty, false, LastEntryNo);
         if RemainingQty > 0 then
             Error(
                 'Business Central could not allocate item tracking for item %1 at location %2: %3 of %4 units have no available tracked stock.',
                 SalesLine."No.", SalesLine."Location Code", RemainingQty, SalesLine."Quantity (Base)");
     end;
 
-    local procedure AllocateFromLedger(SalesLine: Record "Sales Line"; RemainingQty: Decimal; RequireExpiration: Boolean): Decimal
+    local procedure AllocateFromLedger(SalesLine: Record "Sales Line"; RemainingQty: Decimal; RequireExpiration: Boolean; var LastEntryNo: Integer): Decimal
     var
         ItemLedgerEntry: Record "Item Ledger Entry";
         TakeQty: Decimal;
@@ -484,23 +491,20 @@ codeunit 50603 "BreMac POS Sales Integration"
             if TakeQty > RemainingQty then
                 TakeQty := RemainingQty;
             if TakeQty > 0 then begin
-                InsertTrackingEntry(SalesLine, ItemLedgerEntry, TakeQty);
+                InsertTrackingEntry(SalesLine, ItemLedgerEntry, TakeQty, LastEntryNo);
                 RemainingQty -= TakeQty;
             end;
         until (ItemLedgerEntry.Next() = 0) or (RemainingQty <= 0);
         exit(RemainingQty);
     end;
 
-    local procedure InsertTrackingEntry(SalesLine: Record "Sales Line"; ItemLedgerEntry: Record "Item Ledger Entry"; TakeQty: Decimal)
+    local procedure InsertTrackingEntry(SalesLine: Record "Sales Line"; ItemLedgerEntry: Record "Item Ledger Entry"; TakeQty: Decimal; var LastEntryNo: Integer)
     var
         ReservationEntry: Record "Reservation Entry";
-        LastEntryNo: Integer;
     begin
-        ReservationEntry.Reset();
-        if ReservationEntry.FindLast() then
-            LastEntryNo := ReservationEntry."Entry No.";
+        LastEntryNo += 1;
         ReservationEntry.Init();
-        ReservationEntry."Entry No." := LastEntryNo + 1;
+        ReservationEntry."Entry No." := LastEntryNo;
         ReservationEntry.Positive := false;
         ReservationEntry."Item No." := SalesLine."No.";
         ReservationEntry."Variant Code" := SalesLine."Variant Code";

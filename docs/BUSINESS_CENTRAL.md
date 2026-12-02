@@ -114,6 +114,8 @@ For each sale:
 
 When no sales codeunit URL is configured, POS falls back to creating and posting a sales invoice through the standard API.
 
+While a sale is finalizing, the POS page shows a live status pill ("Business Central is allocating lot numbers and posting — N lines … 7s") so cashiers see progress instead of a silent spinner. If the connection to BC drops mid-posting, POS verifies whether the invoice was actually posted and completes the sale instead of cancelling it.
+
 An unmapped branch, user, customer, or item creates an explicit synchronization failure. POS does not silently use a default BC warehouse or salesperson.
 
 ### Item tracking allocation

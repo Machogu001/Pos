@@ -339,10 +339,14 @@ class BusinessCentralClient
 
     public function postSale(array $payload): array
     {
+        // Posting (with lot allocation) can exceed the default timeout under
+        // load; BC keeps processing even if this connection drops, and the
+        // caller verifies the posted invoice on connection errors.
         return $this->callSalesCodeunit(
             'PostSaleV4',
             ['saleJson' => json_encode($payload, JSON_THROW_ON_ERROR)],
-            'post POS sale'
+            'post POS sale',
+            120
         );
     }
 

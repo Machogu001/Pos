@@ -1021,12 +1021,19 @@ $(document).ready(function() {
 
                 var data = $(form).serialize();
                 data = data + '&status=final';
+                // Live Business Central posting status while the save runs.
+                var bc_status_token = 'bc' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+                data = data + '&bc_status_token=' + bc_status_token;
+                startBcPostStatusWatch(bc_status_token);
                 var url = $(form).attr('action');
                 $.ajax({
                     method: 'POST',
                     url: url,
                     data: data,
                     dataType: 'json',
+                    complete: function() {
+                        stopBcPostStatusWatch();
+                    },
                     success: function(result) {
                         if (result.success == 1) {
                             if (result.whatsapp_link) {
@@ -2453,6 +2460,50 @@ function round_row_to_iraqi_dinnar(row) {
         __write_number(element, unit_price);
         element.change();
     }
+}
+
+//Live Business Central posting status shown while a sale is finalizing, so
+//cashiers see what BC is doing (lot allocation, posting, line count, elapsed
+//time) instead of a silent spinner. Shows nothing when BC is not involved.
+var bc_post_status_timer = null;
+var bc_post_status_started = null;
+function startBcPostStatusWatch(token) {
+    stopBcPostStatusWatch();
+    bc_post_status_started = Date.now();
+    var el = $('#bc_post_status_overlay');
+    if (el.length === 0) {
+        el = $(
+            '<div id="bc_post_status_overlay" style="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);' +
+            'z-index:20000;background:#0f3b67;color:#fff;padding:10px 18px;border-radius:999px;' +
+            'box-shadow:0 6px 24px rgba(0,0,0,.3);font-size:13px;display:none;max-width:92%;white-space:nowrap;' +
+            'overflow:hidden;text-overflow:ellipsis;">' +
+            '<i class="fa fa-spinner fa-spin" style="margin-right:8px;"></i>' +
+            '<span class="bc-post-status-text"></span></div>'
+        );
+        $('body').append(el);
+    }
+    bc_post_status_timer = setInterval(function() {
+        $.get('/sells/pos/bc-post-status', { token: token }, function(status) {
+            if (!bc_post_status_timer || !status || status.state === 'idle') {
+                return;
+            }
+            var elapsed = Math.round((Date.now() - bc_post_status_started) / 1000);
+            var text = status.step || 'Synchronizing with Business Central';
+            if (status.state === 'posting' && status.line_count) {
+                text += ' \u2014 ' + status.line_count + (status.line_count == 1 ? ' line' : ' lines');
+            }
+            text += ' \u2026 ' + elapsed + 's';
+            el.find('.bc-post-status-text').text(text);
+            el.show();
+        }, 'json');
+    }, 1000);
+}
+function stopBcPostStatusWatch() {
+    if (bc_post_status_timer) {
+        clearInterval(bc_post_status_timer);
+        bc_post_status_timer = null;
+    }
+    $('#bc_post_status_overlay').hide();
 }
 
 function pos_print(receipt) {

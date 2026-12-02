@@ -962,6 +962,9 @@ class SellPosController extends Controller
                 $this->transactionUtil->activityLog($transaction, 'added');
 
                 $businessCentralService = app(BusinessCentralSyncService::class);
+                // Live BC posting status for the POS page; the token comes
+                // from the finalize request and is polled while it runs.
+                BusinessCentralSyncService::$salePostStatusToken = (string) $request->input('bc_status_token', '');
                 if (($input['status'] ?? null) === 'final'
                     && $businessCentralService->requiresSuccessfulSaleSyncFor((int) $business_id)) {
                     try {
@@ -2575,6 +2578,18 @@ class SellPosController extends Controller
      * @param  \Illuminate\Http\Request  $request
      * @return \Illuminate\Http\Response
      */
+    /**
+     * Live Business Central posting status for the sale currently being
+     * finalized, polled by the POS page so the cashier sees progress
+     * instead of a silent spinner.
+     */
+    public function businessCentralPostStatus(Request $request)
+    {
+        return response()->json(
+            \App\Services\BusinessCentralSyncService::salePostStatus((string) $request->query('token', ''))
+        );
+    }
+
     public function getRecentTransactions(Request $request)
     {
         $business_id = $request->session()->get('user.business_id');
