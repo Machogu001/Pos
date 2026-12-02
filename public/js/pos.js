@@ -2473,10 +2473,10 @@ function startBcPostStatusWatch(token) {
     var el = $('#bc_post_status_overlay');
     if (el.length === 0) {
         el = $(
-            '<div id="bc_post_status_overlay" style="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);' +
-            'z-index:20000;background:#0f3b67;color:#fff;padding:10px 18px;border-radius:999px;' +
-            'box-shadow:0 6px 24px rgba(0,0,0,.3);font-size:13px;display:none;max-width:92%;white-space:nowrap;' +
-            'overflow:hidden;text-overflow:ellipsis;">' +
+            '<div id="bc_post_status_overlay" style="position:fixed;top:64px;right:16px;' +
+            'z-index:20000;background:#0f3b67;color:#fff;padding:12px 18px;border-radius:12px;' +
+            'box-shadow:0 6px 24px rgba(0,0,0,.3);font-size:14px;font-weight:600;display:none;max-width:420px;' +
+            'white-space:normal;line-height:1.35;">' +
             '<i class="fa fa-spinner fa-spin" style="margin-right:8px;"></i>' +
             '<span class="bc-post-status-text"></span></div>'
         );
