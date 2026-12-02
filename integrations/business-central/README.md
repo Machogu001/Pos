@@ -26,7 +26,7 @@ The `BreMacPOS` AL project contains:
 - `BreMac POS Salespeople` API page (`posSalespeople`)
 - `BreMac POS Integration` codeunit
 - `BreMac POS Sales Integration` codeunit (SOAP; `PostSaleV4`, PDF, and reprint operations)
-- `BreMac Posted Sales Invoices` page extension (adds the **POS Cashier** column — the document's Your Reference — to the Posted Sales Invoices list for filtering)
+- `BreMac Posted Sales Invoices` page extension (adds the **Sold By** column — the document's Your Reference — to the Posted Sales Invoices list for filtering)
 - `BreMac POS API` permission set
 
 The extension uses object IDs 50600-50609 so it can be installed alongside customer customizations that occupy the common 50100-50549 range.

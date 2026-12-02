@@ -107,7 +107,7 @@ For each sale:
 1. POS locates the mapping for the transaction's POS location.
 2. POS resolves the BC customer number from its synchronization mapping.
 3. POS resolves the transaction creator to the configured BC salesperson.
-4. POS sends the sale to the BC sales codeunit with the POS invoice number as the external document number, the salesperson code, the location code, the cashier's name (stored in BC's **Your Reference** field and shown as the **POS Cashier** column on the Posted Sales Invoices list, where it can be filtered), and every line with its item number, unit, quantity, price, and discount.
+4. POS sends the sale to the BC sales codeunit with the POS invoice number as the external document number, the salesperson code, the location code, the cashier's name (stored in BC's **Your Reference** field and shown as the **Sold By** column on the Posted Sales Invoices list, where it can be filtered), and every line with its item number, unit, quantity, price, and discount.
 5. The codeunit creates a Sales Order, allocates item tracking when the toggle is on, verifies the posting numbers are free, and posts ship + invoice atomically.
 6. BC creates the posted invoice and updates inventory for the mapped location.
 7. POS stores the posted invoice number and GUID for printing.
