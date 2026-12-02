@@ -186,7 +186,10 @@ Run migrations after deploying the PHP changes:
 php artisan migrate --force
 php artisan optimize:clear
 php artisan view:cache
+sudo systemctl reload php8.2-fpm php8.3-fpm php8.4-fpm
 ```
+
+The PHP-FPM reload is required: the server runs with `opcache.validate_timestamps=0`, so web requests keep executing the previously cached code until FPM reloads (CLI commands always see fresh code, which can make a stale deployment hard to notice).
 
 Required migrations create:
 
