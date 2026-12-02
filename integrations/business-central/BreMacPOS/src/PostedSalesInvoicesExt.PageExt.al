@@ -2,9 +2,14 @@ pageextension 50607 "BreMac Posted Sales Invoices" extends "Posted Sales Invoice
 {
     layout
     {
+        // Coexists with other page extensions on this list (e.g. the host
+        // environment's PostedSalesInvoiceListExt): the control name is
+        // prefixed so it can never collide with another extension's
+        // controls, and it anchors to the repeater rather than to a field
+        // another extension may move or hide.
         addlast(Control1)
         {
-            field("Your Reference"; Rec."Your Reference")
+            field(BreMacSoldBy; Rec."Your Reference")
             {
                 ApplicationArea = All;
                 Caption = 'Sold By';
