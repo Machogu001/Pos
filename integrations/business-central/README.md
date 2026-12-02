@@ -26,8 +26,21 @@ The `BreMacPOS` AL project contains:
 - `BreMac POS Salespeople` API page (`posSalespeople`)
 - `BreMac POS Integration` codeunit
 - `BreMac POS Sales Integration` codeunit (SOAP; `PostSaleV4`, PDF, and reprint operations)
-- `BreMac Posted Sales Invoices` page extension (adds the **Sold By** column — the document's Your Reference — to the Posted Sales Invoices list for filtering)
 - `BreMac POS API` permission set
+
+The extension deliberately ships no page extensions: AL allows only one page extension per target page per module, and host environments commonly customize the sales lists already. To show the POS cashier as a filterable **Sold By** column, add this field to the environment's existing Posted Sales Invoices page extension (or create one in the host app if none exists):
+
+```al
+addlast(Control1)
+{
+    field(BreMacSoldBy; Rec."Your Reference")
+    {
+        ApplicationArea = All;
+        Caption = 'Sold By';
+        ToolTip = 'Specifies the POS user who made the sale, carried on the document''s Your Reference field.';
+    }
+}
+```
 
 The extension uses object IDs 50600-50609 so it can be installed alongside customer customizations that occupy the common 50100-50549 range.
 
