@@ -1,4 +1,4 @@
-permissionset 50240 "BreMac POS API"
+permissionset 50600 "BreMac POS API"
 {
     Assignable = true;
     Caption = 'BreMac POS API';
@@ -6,12 +6,19 @@ permissionset 50240 "BreMac POS API"
     Permissions =
         tabledata Customer = R,
         tabledata "Custom Report Selection" = R,
+        tabledata Item = R,
         tabledata "Item Ledger Entry" = R,
         tabledata "Item Unit of Measure" = R,
+        tabledata "No. Series" = R,
+        tabledata "No. Series Line" = RM,
         tabledata "Report Selections" = R,
+        tabledata "Reservation Entry" = RIMD,
+        tabledata "Sales Shipment Header" = R,
+        tabledata "Salesperson/Purchaser" = R,
         page "BreMac POS Customer Locations" = X,
         page "BreMac POS Inventory Entries" = X,
         page "BreMac POS Item Units" = X,
+        page "BreMac POS Salespeople" = X,
         codeunit "BreMac POS Integration" = X,
         codeunit "BreMac POS Sales Integration" = X;
 }

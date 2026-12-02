@@ -180,6 +180,81 @@ class BusinessCentralClientTest extends TestCase
         ));
     }
 
+    public function test_salespeople_prefer_the_custom_api_when_no_odata_url_is_configured(): void
+    {
+        Http::fake([
+            'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)/posSalespeople*' => Http::response([
+                'value' => [['code' => 'SP001', 'displayName' => 'Jane Seller', 'blocked' => false]],
+            ]),
+        ]);
+
+        $rows = (new BusinessCentralClient($this->settings()))->salespeople();
+        $this->assertSame('SP001', $rows[0]['code']);
+        Http::assertSent(fn ($request) => str_starts_with(
+            $request->url(),
+            'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)/posSalespeople'
+        ));
+    }
+
+    public function test_salespeople_fall_back_to_v2_when_the_custom_api_is_missing(): void
+    {
+        // Older extensions without posSalespeople keep the v2.0 fallback.
+        Http::fake([
+            'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)/posSalespeople*' => Http::response('Not Found', 404),
+            'https://bc.test/BC240/api/v2.0/companies(company-id)/salespeoplePurchasers*' => Http::response([
+                'value' => [['code' => 'SP002', 'displayName' => 'John Seller', 'blocked' => false]],
+            ]),
+        ]);
+
+        $rows = (new BusinessCentralClient($this->settings()))->salespeople();
+        $this->assertSame('SP002', $rows[0]['code']);
+    }
+
+    public function test_it_reresolves_a_stale_company_guid_by_name_and_retries(): void
+    {
+        Http::fake([
+            'https://bc.test/BC240/api/v2.0/companies(company-id)/items*' => Http::response([
+                'error' => ['code' => 'BadRequest_NotFound', 'message' => 'The specified company ID, company-id, does not exist.'],
+            ], 404),
+            'https://bc.test/BC240/api/v2.0/companies(new-company-id)/items*' => Http::response([
+                'value' => [['number' => 'ITM00038']],
+            ]),
+            'https://bc.test/BC240/api/v2.0/companies?*' => Http::response([
+                'value' => [['id' => 'new-company-id', 'name' => 'TEST', 'displayName' => 'TEST']],
+            ]),
+        ]);
+
+        $settings = $this->settings();
+        $settings->business_central_company_name = 'TEST';
+
+        $rows = (new BusinessCentralClient($settings))->getCollection('items');
+
+        $this->assertSame('ITM00038', $rows[0]['number']);
+        $this->assertSame('new-company-id', $settings->business_central_company_id);
+    }
+
+    public function test_inventory_falls_back_to_the_extension_api_when_the_odata_service_is_gone(): void
+    {
+        Http::fake([
+            'https://bc.test/BC240/ODataV4/*' => Http::response('Not Found', 404),
+            'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)/posInventoryEntries*' => Http::response([
+                'value' => [['itemNumber' => 'ITM00038', 'locationCode' => 'HQ', 'remainingQuantity' => 5]],
+            ]),
+        ]);
+
+        $settings = $this->settings();
+        $settings->business_central_inventory_url =
+            "https://bc.test/BC240/ODataV4/Company('TEST')/BreMacPOSInventoryEntries";
+
+        $rows = (new BusinessCentralClient($settings))->inventory('HQ');
+
+        $this->assertSame('ITM00038', $rows[0]['itemNumber']);
+        Http::assertSent(fn ($request) => str_starts_with(
+            $request->url(),
+            'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)/posInventoryEntries'
+        ));
+    }
+
     protected function settings(): AdminSetting
     {
         $settings = new AdminSetting();

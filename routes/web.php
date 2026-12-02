@@ -915,6 +915,7 @@ Route::prefix('admin')->middleware(['auth', 'admin', 'AdminSidebarMenu'])->group
     // Settings
     Route::post('/settings/update', [AdminController::class, 'updateSettings'])->name('admin.settings.update');
     Route::post('/settings/business-central/companies', [AdminController::class, 'getBusinessCentralCompanies'])->name('admin.settings.business-central.companies');
+    Route::get('/settings/business-central/sync-status', [AdminController::class, 'businessCentralSyncStatus'])->name('admin.settings.business-central.sync-status');
     Route::post('/settings/toggle-subscription-requirement', [AdminController::class, 'toggleSubscriptionRequirement'])->name('admin.settings.toggle-subscription-requirement');
     Route::post('/settings/update-subscription-mpesa', [AdminController::class, 'updateSubscriptionMpesaCredentials'])->name('admin.settings.update-subscription-mpesa');
     Route::get('/settings/preview-registration-email', [AdminController::class, 'previewRegistrationEmail'])->name('admin.settings.previewRegistrationEmail');

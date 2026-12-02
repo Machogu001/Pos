@@ -16,11 +16,15 @@ return new class extends Migration
     {
         // subscriptions.id is INT UNSIGNED when created by the Superadmin module,
         // BIGINT UNSIGNED otherwise — the self-referencing column must match it.
-        $col = DB::selectOne(
-            "SELECT DATA_TYPE AS t FROM information_schema.COLUMNS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'subscriptions' AND COLUMN_NAME = 'id'"
-        );
-        $idIsBigInt = $col && strtolower($col->t) === 'bigint';
+        // information_schema only exists on MySQL/MariaDB; other drivers keep bigint.
+        $idIsBigInt = true;
+        if (in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            $col = DB::selectOne(
+                "SELECT DATA_TYPE AS t FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'subscriptions' AND COLUMN_NAME = 'id'"
+            );
+            $idIsBigInt = $col && strtolower($col->t) === 'bigint';
+        }
 
         Schema::table('subscriptions', function (Blueprint $table) use ($idIsBigInt) {
             $table->boolean('is_renewal')->default(false)->after('status');

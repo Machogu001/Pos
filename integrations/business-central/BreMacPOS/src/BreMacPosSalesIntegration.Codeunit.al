@@ -1,14 +1,19 @@
-codeunit 50243 "BreMac POS Sales Integration"
+codeunit 50603 "BreMac POS Sales Integration"
 {
     Permissions = tabledata Customer = R,
         tabledata "Custom Report Selection" = R,
         tabledata Item = R,
+        tabledata "Item Ledger Entry" = R,
         tabledata "Item Unit of Measure" = R,
         tabledata Location = R,
+        tabledata "No. Series" = R,
+        tabledata "No. Series Line" = RM,
         tabledata "Report Selections" = R,
+        tabledata "Reservation Entry" = RIMD,
         tabledata "Sales Header" = RIMD,
         tabledata "Sales Line" = RIMD,
         tabledata "Sales Invoice Header" = RM,
+        tabledata "Sales Shipment Header" = R,
         tabledata "Salesperson/Purchaser" = R;
 
     procedure PostSale(SaleJson: Text): Text
@@ -277,6 +282,7 @@ codeunit 50243 "BreMac POS Sales Integration"
         CustomerNumber: Code[20];
         ExternalDocumentNumber: Code[35];
         LocationCode: Code[10];
+        AllocateTracking: Boolean;
         BranchCode: Text;
         PostingDate: Date;
         SalespersonCode: Code[20];
@@ -287,6 +293,7 @@ codeunit 50243 "BreMac POS Sales Integration"
         SalespersonCode := CopyStr(GetRequiredText(Payload, 'salespersonCode'), 1, MaxStrLen(SalespersonCode));
         LocationCode := CopyStr(GetRequiredText(Payload, 'locationCode'), 1, MaxStrLen(LocationCode));
         PostingDate := GetRequiredDate(Payload, 'postingDate');
+        AllocateTracking := GetOptionalBoolean(Payload, 'allocateItemTracking');
         Lines := GetRequiredArray(Payload, 'lines');
 
         Customer.Get(CustomerNumber);
@@ -329,6 +336,9 @@ codeunit 50243 "BreMac POS Sales Integration"
         SalesHeader."Location Code" := LocationCode;
         SalesHeader.Modify(false);
         SalesHeader.TestField("Location Code", LocationCode);
+        if AllocateTracking then
+            AllocateItemTracking(SalesHeader);
+        EnsurePostingNumbersAvailable(SalesHeader);
         SalesHeader.SendToPosting(Codeunit::"Sales-Post");
 
         if not FindPostedInvoice(ExternalDocumentNumber, CustomerNumber, SalesInvoiceHeader) then
@@ -407,6 +417,216 @@ codeunit 50243 "BreMac POS Sales Integration"
         end;
     end;
 
+    /// <summary>
+    /// Allocates item tracking (lot/serial/package) for every tracked item on
+    /// the draft order before posting, mirroring the host environment's FEFO
+    /// allocation: open positive ledger entries with the earliest expiration
+    /// date are consumed first, then undated stock in entry order. Items
+    /// without an Item Tracking Code are left untouched, so untracked
+    /// environments post exactly as before.
+    /// </summary>
+    local procedure AllocateItemTracking(SalesHeader: Record "Sales Header")
+    var
+        Item: Record Item;
+        SalesLine: Record "Sales Line";
+    begin
+        SalesLine.SetRange("Document Type", SalesHeader."Document Type");
+        SalesLine.SetRange("Document No.", SalesHeader."No.");
+        SalesLine.SetRange(Type, SalesLine.Type::Item);
+        if not SalesLine.FindSet() then
+            exit;
+        repeat
+            if (SalesLine."No." <> '') and (SalesLine."Quantity (Base)" > 0) then begin
+                Item.Get(SalesLine."No.");
+                if Item."Item Tracking Code" <> '' then
+                    AllocateLineTracking(SalesLine);
+            end;
+        until SalesLine.Next() = 0;
+    end;
+
+    local procedure AllocateLineTracking(SalesLine: Record "Sales Line")
+    var
+        RemainingQty: Decimal;
+    begin
+        ClearLineTracking(SalesLine);
+        RemainingQty := SalesLine."Quantity (Base)";
+        RemainingQty := AllocateFromLedger(SalesLine, RemainingQty, true);
+        if RemainingQty > 0 then
+            RemainingQty := AllocateFromLedger(SalesLine, RemainingQty, false);
+        if RemainingQty > 0 then
+            Error(
+                'Business Central could not allocate item tracking for item %1 at location %2: %3 of %4 units have no available tracked stock.',
+                SalesLine."No.", SalesLine."Location Code", RemainingQty, SalesLine."Quantity (Base)");
+    end;
+
+    local procedure AllocateFromLedger(SalesLine: Record "Sales Line"; RemainingQty: Decimal; RequireExpiration: Boolean): Decimal
+    var
+        ItemLedgerEntry: Record "Item Ledger Entry";
+        TakeQty: Decimal;
+    begin
+        if RemainingQty <= 0 then
+            exit(RemainingQty);
+        ItemLedgerEntry.SetCurrentKey("Expiration Date", "Entry No.");
+        ItemLedgerEntry.SetAscending("Expiration Date", true);
+        ItemLedgerEntry.SetRange("Item No.", SalesLine."No.");
+        ItemLedgerEntry.SetRange("Location Code", SalesLine."Location Code");
+        ItemLedgerEntry.SetRange(Open, true);
+        ItemLedgerEntry.SetRange(Positive, true);
+        ItemLedgerEntry.SetFilter("Remaining Quantity", '>%1', 0);
+        if RequireExpiration then
+            ItemLedgerEntry.SetFilter("Expiration Date", '<>%1', 0D)
+        else
+            ItemLedgerEntry.SetRange("Expiration Date", 0D);
+        if not ItemLedgerEntry.FindSet() then
+            exit(RemainingQty);
+        repeat
+            TakeQty := ItemLedgerEntry."Remaining Quantity";
+            if TakeQty > RemainingQty then
+                TakeQty := RemainingQty;
+            if TakeQty > 0 then begin
+                InsertTrackingEntry(SalesLine, ItemLedgerEntry, TakeQty);
+                RemainingQty -= TakeQty;
+            end;
+        until (ItemLedgerEntry.Next() = 0) or (RemainingQty <= 0);
+        exit(RemainingQty);
+    end;
+
+    local procedure InsertTrackingEntry(SalesLine: Record "Sales Line"; ItemLedgerEntry: Record "Item Ledger Entry"; TakeQty: Decimal)
+    var
+        ReservationEntry: Record "Reservation Entry";
+        LastEntryNo: Integer;
+    begin
+        ReservationEntry.Reset();
+        if ReservationEntry.FindLast() then
+            LastEntryNo := ReservationEntry."Entry No.";
+        ReservationEntry.Init();
+        ReservationEntry."Entry No." := LastEntryNo + 1;
+        ReservationEntry.Positive := false;
+        ReservationEntry."Item No." := SalesLine."No.";
+        ReservationEntry."Variant Code" := SalesLine."Variant Code";
+        ReservationEntry."Location Code" := SalesLine."Location Code";
+        ReservationEntry."Reservation Status" := ReservationEntry."Reservation Status"::Surplus;
+        ReservationEntry."Source Type" := Database::"Sales Line";
+        ReservationEntry."Source Subtype" := SalesLine."Document Type".AsInteger();
+        ReservationEntry."Source ID" := SalesLine."Document No.";
+        ReservationEntry."Source Ref. No." := SalesLine."Line No.";
+        ReservationEntry."Lot No." := ItemLedgerEntry."Lot No.";
+        ReservationEntry."Serial No." := ItemLedgerEntry."Serial No.";
+        ReservationEntry."Package No." := ItemLedgerEntry."Package No.";
+        ReservationEntry."Expiration Date" := ItemLedgerEntry."Expiration Date";
+        ReservationEntry."Created By" := CopyStr(UserId(), 1, MaxStrLen(ReservationEntry."Created By"));
+        ReservationEntry."Creation Date" := Today();
+        ReservationEntry."Shipment Date" := Today();
+        ReservationEntry."Qty. per Unit of Measure" := 1;
+        ReservationEntry.Quantity := -TakeQty;
+        ReservationEntry."Quantity (Base)" := -TakeQty;
+        ReservationEntry."Qty. to Handle (Base)" := -TakeQty;
+        ReservationEntry."Qty. to Invoice (Base)" := -TakeQty;
+        ReservationEntry."Item Tracking" := TrackingTypeFor(ReservationEntry);
+        ReservationEntry.Insert(true);
+    end;
+
+    local procedure TrackingTypeFor(ReservationEntry: Record "Reservation Entry"): Enum "Item Tracking Entry Type"
+    var
+        HasLot: Boolean;
+        HasPackage: Boolean;
+        HasSerial: Boolean;
+    begin
+        HasLot := ReservationEntry."Lot No." <> '';
+        HasSerial := ReservationEntry."Serial No." <> '';
+        HasPackage := ReservationEntry."Package No." <> '';
+        if HasLot and HasSerial and HasPackage then
+            exit(Enum::"Item Tracking Entry Type"::"Lot and Serial and Package No.");
+        if HasLot and HasSerial then
+            exit(Enum::"Item Tracking Entry Type"::"Lot and Serial No.");
+        if HasLot and HasPackage then
+            exit(Enum::"Item Tracking Entry Type"::"Lot and Package No.");
+        if HasSerial and HasPackage then
+            exit(Enum::"Item Tracking Entry Type"::"Serial and Package No.");
+        if HasLot then
+            exit(Enum::"Item Tracking Entry Type"::"Lot No.");
+        if HasSerial then
+            exit(Enum::"Item Tracking Entry Type"::"Serial No.");
+        if HasPackage then
+            exit(Enum::"Item Tracking Entry Type"::"Package No.");
+        exit(Enum::"Item Tracking Entry Type"::None);
+    end;
+
+    local procedure ClearLineTracking(SalesLine: Record "Sales Line")
+    var
+        ReservationEntry: Record "Reservation Entry";
+    begin
+        ReservationEntry.SetRange("Source Type", Database::"Sales Line");
+        ReservationEntry.SetRange("Source Subtype", SalesLine."Document Type".AsInteger());
+        ReservationEntry.SetRange("Source ID", SalesLine."Document No.");
+        ReservationEntry.SetRange("Source Ref. No.", SalesLine."Line No.");
+        if not ReservationEntry.IsEmpty() then
+            ReservationEntry.DeleteAll();
+    end;
+
+    /// <summary>
+    /// Posting fails when the next number of the posted-invoice or
+    /// posted-shipment series is already assigned to a record (typical after
+    /// a company restore). When the upcoming number collides, the series is
+    /// advanced past every used number so posting continues with the next
+    /// free one; collision-free series are left completely untouched.
+    /// </summary>
+    local procedure EnsurePostingNumbersAvailable(var SalesHeader: Record "Sales Header")
+    var
+        HeaderModified: Boolean;
+    begin
+        if EnsureFreePostedInvoiceNo(SalesHeader) then
+            HeaderModified := true;
+        if EnsureFreePostedShipmentNo(SalesHeader) then
+            HeaderModified := true;
+        if HeaderModified then
+            SalesHeader.Modify();
+    end;
+
+    local procedure EnsureFreePostedInvoiceNo(var SalesHeader: Record "Sales Header"): Boolean
+    var
+        SalesInvoiceHeader: Record "Sales Invoice Header";
+        NoSeries: Codeunit "No. Series";
+        CandidateNo: Code[20];
+        Attempts: Integer;
+    begin
+        if (SalesHeader."Posting No." <> '') or (SalesHeader."Posting No. Series" = '') then
+            exit(false);
+        CandidateNo := NoSeries.PeekNextNo(SalesHeader."Posting No. Series", SalesHeader."Posting Date");
+        if (CandidateNo = '') or (not SalesInvoiceHeader.Get(CandidateNo)) then
+            exit(false);
+        repeat
+            Attempts += 1;
+            if Attempts > 10000 then
+                Error('No free posted invoice number was found in number series %1; update the series in Business Central.', SalesHeader."Posting No. Series");
+            CandidateNo := NoSeries.GetNextNo(SalesHeader."Posting No. Series", SalesHeader."Posting Date");
+        until not SalesInvoiceHeader.Get(CandidateNo);
+        SalesHeader."Posting No." := CandidateNo;
+        exit(true);
+    end;
+
+    local procedure EnsureFreePostedShipmentNo(var SalesHeader: Record "Sales Header"): Boolean
+    var
+        SalesShipmentHeader: Record "Sales Shipment Header";
+        NoSeries: Codeunit "No. Series";
+        CandidateNo: Code[20];
+        Attempts: Integer;
+    begin
+        if (SalesHeader."Shipping No." <> '') or (SalesHeader."Shipping No. Series" = '') then
+            exit(false);
+        CandidateNo := NoSeries.PeekNextNo(SalesHeader."Shipping No. Series", SalesHeader."Posting Date");
+        if (CandidateNo = '') or (not SalesShipmentHeader.Get(CandidateNo)) then
+            exit(false);
+        repeat
+            Attempts += 1;
+            if Attempts > 10000 then
+                Error('No free posted shipment number was found in number series %1; update the series in Business Central.', SalesHeader."Shipping No. Series");
+            CandidateNo := NoSeries.GetNextNo(SalesHeader."Shipping No. Series", SalesHeader."Posting Date");
+        until not SalesShipmentHeader.Get(CandidateNo);
+        SalesHeader."Shipping No." := CandidateNo;
+        exit(true);
+    end;
+
     local procedure DeleteExistingDraft(ExternalDocumentNumber: Code[35]; CustomerNumber: Code[20])
     var
         SalesHeader: Record "Sales Header";
@@ -414,8 +634,17 @@ codeunit 50243 "BreMac POS Sales Integration"
         SalesHeader.SetRange("Document Type", SalesHeader."Document Type"::Order);
         SalesHeader.SetRange("External Document No.", ExternalDocumentNumber);
         SalesHeader.SetRange("Sell-to Customer No.", CustomerNumber);
-        if SalesHeader.FindFirst() then
+        if SalesHeader.FindFirst() then begin
+            // Deleting a draft that already carries posting numbers makes BC
+            // insert empty "avoid gap in No. Series" posted documents that
+            // copy the header fields. Blank the external reference first so
+            // those fillers can never be mistaken for the posted POS sale.
+            if (SalesHeader."Posting No." <> '') or (SalesHeader."Shipping No." <> '') then begin
+                SalesHeader."External Document No." := '';
+                SalesHeader.Modify();
+            end;
             SalesHeader.Delete(true);
+        end;
     end;
 
     local procedure FindPostedInvoice(ExternalDocumentNumber: Code[35]; CustomerNumber: Code[20]; var SalesInvoiceHeader: Record "Sales Invoice Header"): Boolean
@@ -423,6 +652,15 @@ codeunit 50243 "BreMac POS Sales Integration"
         SalesInvoiceHeader.Reset();
         SalesInvoiceHeader.SetRange("External Document No.", ExternalDocumentNumber);
         SalesInvoiceHeader.SetRange("Sell-to Customer No.", CustomerNumber);
+        if not SalesInvoiceHeader.FindSet() then
+            exit(false);
+        // Skip zero-amount gap-filler documents left behind by deleted
+        // drafts; the posted POS sale always carries its amount.
+        repeat
+            SalesInvoiceHeader.CalcFields("Amount Including VAT");
+            if SalesInvoiceHeader."Amount Including VAT" <> 0 then
+                exit(true);
+        until SalesInvoiceHeader.Next() = 0;
         exit(SalesInvoiceHeader.FindFirst());
     end;
 
@@ -488,6 +726,17 @@ codeunit 50243 "BreMac POS Sales Integration"
         if not ObjectValue.Get(PropertyName, Token) then
             exit(0);
         exit(Token.AsValue().AsDecimal());
+    end;
+
+    local procedure GetOptionalBoolean(ObjectValue: JsonObject; PropertyName: Text): Boolean
+    var
+        Token: JsonToken;
+    begin
+        if not ObjectValue.Get(PropertyName, Token) then
+            exit(false);
+        if Token.AsValue().IsNull() then
+            exit(false);
+        exit(Token.AsValue().AsBoolean());
     end;
 
     local procedure GetRequiredArray(ObjectValue: JsonObject; PropertyName: Text): JsonArray

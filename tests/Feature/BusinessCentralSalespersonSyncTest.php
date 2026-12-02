@@ -33,6 +33,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $business = $this->configureIntegration();
 
         Http::fake([
+            'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)/posSalespeople*' => Http::response('Not Found', 404),
             'https://bc.test/BC240/api/v2.0/companies(company-id)/salespeoplePurchasers*' => Http::response([
                 'value' => [[
                     'id' => 'salesperson-id',
@@ -827,6 +828,224 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         AdminSetting::first()->update(['business_central_enabled' => false]);
         $this->assertNull(app(BusinessCentralSyncService::class)
             ->posLocationIdForContact($business->id, $contact->id));
+    }
+
+    public function test_sale_posting_requests_tracking_allocation_only_when_the_toggle_is_on(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration',
+            'business_central_item_tracking_enabled' => true,
+        ]);
+        Http::fake([
+            'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration' => Http::response(
+                '<?xml version="1.0" encoding="utf-8"?>'
+                .'<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">'
+                .'<soap:Body><PostSaleV4_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration">'
+                .'<return_value>{"success":true,"id":"posted-id","number":"INV-1"}</return_value>'
+                .'</PostSaleV4_Result></soap:Body></soap:Envelope>',
+                200,
+                ['Content-Type' => 'text/xml']
+            ),
+        ]);
+
+        $invoiceLayout = InvoiceLayout::create(['name' => 'Default Layout', 'business_id' => $business->id]);
+        $invoiceScheme = InvoiceScheme::create([
+            'business_id' => $business->id,
+            'name' => 'Default Scheme',
+            'scheme_type' => 'blank',
+            'start_number' => 1,
+            'invoice_count' => 0,
+            'total_digits' => 4,
+            'is_default' => true,
+        ]);
+        $locationId = DB::table('business_locations')->insertGetId([
+            'business_id' => $business->id,
+            'name' => 'Main Branch',
+            'country' => 'Kenya',
+            'state' => 'Nairobi',
+            'city' => 'Nairobi',
+            'zip_code' => '00100',
+            'invoice_scheme_id' => $invoiceScheme->id,
+            'invoice_layout_id' => $invoiceLayout->id,
+            'is_active' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        BusinessCentralLocationMapping::create([
+            'business_id' => $business->id,
+            'pos_location_id' => $locationId,
+            'bc_location_code' => 'HQ',
+            'bc_location_id' => 'bc-location-guid',
+            'enabled' => true,
+        ]);
+        $unitId = DB::table('units')->insertGetId([
+            'business_id' => $business->id,
+            'actual_name' => 'Pieces',
+            'short_name' => 'PCS',
+            'allow_decimal' => true,
+            'created_by' => $business->owner_id,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $product = Product::create([
+            'business_id' => $business->id,
+            'unit_id' => $unitId,
+            'name' => 'Tracked Item',
+            'sku' => 'ITM00038',
+            'type' => 'single',
+            'tax_type' => 'exclusive',
+            'barcode_type' => 'C128',
+            'enable_stock' => true,
+            'created_by' => $business->owner_id,
+        ]);
+        $productVariation = ProductVariation::create([
+            'product_id' => $product->id,
+            'name' => 'DUMMY',
+            'is_dummy' => true,
+        ]);
+        $variation = Variation::create([
+            'product_id' => $product->id,
+            'product_variation_id' => $productVariation->id,
+            'name' => 'DUMMY',
+            'sub_sku' => 'ITM00038',
+            'default_purchase_price' => 10,
+            'dpp_inc_tax' => 10,
+            'default_sell_price' => 15,
+            'sell_price_inc_tax' => 15,
+        ]);
+        $contact = Contact::create([
+            'business_id' => $business->id,
+            'type' => 'customer',
+            'name' => 'Tracked Customer',
+            'mobile' => '-',
+            'created_by' => $business->owner_id,
+            'contact_status' => 'active',
+            'contact_id' => 'CUS003018',
+            'custom_field1' => 'CUS003018',
+        ]);
+        BusinessCentralMapping::create([
+            'business_id' => $business->id,
+            'entity_type' => 'customer',
+            'local_id' => $contact->id,
+            'bc_id' => 'bc-customer-id',
+            'bc_number' => 'CUS003018',
+            'status' => 'synced',
+        ]);
+        BusinessCentralSalesperson::create([
+            'business_id' => $business->id,
+            'pos_user_id' => $business->owner_id,
+            'bc_id' => 'bc-sp-id',
+            'code' => 'SHERRY',
+            'display_name' => 'Sherry Seller',
+            'available_in_bc' => true,
+            'blocked' => false,
+        ]);
+
+        $makeSale = function (string $invoiceNo) use ($business, $locationId, $contact, $product, $variation) {
+            $transaction = Transaction::create([
+                'business_id' => $business->id,
+                'location_id' => $locationId,
+                'type' => 'sell',
+                'status' => 'final',
+                'payment_status' => 'paid',
+                'contact_id' => $contact->id,
+                'invoice_no' => $invoiceNo,
+                'transaction_date' => now(),
+                'total_before_tax' => 15,
+                'final_total' => 15,
+                'created_by' => $business->owner_id,
+            ]);
+            $transaction->sell_lines()->create([
+                'product_id' => $product->id,
+                'variation_id' => $variation->id,
+                'quantity' => 1,
+                'unit_price_before_discount' => 15,
+                'unit_price' => 15,
+                'unit_price_inc_tax' => 15,
+                'item_tax' => 0,
+            ]);
+
+            return $transaction;
+        };
+
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($makeSale('SNV0100')));
+        Http::assertSent(fn ($request) => str_contains($request->body(), '&quot;allocateItemTracking&quot;:true')
+            || str_contains($request->body(), '"allocateItemTracking":true'));
+
+        // Toggle off: the payload must say false so BC posts exactly as before.
+        AdminSetting::first()->update(['business_central_item_tracking_enabled' => false]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($makeSale('SNV0101')));
+        $bodies = [];
+        Http::assertSent(function ($request) use (&$bodies) {
+            $bodies[] = $request->body();
+
+            return true;
+        });
+        $lastBody = end($bodies);
+        $this->assertTrue(
+            str_contains($lastBody, '&quot;allocateItemTracking&quot;:false')
+            || str_contains($lastBody, '"allocateItemTracking":false'),
+            'The sale payload must request no tracking allocation when the toggle is off.'
+        );
+    }
+
+    public function test_sync_fetches_only_changes_after_a_successful_sync(): void
+    {
+        $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_last_sync_at' => now()->subDay(),
+        ]);
+        Http::fake([
+            'https://bc.test/BC240/api/v2.0/companies(company-id)/items*' => Http::response(['value' => []]),
+            'https://bc.test/BC240/api/v2.0/companies(company-id)/customers*' => Http::response(['value' => []]),
+        ]);
+
+        $service = app(BusinessCentralSyncService::class);
+        $this->assertSame(0, $service->syncItems());
+        $this->assertSame(0, $service->syncCustomers());
+
+        Http::assertSent(function ($request) {
+            return str_contains($request->url(), 'companies(company-id)/items')
+                && str_contains(urldecode($request->url()), 'lastModifiedDateTime gt ');
+        });
+        Http::assertSent(function ($request) {
+            return str_contains($request->url(), 'companies(company-id)/customers')
+                && str_contains(urldecode($request->url()), 'lastModifiedDateTime gt ');
+        });
+    }
+
+    public function test_first_sync_and_changed_branch_mappings_fetch_everything(): void
+    {
+        $business = $this->configureIntegration();
+        Http::fake([
+            'https://bc.test/BC240/api/v2.0/companies(company-id)/items*' => Http::response(['value' => []]),
+        ]);
+
+        // No prior successful sync: no delta filter.
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncItems());
+        Http::assertSent(function ($request) {
+            return str_contains($request->url(), 'companies(company-id)/items')
+                && ! str_contains(urldecode($request->url()), 'lastModifiedDateTime gt ');
+        });
+
+        // A branch mapping changed after the last sync: items re-run in full
+        // so every product attaches to the new location set.
+        AdminSetting::first()->update(['business_central_last_sync_at' => now()->subDay()]);
+        BusinessCentralLocationMapping::create([
+            'business_id' => $business->id,
+            'pos_location_id' => 99,
+            'bc_location_code' => 'HQ',
+            'enabled' => true,
+        ]);
+        Http::fake([
+            'https://bc.test/BC240/api/v2.0/companies(company-id)/items*' => function ($request) {
+                $this->assertStringNotContainsString('lastModifiedDateTime gt ', urldecode($request->url()));
+
+                return Http::response(['value' => []]);
+            },
+        ]);
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncItems());
     }
 
     protected function configureIntegration(): Business

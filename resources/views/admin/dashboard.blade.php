@@ -1669,8 +1669,37 @@
                     <input type="hidden" name="recent_limit" value="{{ $settings?->recent_limit ?? 5 }}">
                     <input type="hidden" name="business_central_enabled" value="0">
                     <input type="hidden" name="business_central_require_sale_sync" value="0">
+                    <input type="hidden" name="business_central_item_tracking_enabled" value="0">
 
                     <div class="modal-body bc-modal-body">
+                        <div id="bcSyncPanel" class="bc-sync-panel mb-3 d-none">
+                            <div class="d-flex align-items-start gap-3 flex-wrap" style="gap: 1rem;">
+                                <div class="bc-panel-ring" aria-hidden="true">
+                                    <svg viewBox="0 0 64 64" width="64" height="64">
+                                        <circle class="bc-panel-ring-track" cx="32" cy="32" r="28"></circle>
+                                        <circle class="bc-panel-ring-value" cx="32" cy="32" r="28"></circle>
+                                    </svg>
+                                    <span class="bc-panel-ring-label">0%</span>
+                                </div>
+                                <div class="flex-grow-1" style="min-width: 240px;">
+                                    <div class="d-flex align-items-center flex-wrap" style="gap: 0.5rem;">
+                                        <strong id="bcSyncPanelTitle">Synchronizing with Business Central…</strong>
+                                        <span id="bcSyncPanelMode" class="badge bc-mode-badge d-none">changes only</span>
+                                        <span id="bcSyncPanelElapsed" class="text-muted small"></span>
+                                    </div>
+                                    <div id="bcSyncPanelMessage" class="small text-muted mt-1"></div>
+                                    <ul class="bc-sync-steps list-unstyled mt-2 mb-0">
+                                        <li data-step="items"><i class="fas fa-circle"></i><span>Items</span><em></em></li>
+                                        <li data-step="customers"><i class="fas fa-circle"></i><span>Customers</span><em></em></li>
+                                        <li data-step="vendors"><i class="fas fa-circle"></i><span>Vendors</span><em></em></li>
+                                        <li data-step="purchases"><i class="fas fa-circle"></i><span>Purchase invoices</span><em></em></li>
+                                        <li data-step="salespeople"><i class="fas fa-circle"></i><span>Salespeople</span><em></em></li>
+                                        <li data-step="inventory"><i class="fas fa-circle"></i><span>Inventory</span><em></em></li>
+                                        <li data-step="sales"><i class="fas fa-circle"></i><span>POS sales</span><em></em></li>
+                                    </ul>
+                                </div>
+                            </div>
+                        </div>
                         <div class="bc-readiness-panel mb-3">
                             <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
                                 <div>
@@ -1817,6 +1846,27 @@
                                                        {{ ($settings?->business_central_require_sale_sync ?? false) ? 'checked' : '' }}>
                                                 <label class="bc-toggle-slider" for="businessCentralRequireSaleSync">
                                                     <span class="sr-only">Toggle required BC posting</span>
+                                                </label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
+                                        <div class="bc-toggle-card mt-3">
+                                            <div class="bc-toggle-copy">
+                                                <label class="fw-bold mb-1" for="businessCentralItemTracking">Allocate BC item tracking before posting sales</label>
+                                                <small class="text-muted d-block">
+                                                    Enable only when Business Central uses item tracking (lot/serial/package numbers).
+                                                    Every POS sale posting (Post, Post &amp; Print, and complete-sale) then asks BC to allocate
+                                                    tracking for tracked items first-expiry-first before posting. Leave off when BC items are
+                                                    untracked; posting then works exactly as before.
+                                                </small>
+                                            </div>
+                                            <div class="bc-toggle-control">
+                                                <input class="bc-toggle-input" type="checkbox"
+                                                       name="business_central_item_tracking_enabled"
+                                                       id="businessCentralItemTracking" value="1"
+                                                       {{ ($settings?->business_central_item_tracking_enabled ?? false) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralItemTracking">
+                                                    <span class="sr-only">Toggle BC item tracking allocation</span>
                                                 </label>
                                                 <span class="bc-toggle-state" aria-hidden="true"></span>
                                             </div>
@@ -2610,6 +2660,113 @@
         }
         .bc-header-subtitle {
             color: rgba(255, 255, 255, .75);
+        }
+        .bc-sync-panel {
+            border: 1px solid #dbeafe;
+            border-radius: 14px;
+            padding: 16px 18px;
+            background: linear-gradient(180deg, #f8fbff 0%, #f8fafc 100%);
+        }
+        .bc-sync-panel.is-failed {
+            border-color: #fecaca;
+            background: #fef5f5;
+        }
+        .bc-sync-panel.is-success {
+            border-color: #bbf7d0;
+            background: #f4fdf7;
+        }
+        .bc-panel-ring {
+            position: relative;
+            width: 64px;
+            height: 64px;
+            flex-shrink: 0;
+        }
+        .bc-panel-ring svg {
+            transform: rotate(-90deg);
+            display: block;
+        }
+        .bc-panel-ring-track {
+            fill: none;
+            stroke: #e2e8f0;
+            stroke-width: 6;
+        }
+        .bc-panel-ring-value {
+            fill: none;
+            stroke: #0ea5e9;
+            stroke-width: 6;
+            stroke-linecap: round;
+            stroke-dasharray: 175.93;
+            stroke-dashoffset: 175.93;
+            transition: stroke-dashoffset .6s ease, stroke .3s ease;
+        }
+        .bc-sync-panel.is-success .bc-panel-ring-value {
+            stroke: #16a34a;
+        }
+        .bc-sync-panel.is-failed .bc-panel-ring-value {
+            stroke: #dc2626;
+        }
+        .bc-panel-ring-label {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: .8rem;
+            font-weight: 700;
+            color: #0f172a;
+        }
+        .bc-sync-panel.is-success .bc-panel-ring-label {
+            color: #16a34a;
+            font-size: 1.3rem;
+        }
+        .bc-sync-panel.is-failed .bc-panel-ring-label {
+            color: #dc2626;
+            font-size: 1.3rem;
+        }
+        .bc-mode-badge {
+            background: #e0f2fe;
+            color: #0369a1;
+            border: 1px solid #bae6fd;
+            font-weight: 600;
+        }
+        .bc-sync-steps {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .bc-sync-steps li {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 11px;
+            border-radius: 999px;
+            border: 1px solid #e2e8f0;
+            background: #fff;
+            color: #94a3b8;
+            font-size: .78rem;
+            font-weight: 600;
+        }
+        .bc-sync-steps li i {
+            font-size: .5rem;
+        }
+        .bc-sync-steps li em {
+            font-style: normal;
+            font-weight: 700;
+        }
+        .bc-sync-steps li.is-active {
+            border-color: #7dd3fc;
+            background: #eff8ff;
+            color: #0369a1;
+        }
+        .bc-sync-steps li.is-done {
+            border-color: #bbf7d0;
+            background: #f0fdf4;
+            color: #15803d;
+        }
+        .bc-sync-steps li.is-error {
+            border-color: #fecaca;
+            background: #fef2f2;
+            color: #b91c1c;
         }
         .bc-version-badge {
             border: 1px solid rgba(255, 255, 255, .24);
@@ -3780,9 +3937,15 @@
                     } else {
                         alert(data.message || 'Settings updated successfully!');
                     }
-                    
-                    // Close modal using jQuery
-                    $('#' + modalId).modal('hide');
+
+                    if (data.sync_started) {
+                        // Keep the modal open and follow the background
+                        // synchronization so the admin sees live progress.
+                        monitorBusinessCentralSync();
+                    } else {
+                        // Close modal using jQuery
+                        $('#' + modalId).modal('hide');
+                    }
                     
                     // Play success audio
                     try {
@@ -3822,6 +3985,177 @@
             });
             
             return false;
+        }
+
+        let bcSyncMonitorTimer = null;
+        function monitorBusinessCentralSync() {
+            const panel = document.getElementById('bcSyncPanel');
+            const panelValue = panel ? panel.querySelector('.bc-panel-ring-value') : null;
+            const panelLabel = panel ? panel.querySelector('.bc-panel-ring-label') : null;
+            const panelTitle = document.getElementById('bcSyncPanelTitle');
+            const panelMode = document.getElementById('bcSyncPanelMode');
+            const panelElapsed = document.getElementById('bcSyncPanelElapsed');
+            const panelMessage = document.getElementById('bcSyncPanelMessage');
+            const statusUrl = '{{ route('admin.settings.business-central.sync-status') }}';
+            const PANEL_C = 175.93;
+            if (bcSyncMonitorTimer) {
+                clearInterval(bcSyncMonitorTimer);
+                bcSyncMonitorTimer = null;
+            }
+
+            const setPercent = (pct) => {
+                const bounded = Math.max(0, Math.min(100, Number(pct) || 0));
+                if (panelValue) panelValue.style.strokeDashoffset = (PANEL_C * (1 - bounded / 100)).toFixed(2);
+                if (panelLabel) panelLabel.textContent = Math.round(bounded) + '%';
+            };
+            const setElapsed = (startedAt) => {
+                if (!panelElapsed || !startedAt) return;
+                const started = new Date(String(startedAt).replace(' ', 'T'));
+                if (isNaN(started.getTime())) return;
+                const seconds = Math.max(0, Math.round((Date.now() - started.getTime()) / 1000));
+                panelElapsed.textContent = seconds >= 60
+                    ? Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's elapsed'
+                    : seconds + 's elapsed';
+            };
+            const renderSteps = (status) => {
+                if (!panel) return;
+                const counts = status.counts || {};
+                const failedKey = status.state === 'failed' ? status.step_key : null;
+                panel.querySelectorAll('.bc-sync-steps li').forEach((li) => {
+                    const key = li.getAttribute('data-step');
+                    const icon = li.querySelector('i');
+                    const countEl = li.querySelector('em');
+                    li.classList.remove('is-active', 'is-done', 'is-error');
+                    if (countEl) countEl.textContent = '';
+                    if (Object.prototype.hasOwnProperty.call(counts, key)) {
+                        li.classList.add('is-done');
+                        if (icon) icon.className = 'fas fa-check';
+                        if (countEl) countEl.textContent = Number(counts[key]).toLocaleString();
+                    } else if (key === failedKey) {
+                        li.classList.add('is-error');
+                        if (icon) icon.className = 'fas fa-times';
+                    } else if (key === status.step_key) {
+                        li.classList.add('is-active');
+                        if (icon) icon.className = 'fas fa-spinner fa-spin';
+                    } else if (icon) {
+                        icon.className = 'fas fa-circle';
+                    }
+                });
+            };
+            const showSurfaces = () => {
+                if (panel) panel.classList.remove('d-none', 'is-success', 'is-failed');
+            };
+            const setMode = (mode) => {
+                if (!panelMode) return;
+                if (mode === 'changes') {
+                    panelMode.textContent = 'changes only';
+                    panelMode.classList.remove('d-none');
+                } else if (mode === 'full') {
+                    panelMode.textContent = 'full sync';
+                    panelMode.classList.remove('d-none');
+                } else {
+                    panelMode.classList.add('d-none');
+                }
+            };
+            const finish = (cls, symbol, pct, text, message) => {
+                if (panel) panel.classList.add(cls);
+                setPercent(pct);
+                if (panelLabel) panelLabel.textContent = symbol;
+                if (panelTitle) panelTitle.textContent = text;
+                if (panelMessage) panelMessage.textContent = message || '';
+            };
+            const stop = () => {
+                clearInterval(bcSyncMonitorTimer);
+                bcSyncMonitorTimer = null;
+            };
+
+            showSurfaces();
+            setPercent(0);
+            if (panelTitle) panelTitle.textContent = 'Starting Business Central synchronization…';
+            if (panelMessage) panelMessage.textContent = '';
+            renderSteps({});
+
+            let polls = 0;
+            let sawActivity = false;
+            const tick = async () => {
+                polls++;
+                try {
+                    const response = await fetch(statusUrl, {
+                        headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+                    });
+                    if (!response.ok) return;
+                    const status = await response.json();
+                    if (status.step_key || (status.progress || 0) > 0 || status.state === 'running') {
+                        sawActivity = true;
+                    }
+                    if (status.state === 'succeeded') {
+                        stop();
+                        renderSteps(status);
+                        setMode(status.mode);
+                        setElapsed(status.started_at);
+                        finish('is-success', '\u2713', 100, 'Synchronization complete', status.message || '');
+                        if (typeof showToast === 'function') {
+                            showToast('success', status.message || 'Business Central synchronization finished.');
+                        }
+                    } else if (status.state === 'failed') {
+                        stop();
+                        renderSteps(status);
+                        setElapsed(status.started_at);
+                        finish('is-failed', '\u2715', status.progress || 0, 'Synchronization failed', status.message || 'See the server logs.');
+                        if (typeof showToast === 'function') {
+                            showToast('error', status.message || 'Business Central synchronization failed.');
+                        }
+                    } else if (status.state === 'skipped') {
+                        stop();
+                        if (panel) panel.classList.add('d-none');
+                        if (typeof showToast === 'function') {
+                            showToast('info', status.message || 'Business Central synchronization skipped.');
+                        }
+                    } else {
+                        setPercent(status.progress || 0);
+                        setMode(status.mode);
+                        setElapsed(status.started_at);
+                        renderSteps(status);
+                        if (panelTitle) panelTitle.textContent = (status.step || 'Synchronizing') + '…';
+                        // Watchdog: a run that never reports a step within 75
+                        // seconds did not start; tell the admin instead of
+                        // spinning at 0% forever.
+                        if (!sawActivity && polls >= 30) {
+                            stop();
+                            finish('is-failed', '!', 0, 'Synchronization did not start',
+                                'The background process reported nothing. Review storage/logs/business-central-sync.log and try again.');
+                        }
+                    }
+                } catch (error) {
+                    // Transient polling error; keep trying until the cap.
+                }
+                if (bcSyncMonitorTimer && polls > 720) {
+                    stop();
+                    if (panelMessage) panelMessage.textContent = 'Still running in the background; check back later or review the server logs.';
+                }
+            };
+            tick();
+            bcSyncMonitorTimer = setInterval(tick, 2500);
+        }
+
+        // Reopening the modal during a background run resumes the live view.
+        async function resumeBusinessCentralSyncIfActive() {
+            if (bcSyncMonitorTimer) return;
+            try {
+                const response = await fetch('{{ route('admin.settings.business-central.sync-status') }}', {
+                    headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+                });
+                if (!response.ok) return;
+                const status = await response.json();
+                if (status.state === 'running' || status.state === 'starting') {
+                    monitorBusinessCentralSync();
+                }
+            } catch (error) {
+                // No active run to resume.
+            }
+        }
+        if (window.jQuery) {
+            $(document).on('shown.bs.modal', '#businessCentralModal', resumeBusinessCentralSyncIfActive);
         }
 
         async function loadBusinessCentralCompanies(button) {

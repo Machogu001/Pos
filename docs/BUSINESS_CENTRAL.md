@@ -107,13 +107,23 @@ For each sale:
 1. POS locates the mapping for the transaction's POS location.
 2. POS resolves the BC customer number from its synchronization mapping.
 3. POS resolves the transaction creator to the configured BC salesperson.
-4. POS creates a BC sales invoice using the POS invoice number as the external document number and sends the salesperson code.
-5. POS creates each invoice line using the item SKU/BC item number.
-6. Each line receives the mapped BC `locationId`.
-7. POS invokes the BC posting action.
-8. BC creates the posted invoice and updates inventory for the mapped location.
+4. POS sends the sale to the BC sales codeunit with the POS invoice number as the external document number, the salesperson code, the location code, and every line with its item number, unit, quantity, price, and discount.
+5. The codeunit creates a Sales Order, allocates item tracking when the toggle is on, verifies the posting numbers are free, and posts ship + invoice atomically.
+6. BC creates the posted invoice and updates inventory for the mapped location.
+7. POS stores the posted invoice number and GUID for printing.
+
+When no sales codeunit URL is configured, POS falls back to creating and posting a sales invoice through the standard API.
 
 An unmapped branch, user, customer, or item creates an explicit synchronization failure. POS does not silently use a default BC warehouse or salesperson.
+
+### Item tracking allocation
+
+Some BC environments enforce item tracking (lot, serial, or package numbers) on items, which normally blocks unattended posting. The Operations Hub BC card has an **Allocate BC item tracking before posting sales** toggle for those environments:
+
+- **On:** every sale posting (Post, Post & Print, and the POS complete-sale flow all use the same sale synchronization) asks the BC sales codeunit to allocate tracking before posting. Tracked lines consume open positive stock at the sale location first-expiry-first (FEFO), then undated stock in entry order. Untracked items are unaffected. If tracked stock is insufficient, BC returns a clear error and nothing posts.
+- **Off (default):** the sale payload requests no allocation and posting behaves exactly as before. Leave it off when BC items carry no Item Tracking Code.
+
+The toggle requires the BreMac POS sales codeunit web service (extension version 1.3.0.0 or later).
 
 ## Synchronization frequency
 
@@ -123,30 +133,45 @@ The integration command runs every minute through Laravel's scheduler:
 php artisan business-central:sync
 ```
 
+Every run after the first synchronizes **changes only**: items, customers, vendors, and purchase invoices are fetched with a `lastModifiedDateTime` filter based on the last successful sync (with a 30-minute overlap for clock differences), so unchanged records are neither downloaded nor reprocessed. Salespeople, inventory, and pending sales are always processed in full because they are small or require complete state. A nightly `business-central:sync --full` run (03:15) reconciles anything a delta pass cannot see, such as records deleted in BC, and a full item pass also runs automatically after branch mappings change.
+
 The command synchronizes:
 
-1. Items
-2. Customers
+1. Items (with units of measure)
+2. Customers (with BC location codes)
 3. Vendors
-4. Salespeople
-5. Inventory for every enabled branch mapping
-6. Pending or retryable finalized sales
+4. Purchase invoices
+5. Salespeople
+6. Inventory for every enabled branch mapping
+7. Pending or retryable finalized sales
 
 Use **Save and sync now** to run it immediately after changing configuration.
 
 ## Failure handling
 
-POS sales remain saved if BC is temporarily unavailable. The integration records the failure and retries safe cases from the scheduler.
+POS sales remain saved if BC is temporarily unavailable. The integration records the failure and retries safe cases from the scheduler. With **Require BC posting before completing a POS sale** enabled, a BC error cancels the sale instead.
 
 Duplicate protection includes:
 
 - A persistent local-to-BC sale mapping
 - POS invoice number as BC external document number
-- A posted-invoice lookup before invoice creation
+- A posted-invoice lookup before invoice creation that ignores zero-amount gap-filler documents
 - No automatic HTTP retries for non-idempotent invoice POST requests
-- Cleanup attempts for partially created draft invoices
+- Cleanup attempts for partially created draft documents
+
+### Self-healing
+
+The integration recovers from the common after-effects of a restored or rebuilt BC environment without reconfiguration:
+
+- A **recreated company** (same name, new GUID) is re-resolved by name automatically and the fresh GUID is saved.
+- **Inventory reads** fall back to the extension's auto-registered API route when the configured URL stops responding.
+- **Salespeople** are read from the extension's `posSalespeople` API when no OData URL is configured.
+- **Posted number series collisions** ("its ID ... is already assigned to a record") are skipped automatically; posting continues with the next free number.
+- **Empty gap-filler invoices** left by deleted drafts are never matched or printed as the posted POS sale.
 
 ## Operational checks
+
+**Save and sync now** saves the settings, starts the synchronization as a background process, and shows live progress in the Business Central card: a percentage ring, the current step, a `changes only`/`full sync` badge, an elapsed timer, and one chip per stage (Items, Customers, Vendors, Purchase invoices, Salespeople, Inventory, POS sales) that turns green with its record count as it completes. On success the panel shows the full summary; on failure it shows the BC error and marks the failing stage. The run continues even if the page is closed — reopening the card re-attaches the live view. Manual and scheduled runs never overlap; whichever starts second skips with a notice.
 
 After enabling:
 
@@ -181,9 +206,21 @@ Confirm:
 - The POS customer came from BC and has a synchronized mapping.
 - The POS user who created the sale is mapped to an active BC salesperson.
 - Every sold SKU exists in BC.
-- The integration account can create and post sales invoices.
+- The integration account can create and post sales documents.
 
 Check `storage/logs/laravel.log` for the transaction ID and BC response.
+
+### "You must assign a lot number for item ..."
+
+The BC item is lot-tracked but **Allocate BC item tracking before posting sales** is off. Enable the toggle and retry the sale. If the error changes to "no available tracked stock", the mapped BC location has no remaining lot-tracked quantity for that item.
+
+### A sale posted but the printed invoice is empty or zero
+
+The print resolved a BC gap-filler document instead of the real invoice. Update the extension to 1.4.1.0 or later; the posted sale with its amount is then matched automatically.
+
+### Settings keep reverting after saving
+
+The Operations Hub form posts every field it was loaded with. Always reload the dashboard before editing BC settings so a stale form does not restore old values (for example an outdated company selection).
 
 ## Technical deployment
 

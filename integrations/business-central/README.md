@@ -8,9 +8,10 @@ For day-to-day configuration and operating behavior, see [the Business Central a
 
 The integration uses:
 
-- Business Central standard API v2.0 for items, customers, vendors, salespeople/purchasers, locations, sales invoices, sales invoice lines, and invoice posting.
-- The included BreMac custom API for location-filtered open Item Ledger Entries.
-- Laravel's scheduler for continuous synchronization.
+- Business Central standard API v2.0 for items, customers, vendors, locations, purchase invoices, and posted sales invoices.
+- The included BreMac custom API pages for location-filtered open Item Ledger Entries, item units of measure, customer location codes, and salespeople. API pages register automatically with the extension, so they survive environment rebuilds that drop manually published OData web services.
+- The `BreMac POS Sales Integration` SOAP codeunit for atomic, location-aware sale posting and posted-invoice report rendering.
+- Laravel's scheduler for continuous synchronization: every minute a delta sync fetches only records changed since the last successful run, and a nightly full sync (03:15) reconciles everything else.
 - Persistent POS-to-BC entity and location mappings for idempotency and branch-safe stock synchronization.
 
 BC remains the system of record for product master data, customers, vendors, salespeople, and physical inventory. POS remains the point where cashiers finalize sales.
@@ -19,17 +20,34 @@ BC remains the system of record for product master data, customers, vendors, sal
 
 The `BreMacPOS` AL project contains:
 
-- `BreMac POS Inventory Entries` API page
-- `BreMac POS Item Units` API page
+- `BreMac POS Inventory Entries` API page (`posInventoryEntries`)
+- `BreMac POS Item Units` API page (`posItemUnits`)
+- `BreMac POS Customer Locations` API page (`posCustomerLocations`)
+- `BreMac POS Salespeople` API page (`posSalespeople`)
 - `BreMac POS Integration` codeunit
-- `BreMac POS Sales Integration` codeunit
+- `BreMac POS Sales Integration` codeunit (SOAP; `PostSaleV4`, PDF, and reprint operations)
 - `BreMac POS API` permission set
+
+The extension uses object IDs 50600-50609 so it can be installed alongside customer customizations that occupy the common 50100-50549 range.
+
+The API pages register automatically when the extension is installed, so they survive environment rebuilds that drop manually published OData web services. When the Operations Hub salespeople URL is left empty (recommended), POS reads salespeople from the `posSalespeople` API entity and only falls back to the standard v2.0 collection on servers running an older extension. If the configured inventory URL stops responding, POS automatically retries inventory reads through the extension API route and logs a warning.
 
 The inventory API exposes open Item Ledger Entries with item number, location code, and remaining quantity. POS aggregates those entries by item and mapped location.
 
-The sales codeunit atomically posts POS sales and exposes `GetPostedInvoicePdf` (report-selection render), `GetPostedInvoicePdfV2` (render a specific report ID), and `GetPostedInvoicePdfV3` (render one of two report IDs depending on the customer's custom boolean `Registered` flag, resolved dynamically on the Customer table). When the sales codeunit web service is configured, POS invoice printing uses these report PDFs. Operations Hub can set a registered-customer report ID (e.g. 50100) and an unregistered-customer report ID (e.g. 50101).
+The sales codeunit receives the sale as JSON through the SOAP `PostSaleV4` operation and atomically creates, releases, and posts a location-aware Sales Order (ship + invoice) in one call. It also exposes `GetPostedInvoicePdf` (report-selection render), `GetPostedInvoicePdfV2` (render a specific report ID), and `GetPostedInvoicePdfV3` (render one of two report IDs depending on the customer's custom boolean `Registered` flag, resolved dynamically on the Customer table). When the sales codeunit web service is configured, POS invoice printing uses these report PDFs. Operations Hub can set a registered-customer report ID (e.g. 50100) and an unregistered-customer report ID (e.g. 50101).
+
+When the Operations Hub toggle **Allocate BC item tracking before posting sales** is enabled, the sale payload carries `allocateItemTracking: true` and the codeunit allocates item tracking for every tracked sales line before posting: open positive item ledger entries at the sale location are consumed first-expiry-first (FEFO), then undated stock in entry order, writing surplus `Reservation Entry` records with the lot, serial, and package numbers of the consumed layers. Items without an Item Tracking Code are skipped, and when the toggle is off (or an older POS omits the property) posting behaves exactly as before. If tracked stock is insufficient, the codeunit raises a clear error and nothing posts.
 
 Every print first calls `AuthorizePostedInvoiceReprint`, which runs the standard `Sales Inv.-Printed` registration and increments the invoice's `No. Printed` counter. POS then requests a freshly rendered report so copy-number fields contain the new value. To refuse reprints, raise an `Error` from a `Sales Inv.-Printed` subscriber or `OnBeforeAuthorizePostedInvoiceReprint`; POS shows the BC error and prints nothing. There is no cached-PDF, standard API `pdfDocument`, or POS-receipt fallback when the sales codeunit is configured.
+
+## Self-healing behaviors
+
+The integration repairs the common failure modes of restored or rebuilt BC environments on its own:
+
+- **Stale company GUID.** Recreating or restoring a BC company keeps its name but changes its GUID. When BC reports the stored company ID as unknown, POS re-resolves the company by its stored name through `/companies`, persists the fresh GUID, and retries the request.
+- **Lost OData web services.** Manually published web services disappear with a rebuilt tenant. Inventory reads fall back to the extension's auto-registered API route, and salespeople default to the `posSalespeople` API when no OData URL is configured.
+- **Posted number series collisions.** Before posting, the codeunit checks the upcoming posted-invoice and posted-shipment numbers. When the next number of a series is already assigned to an existing record (the "Cannot post the sales invoice because its ID ... is already assigned" error), the series is advanced past every used number and posting continues with the next free one. Collision-free series are never touched.
+- **Gap-filler documents.** A failed posting attempt can leave a BC draft order behind with posting numbers already assigned; deleting it on retry makes standard BC insert an empty "avoid gap in No. Series" posted invoice. The codeunit blanks the draft's external document number before deleting it and skips zero-amount documents when resolving the posted invoice, so POS always maps and prints the real posted sale.
 
 ## Build and publish the extension
 
@@ -42,10 +60,8 @@ Every print first calls `AuthorizePostedInvoiceReprint`, which runs the standard
 
 The integration account also needs standard API permissions to:
 
-- Read companies, locations, items, customers, vendors, salespeople/purchasers, and posted sales invoices.
-- Create and delete draft sales invoices.
-- Create sales invoice lines.
-- Post sales invoices.
+- Read companies, locations, items, customers, vendors, purchase invoices, and posted sales invoices.
+- Create, post, and delete sales orders through the published sales codeunit.
 
 ## API URLs
 
@@ -55,13 +71,19 @@ Standard API:
 https://SERVER:PORT/{instance}/api/v2.0
 ```
 
-BreMac inventory API:
+BreMac inventory API (recommended inventory URL):
 
 ```text
 https://SERVER:PORT/{instance}/api/bremac/pos/v1.0/companies({company_id})/posInventoryEntries
 ```
 
-Replace `{instance}` with the Business Central server instance name. Keep the literal `{company_id}` placeholder in the inventory URL; POS replaces it with the configured company GUID.
+Sales codeunit SOAP web service (publish codeunit `BreMac POS Sales Integration` as service name `BreMacPOSSalesIntegration`):
+
+```text
+https://SERVER:PORT/{instance}/WS/{company}/Codeunit/BreMacPOSSalesIntegration
+```
+
+Replace `{instance}` with the Business Central server instance name. Keep the literal `{company_id}` placeholder in the inventory URL; POS replaces it with the configured company GUID. Leave the Operations Hub salespeople URL empty so POS uses the extension's `posSalespeople` API.
 
 ## Authentication
 
@@ -81,13 +103,18 @@ The scheduler must run every minute:
 * * * * * cd /path/to/pos && php artisan schedule:run >> /dev/null 2>&1
 ```
 
+It triggers a delta synchronization every minute and a full synchronization nightly at 03:15. A cache lock ensures a manual run and the scheduler never synchronize concurrently; whichever starts second skips with a notice.
+
 Manual synchronization:
 
 ```bash
-php artisan business-central:sync
+php artisan business-central:sync          # changes since the last successful sync
+php artisan business-central:sync --full   # everything
 ```
 
 The command exits successfully without contacting BC when the integration is disabled.
+
+**Save and sync now** in Operations Hub saves the settings, starts the synchronization as a detached background process (falling back to an inline run when the host cannot spawn processes), and reports live progress through `GET /admin/settings/business-central/sync-status`. The background process appends its output to `storage/logs/business-central-sync.log`.
 
 ## Data mappings
 
@@ -122,12 +149,12 @@ Inventory synchronization runs independently for every enabled mapping. Before a
 
 - POS records a synchronization mapping before sending a finalized sale.
 - The POS invoice number is sent as BC's external document number.
-- Before creating an invoice, POS checks posted invoices for the same external document number.
+- Before posting, the codeunit checks posted invoices for the same external document number and customer, ignoring zero-amount gap-filler documents, and returns the existing invoice instead of posting twice.
+- A stale draft order from an earlier failed attempt is deleted before a new one is created, with its external document number blanked so any gap-filler document BC creates can never be mistaken for the sale.
 - Non-idempotent POST requests are not automatically retried.
-- If line creation fails, POS attempts to remove the incomplete BC draft.
 - Unmapped POS branches fail explicitly instead of using the wrong BC location.
 - Unmapped POS users fail explicitly instead of using the wrong BC salesperson.
-- Failed sales remain recorded in POS and are retried by the scheduler when it is safe to do so.
+- Failed sales remain recorded in POS and are retried by the scheduler when it is safe to do so (with strict mode, a BC error cancels the sale instead).
 
 ## Sale location and branch resolution
 
@@ -178,3 +205,23 @@ Required migrations create:
 - Confirm the transaction creator is mapped to an active BC salesperson in Operations Hub.
 - Confirm every sold item SKU exists as a BC item number.
 - Check `storage/logs/laravel.log` and the Operations Hub last synchronization error.
+
+### "You must assign a lot number for item ..."
+
+The BC item enforces item tracking but the **Allocate BC item tracking before posting sales** toggle is off. Enable it in Operations Hub (requires extension 1.3.0.0+); the codeunit then allocates lots FEFO before posting. If the error persists with the toggle on, the location has no remaining lot-tracked stock for that item.
+
+### "Cannot post the sales invoice because its ID ... is already assigned"
+
+The posted number series points at a number that already exists (typical after a company restore). Extension 1.4.0.0+ advances the series automatically on the next attempt. On older extensions, open the BC number series and set **Last No. Used** beyond the highest existing posted document.
+
+### "The specified company ID ... does not exist"
+
+The BC company was recreated or restored and its GUID changed. POS re-resolves the company by name automatically on the next synchronization. If the company was also renamed, reload companies and reselect it in Operations Hub.
+
+### The printed BC invoice is empty or zero
+
+POS resolved a gap-filler document ("Document created to avoid gap in No. Series") left behind by a deleted draft. Extension 1.4.1.0+ prevents this; the real posted invoice carries the sale amount and is matched automatically.
+
+### Save and sync now shows no progress
+
+Check `storage/logs/business-central-sync.log` for the background process output and confirm the scheduler cron entry targets this installation's `artisan` path.

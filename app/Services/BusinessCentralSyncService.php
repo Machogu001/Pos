@@ -18,6 +18,7 @@ use App\User;
 use App\VariationLocationDetails;
 use App\Utils\ProductUtil;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
@@ -28,6 +29,30 @@ class BusinessCentralSyncService
     protected const INVENTORY_BRIDGE_NOTE = 'Business Central inventory bridge';
 
     protected const WALK_IN_CUSTOMER_ID = 'CO0001';
+
+    public const SYNC_STATUS_CACHE_KEY = 'business_central_sync_status';
+
+    /**
+     * Relative share of a full synchronization each step represents, used to
+     * report an overall progress percentage. Items dominate the runtime.
+     */
+    protected const SYNC_STEP_WEIGHTS = [
+        'items' => 70,
+        'customers' => 4,
+        'vendors' => 2,
+        'purchases' => 4,
+        'salespeople' => 3,
+        'inventory' => 12,
+        'sales' => 5,
+    ];
+
+    protected int $syncProgressBase = 0;
+
+    protected int $syncCurrentStepWeight = 0;
+
+    protected float $lastStepFractionReportAt = 0.0;
+
+    protected bool $forceFullSync = false;
 
     protected ?AdminSetting $settings;
 
@@ -47,6 +72,18 @@ class BusinessCentralSyncService
     {
         return $this->enabledFor($businessId)
             && (bool) $this->settings->business_central_require_sale_sync;
+    }
+
+    /**
+     * Whether BC posting should allocate lot/serial/package tracking (FEFO)
+     * for tracked items before posting. Off by default so environments
+     * without BC item tracking keep posting exactly as before.
+     */
+    public function allocatesItemTracking(): bool
+    {
+        return ! empty($this->settings)
+            && (bool) $this->settings->business_central_enabled
+            && (bool) ($this->settings->business_central_item_tracking_enabled ?? false);
     }
 
     /**
@@ -76,12 +113,21 @@ class BusinessCentralSyncService
         return $mapping ? (int) $mapping->pos_location_id : null;
     }
 
-    public function syncAll(): array
+    public function syncAll(bool $fullSync = false): array
     {
+        $this->forceFullSync = $fullSync;
         if (! $this->enabledFor()) {
             if (! empty($this->settings?->business_central_business_id)) {
                 $this->ensureDefaultWalkInCustomer((int) $this->settings->business_central_business_id);
             }
+
+            $this->reportSyncProgress([
+                'state' => 'skipped',
+                'step' => null,
+                'message' => 'Business Central integration is disabled.',
+                'counts' => [],
+                'finished_at' => now()->toDateTimeString(),
+            ]);
 
             return [
                 'enabled' => false,
@@ -96,26 +142,123 @@ class BusinessCentralSyncService
         }
 
         try {
-            $result = [
-                'enabled' => true,
-                'items' => $this->syncItems(),
-                'customers' => $this->syncCustomers(),
-                'vendors' => $this->syncVendors(),
-                'purchases' => $this->syncPurchaseInvoices(),
-                'salespeople' => $this->syncSalespeople(),
-                'inventory' => $this->syncInventory(),
-                'sales' => $this->syncPendingSales(),
+            $this->reportSyncProgress([
+                'state' => 'running',
+                'step' => 'Connecting to Business Central',
+                'message' => null,
+                'counts' => [],
+                'progress' => 0,
+                'mode' => $this->deltaCutoffUtc() !== null ? 'changes' : 'full',
+                'started_at' => now()->toDateTimeString(),
+                'finished_at' => null,
+            ]);
+
+            $steps = [
+                'items' => ['Synchronizing items', 'syncItems'],
+                'customers' => ['Synchronizing customers', 'syncCustomers'],
+                'vendors' => ['Synchronizing vendors', 'syncVendors'],
+                'purchases' => ['Importing purchase invoices', 'syncPurchaseInvoices'],
+                'salespeople' => ['Synchronizing salespeople', 'syncSalespeople'],
+                'inventory' => ['Synchronizing inventory', 'syncInventory'],
+                'sales' => ['Posting pending POS sales', 'syncPendingSales'],
             ];
+            $result = ['enabled' => true];
+            $counts = [];
+            $progressBase = 0;
+            foreach ($steps as $key => [$label, $method]) {
+                $this->syncProgressBase = $progressBase;
+                $this->syncCurrentStepWeight = self::SYNC_STEP_WEIGHTS[$key];
+                $this->lastStepFractionReportAt = 0.0;
+                $this->reportSyncProgress(['step' => $label, 'step_key' => $key, 'counts' => $counts, 'progress' => $progressBase]);
+                $result[$key] = $this->{$method}();
+                $counts[$key] = $result[$key];
+                $progressBase += self::SYNC_STEP_WEIGHTS[$key];
+            }
+
             $this->settings->update([
                 'business_central_last_sync_at' => now(),
                 'business_central_last_error' => null,
+            ]);
+            $this->reportSyncProgress([
+                'state' => 'succeeded',
+                'step' => null,
+                'step_key' => null,
+                'counts' => $counts,
+                'progress' => 100,
+                'message' => sprintf(
+                    'Synchronized %d items, %d customers, %d vendors, %d purchase invoices, %d salespeople, %d inventory rows, and %d sales.',
+                    $result['items'],
+                    $result['customers'],
+                    $result['vendors'],
+                    $result['purchases'],
+                    $result['salespeople'],
+                    $result['inventory'],
+                    $result['sales']
+                ),
+                'finished_at' => now()->toDateTimeString(),
             ]);
 
             return $result;
         } catch (Throwable $e) {
             $this->recordFailure($e);
+            $this->reportSyncProgress([
+                'state' => 'failed',
+                'message' => $e->getMessage(),
+                'finished_at' => now()->toDateTimeString(),
+            ]);
             throw $e;
         }
+    }
+
+    /**
+     * Last reported synchronization status, polled by the Operations Hub so
+     * administrators can watch a background "Save and sync now" run.
+     */
+    public static function syncStatus(): array
+    {
+        $status = Cache::get(self::SYNC_STATUS_CACHE_KEY);
+
+        return is_array($status) && ! empty($status) ? $status : ['state' => 'idle'];
+    }
+
+    /**
+     * Merges fresh attributes over the cached status so each step update
+     * keeps the run's started_at and accumulated counts. Status reporting
+     * must never break synchronization itself.
+     */
+    protected function reportSyncProgress(array $attributes): void
+    {
+        try {
+            // Heartbeat lets the UI detect a stalled or dead run.
+            $attributes['updated_at'] = now()->toDateTimeString();
+            $status = Cache::get(self::SYNC_STATUS_CACHE_KEY);
+            Cache::put(
+                self::SYNC_STATUS_CACHE_KEY,
+                array_merge(is_array($status) ? $status : [], $attributes),
+                now()->addHours(6)
+            );
+        } catch (Throwable $e) {
+            Log::warning('Failed to record Business Central sync progress.', ['error' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * Reports fractional progress inside the current step, throttled so long
+     * loops do not hammer the cache. The fraction maps into the step's share
+     * of the overall percentage.
+     */
+    protected function reportStepFraction(int $done, int $total): void
+    {
+        if ($total <= 0 || $this->syncCurrentStepWeight <= 0) {
+            return;
+        }
+        $now = microtime(true);
+        if ($now - $this->lastStepFractionReportAt < 2) {
+            return;
+        }
+        $this->lastStepFractionReportAt = $now;
+        $progress = $this->syncProgressBase + $this->syncCurrentStepWeight * min($done / $total, 1);
+        $this->reportSyncProgress(['progress' => (int) round($progress)]);
     }
 
     public function syncSale(Transaction $transaction): bool
@@ -181,6 +324,7 @@ class BusinessCentralSyncService
                     'postingDate' => $invoiceDate,
                     'salespersonCode' => $salesperson->code,
                     'locationCode' => $locationMapping->bc_location_code,
+                    'allocateItemTracking' => $this->allocatesItemTracking(),
                     'lines' => $linePayloads,
                 ]);
                 $mapping->update([
@@ -316,24 +460,66 @@ class BusinessCentralSyncService
         return $count;
     }
 
+    /**
+     * OData datetime literal for delta synchronization: only records BC
+     * modified after the last fully successful sync are fetched, with a
+     * 30-minute overlap absorbing POS/BC clock differences. Null means a
+     * full synchronization (first run or an explicitly requested one).
+     */
+    protected function deltaCutoffUtc(): ?string
+    {
+        if ($this->forceFullSync || empty($this->settings->business_central_last_sync_at)) {
+            return null;
+        }
+
+        return Carbon::parse($this->settings->business_central_last_sync_at)
+            ->subMinutes(30)
+            ->utc()
+            ->format('Y-m-d\TH:i:s\Z');
+    }
+
     public function syncItems(): int
     {
-        $items = $this->client()->getCollection('items', [
+        $businessId = (int) $this->settings->business_central_business_id;
+        $cutoff = $this->deltaCutoffUtc();
+        if ($cutoff !== null) {
+            // A newly added branch mapping needs every product attached to
+            // the new location, which only a full pass performs. Mapping
+            // updated_at is bumped by routine inventory runs, so only the
+            // creation time signals a configuration change.
+            $mappingsCreatedAt = BusinessCentralLocationMapping::where('business_id', $businessId)->max('created_at');
+            if ($mappingsCreatedAt && Carbon::parse($mappingsCreatedAt)->utc()->format('Y-m-d\TH:i:s\Z') > $cutoff) {
+                $cutoff = null;
+            }
+        }
+
+        $itemsQuery = [
             '$select' => 'id,number,displayName,baseUnitOfMeasureCode,unitPrice,unitCost,blocked,lastModifiedDateTime',
-        ]);
+        ];
+        if ($cutoff !== null) {
+            $itemsQuery['$filter'] = 'lastModifiedDateTime gt '.$cutoff;
+        }
+        $items = $this->client()->getCollection('items', $itemsQuery);
+        if (empty($items)) {
+            return 0;
+        }
+
         $itemUnits = collect($this->client()->itemUnits())->groupBy(function ($row) {
             return trim((string) ($row['itemNumber'] ?? ''));
         });
-        $businessId = (int) $this->settings->business_central_business_id;
         $locationIds = BusinessCentralLocationMapping::where('business_id', $businessId)
             ->where('enabled', true)
             ->pluck('pos_location_id')
             ->all();
         $creatorId = $this->creatorId($businessId);
         $count = 0;
+        $totalItems = count($items);
+        $processed = 0;
 
-        DB::transaction(function () use ($items, $itemUnits, $businessId, $locationIds, $creatorId, &$count) {
+        DB::transaction(function () use ($items, $itemUnits, $businessId, $locationIds, $creatorId, $totalItems, &$processed, &$count) {
             foreach ($items as $item) {
+                $processed++;
+                $this->reportStepFraction($processed, $totalItems);
                 $number = trim((string) ($item['number'] ?? ''));
                 if ($number === '') {
                     continue;
@@ -464,9 +650,17 @@ class BusinessCentralSyncService
 
     public function syncCustomers(): int
     {
-        $customers = $this->client()->getCollection('customers', [
+        $customersQuery = [
             '$select' => 'id,number,displayName,addressLine1,addressLine2,city,state,country,postalCode,phoneNumber,email,taxRegistrationNumber,creditLimit,paymentTermsId,balanceDue,blocked',
-        ]);
+        ];
+        $cutoff = $this->deltaCutoffUtc();
+        if ($cutoff !== null) {
+            $customersQuery['$filter'] = 'lastModifiedDateTime gt '.$cutoff;
+        }
+        $customers = $this->client()->getCollection('customers', $customersQuery);
+        if (empty($customers)) {
+            return 0;
+        }
 
         //Customer BC Location Codes come from the BreMac POS extension page;
         //when it is not deployed, existing POS values are kept untouched.
@@ -614,9 +808,14 @@ class BusinessCentralSyncService
 
     public function syncVendors(): int
     {
-        $vendors = $this->client()->getCollection('vendors', [
+        $vendorsQuery = [
             '$select' => 'id,number,displayName,addressLine1,addressLine2,city,state,country,postalCode,phoneNumber,email,taxRegistrationNumber,balance,blocked',
-        ]);
+        ];
+        $cutoff = $this->deltaCutoffUtc();
+        if ($cutoff !== null) {
+            $vendorsQuery['$filter'] = 'lastModifiedDateTime gt '.$cutoff;
+        }
+        $vendors = $this->client()->getCollection('vendors', $vendorsQuery);
         $businessId = (int) $this->settings->business_central_business_id;
         $creatorId = $this->creatorId($businessId);
         $count = 0;
@@ -685,9 +884,16 @@ class BusinessCentralSyncService
             return 0;
         }
 
-        $invoices = $this->client()->getCollection('purchaseInvoices', [
+        $invoicesQuery = [
             '$select' => 'id,number,vendorId,vendorNumber,invoiceDate,postingDate,status,totalAmountExcludingTax,totalAmountIncludingTax,totalTaxAmount',
-        ]);
+        ];
+        $cutoff = $this->deltaCutoffUtc();
+        if ($cutoff !== null) {
+            // Status transitions (e.g. Open to Paid) bump lastModifiedDateTime,
+            // so payment re-synchronization still happens on delta runs.
+            $invoicesQuery['$filter'] = 'lastModifiedDateTime gt '.$cutoff;
+        }
+        $invoices = $this->client()->getCollection('purchaseInvoices', $invoicesQuery);
         $creatorId = $this->creatorId($businessId);
         $count = 0;
 

@@ -722,6 +722,58 @@ class AdminController extends Controller
     // ============================
     // SETTINGS
     // ============================
+
+    /**
+     * Last reported Business Central synchronization status, polled by the
+     * Operations Hub while a background "Save and sync now" run progresses.
+     */
+    public function businessCentralSyncStatus()
+    {
+        $this->authorize('admin');
+
+        return response()->json(BusinessCentralSyncService::syncStatus());
+    }
+
+    /**
+     * Starts `business-central:sync` as a detached background process so the
+     * save request returns immediately; the full synchronization regularly
+     * outlives PHP and web server request timeouts. Returns false when the
+     * host cannot spawn processes, letting the caller run synchronously.
+     */
+    protected function startBusinessCentralBackgroundSync(): bool
+    {
+        try {
+            Cache::put(BusinessCentralSyncService::SYNC_STATUS_CACHE_KEY, [
+                'state' => 'starting',
+                'step' => 'Starting synchronization',
+                'message' => null,
+                'counts' => [],
+                'progress' => 0,
+                'started_at' => now()->toDateTimeString(),
+                'finished_at' => null,
+            ], now()->addHours(6));
+
+            $phpBinary = (new \Symfony\Component\Process\PhpExecutableFinder())->find(false);
+            if (empty($phpBinary)) {
+                return false;
+            }
+            // Child output goes to a log file so a failed start is diagnosable.
+            $command = 'nohup '.escapeshellarg($phpBinary).' '.escapeshellarg(base_path('artisan'))
+                .' business-central:sync >> '.escapeshellarg(storage_path('logs/business-central-sync.log')).' 2>&1 &';
+            $process = \Symfony\Component\Process\Process::fromShellCommandline($command, base_path());
+            $process->setTimeout(10);
+            $process->run();
+
+            return $process->isSuccessful();
+        } catch (\Throwable $e) {
+            \Log::warning('Could not start the Business Central sync in the background; falling back to a synchronous run.', [
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
+
     public function getBusinessCentralCompanies(Request $request)
     {
         $this->authorize('admin');
@@ -884,6 +936,7 @@ class AdminController extends Controller
             'run_top_selling_low_stock_dry_run' => 'nullable|boolean',
             'business_central_enabled' => 'nullable|boolean',
             'business_central_require_sale_sync' => 'nullable|boolean',
+            'business_central_item_tracking_enabled' => 'nullable|boolean',
             'business_central_business_id' => 'nullable|required_if:business_central_enabled,1|integer|exists:business,id',
             'business_central_location_id' => 'nullable|integer|exists:business_locations,id',
             'business_central_api_url' => 'nullable|required_if:business_central_enabled,1|url|max:500',
@@ -1005,6 +1058,7 @@ class AdminController extends Controller
             'top_selling_low_stock_alert_whatsapp_message_param',
             'business_central_enabled',
             'business_central_require_sale_sync',
+            'business_central_item_tracking_enabled',
             'business_central_business_id',
             'business_central_location_id',
             'business_central_api_url',
@@ -1232,6 +1286,18 @@ class AdminController extends Controller
         }
 
         if ($request->boolean('run_business_central_sync_now')) {
+            if ($this->startBusinessCentralBackgroundSync()) {
+                return response()->json([
+                    'success' => true,
+                    'sync_started' => true,
+                    'message' => 'Settings saved. Business Central synchronization is running in the background.',
+                    'toast_type' => 'info',
+                    'settings' => $settings->fresh(),
+                ]);
+            }
+
+            // Background processes are unavailable on this host; fall back to
+            // the previous synchronous run so the sync still happens.
             $exitCode = Artisan::call('business-central:sync');
 
             return response()->json([
