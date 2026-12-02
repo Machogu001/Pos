@@ -133,6 +133,7 @@ return [
 
     // Subscription actions
     'select_plan' => 'Select Plan',
+    'select_plan_below' => 'Select a plan below to get started.',
     'choose_plan_text' => 'Choose your preferred plan from the list.',
     'phone_number_format' => 'Phone Number (254712345678 / 0712345678 / 0112345678)',
     'phone_number_example' => 'Format: 254712345678, 0712345678, or 0112345678',
@@ -355,7 +356,7 @@ return [
     'canceled' => 'Canceled',
     
     // NEW TRANSLATIONS ADDED FOR THE ADMIN DASHBOARD
-    'updating' => '',
+    'updating' => 'Updating...',
     'creating' => 'Creating',
     'settings_updated_successfully' => 'Settings updated successfully',
     'payment' => 'Payment',

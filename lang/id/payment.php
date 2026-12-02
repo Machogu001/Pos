@@ -106,6 +106,7 @@ return [
 
     // Subscription actions
     'select_plan' => 'Pilih Paket',
+    'select_plan_below' => 'Pilih paket di bawah ini untuk memulai.',
     'choose_plan_text' => 'Pilih paket pilihan Anda dari daftar.',
     'phone_number_format' => 'Nomor Telepon (254712345678 / 0712345678 / 0112345678)',
     'phone_number_example' => 'Format: 254712345678, 0712345678, atau 0112345678',
@@ -235,7 +236,7 @@ return [
     'canceled' => 'Dibatalkan',
     
     // NEW TRANSLATIONS ADDED FOR THE ADMIN DASHBOARD
-    'updating' => '',
+    'updating' => 'Memperbarui...',
     'creating' => 'Membuat',
     'settings_updated_successfully' => 'Pengaturan diperbarui berhasil',
     'payment' => 'Pembayaran',
@@ -579,6 +580,8 @@ return [
     'hourly' => 'Setiap jam',
     'daily' => 'Harian',
     'run_at' => 'Jalankan pada',
+    'business_id' => 'ID Bisnis',
+    'location_id' => 'ID Lokasi',
     'last_run_at' => 'Terakhir dijalankan',
     'next_run_at' => 'Selanjutnya dijalankan',
 

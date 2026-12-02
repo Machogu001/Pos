@@ -106,6 +106,7 @@ return [
 
     // Subscription actions
     'select_plan' => 'योजना चुनें',
+    'select_plan_below' => 'शुरू करने के लिए नीचे एक योजना चुनें।',
     'choose_plan_text' => 'सूची से अपनी पसंदीदा योजना चुनें।',
     'phone_number_format' => 'फ़ोन नंबर (254712345678 / 0712345678 / 0112345678)',
     'phone_number_example' => 'प्रारूप: 254712345678, 0712345678, या 0112345678',
@@ -235,7 +236,7 @@ return [
     'canceled' => 'रद्द',
     
     // NEW TRANSLATIONS ADDED FOR THE ADMIN DASHBOARD
-    'updating' => '',
+    'updating' => 'अपडेट हो रहा है...',
     'creating' => 'बनाना',
     'settings_updated_successfully' => 'सेटिंग्स अपडेट की गईं सफलतापूर्वक',
     'payment' => 'भुगतान',
@@ -579,6 +580,8 @@ return [
     'hourly' => 'हर घंटे',
     'daily' => 'दैनिक',
     'run_at' => 'पर चलाएं',
+    'business_id' => 'व्यवसाय आईडी',
+    'location_id' => 'स्थान आईडी',
     'last_run_at' => 'अंतिम रन',
     'next_run_at' => 'अगला रन',
 

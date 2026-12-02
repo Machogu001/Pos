@@ -281,7 +281,7 @@
                             <i class="fas fa-info-circle tw-text-blue-400 tw-text-xl"></i>
                         </div>
                         <p class="tw-text-sm tw-font-semibold tw-text-gray-800 tw-mb-1">{{ __('payment.no_active_subscription') }}</p>
-                        <p class="tw-text-xs tw-text-gray-400">{{ __('payment.select_plan_below') ?? 'Select a plan below to get started.' }}</p>
+                        <p class="tw-text-xs tw-text-gray-400">{{ __('payment.select_plan_below') }}</p>
                     @endif
                 </div>
                 @endif
