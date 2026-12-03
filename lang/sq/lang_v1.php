@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'default_direct_sale_unit' => 'Njësia e parazgjedhur për shtimin e shitjes',
+    'default_pos_sale_unit' => 'Njësia e parazgjedhur për shitjen POS',
+    'default_page_sale_unit_help' => 'Përdoret për rreshtat e rinj të shitjes kur është e disponueshme për produktin; përndryshe përdoret njësia ekzistuese e parazgjedhur e shitjes.',
+    'some_error_in_input_field' => 'Të dhëna të pavlefshme. Kontrolloni informacionin e futur dhe provoni përsëri.',
     'enable_editing_product_from_purchase' => 'Aktivizo çmimin e redaktimit të produktit nga ekrani i blerjes',
     'sales_commission_agent' => 'Agjent i Komisionit të Shitjes',
     'sales_commission_agents' => 'Agjentët e Komisionit të Shitjes',

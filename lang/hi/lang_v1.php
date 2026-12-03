@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'default_direct_sale_unit' => 'बिक्री जोड़ने की डिफ़ॉल्ट इकाई',
+    'default_pos_sale_unit' => 'POS बिक्री की डिफ़ॉल्ट इकाई',
+    'default_page_sale_unit_help' => 'उत्पाद के लिए उपलब्ध होने पर नई बिक्री पंक्तियों में इसका उपयोग होगा; अन्यथा मौजूदा डिफ़ॉल्ट बिक्री इकाई का उपयोग होगा।',
+    'some_error_in_input_field' => 'अमान्य इनपुट। दर्ज की गई जानकारी जाँचें और फिर से प्रयास करें।',
     'enable_editing_product_from_purchase' => 'खरीद स्क्रीन से उत्पाद की कीमत को संपादित करना सक्षम करें',
     'sales_commission_agent' => 'सेल्स कमीशन एजेंट',
     'sales_commission_agents' => 'सेल्स कमीशन एजेंटस',

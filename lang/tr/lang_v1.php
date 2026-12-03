@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'default_direct_sale_unit' => 'Satış ekleme için varsayılan birim',
+    'default_pos_sale_unit' => 'POS satışı için varsayılan birim',
+    'default_page_sale_unit_help' => 'Ürün için kullanılabiliyorsa yeni satış satırlarında kullanılır; aksi hâlde mevcut varsayılan satış birimi kullanılır.',
+    'some_error_in_input_field' => 'Geçersiz giriş. Girilen bilgileri kontrol edip tekrar deneyin.',
     'enable_editing_product_from_purchase' => 'Satınalma ekranından ürün fiyatını düzenlemeyi etkinleştir',
     'sales_commission_agent' => 'Komisyonlu Satışçı',
     'sales_commission_agents' => 'Komisyonlu Satışçılar',

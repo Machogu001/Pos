@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'default_direct_sale_unit' => 'Unitatea implicită pentru adăugarea vânzării',
+    'default_pos_sale_unit' => 'Unitatea implicită pentru vânzarea POS',
+    'default_page_sale_unit_help' => 'Se folosește pentru liniile noi de vânzare dacă este disponibilă pentru produs; în caz contrar, se folosește unitatea implicită de vânzare existentă.',
+    'some_error_in_input_field' => 'Date de intrare nevalide. Verificați informațiile introduse și încercați din nou.',
     'enable_editing_product_from_purchase' => 'Enable editing product price from purchase screen',
     'sales_commission_agent' => 'Agent vanzari',
     'sales_commission_agents' => 'Agenti vanzari',

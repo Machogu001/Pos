@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'default_direct_sale_unit' => 'ຫົວໜ່ວຍເລີ່ມຕົ້ນສຳລັບເພີ່ມການຂາຍ',
+    'default_pos_sale_unit' => 'ຫົວໜ່ວຍເລີ່ມຕົ້ນສຳລັບການຂາຍ POS',
+    'default_page_sale_unit_help' => 'ໃຊ້ສຳລັບລາຍການຂາຍໃໝ່ເມື່ອສິນຄ້າມີຫົວໜ່ວຍນີ້; ຖ້າບໍ່ມີ ຈະໃຊ້ຫົວໜ່ວຍຂາຍເລີ່ມຕົ້ນເດີມ.',
+    'some_error_in_input_field' => 'ຂໍ້ມູນບໍ່ຖືກຕ້ອງ. ກວດສອບຂໍ້ມູນທີ່ປ້ອນແລ້ວລອງອີກຄັ້ງ.',
     'enable_editing_product_from_purchase' => 'ເປີດໃຊ້ການແກ້ໄຂລາຄາສິນຄ້າຈາກໜ້າຈໍຊື້',
     'sales_commission_agent' => 'ຕົວແທນຄ່ານາຍໜ້າ',
     'sales_commission_agents' => 'ຕົວແທນນາຍໜ້າການຂາຍ',

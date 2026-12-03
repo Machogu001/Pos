@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'default_direct_sale_unit' => 'Standardeinheit für Verkauf hinzufügen',
+    'default_pos_sale_unit' => 'Standardeinheit für POS-Verkauf',
+    'default_page_sale_unit_help' => 'Wird für neue Verkaufspositionen verwendet, wenn die Einheit für das Produkt verfügbar ist; andernfalls gilt die bestehende Standardverkaufseinheit.',
+    'some_error_in_input_field' => 'Ungültige Eingabe. Überprüfen Sie die eingegebenen Angaben und versuchen Sie es erneut.',
     'enable_editing_product_from_purchase' => 'Bearbeiten des Produktpreises vom Kaufbildschirm aktivieren',
     'sales_commission_agent' => 'Vertreter der Verkaufskommission',
     'sales_commission_agents' => 'Agenten der Verkaufskommission',
