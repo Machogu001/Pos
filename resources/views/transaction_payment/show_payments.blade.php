@@ -26,6 +26,7 @@
         </div>
 
         <div class="modal-body">
+            @include('sale_pos.partials.bc_invoice_payment_info')
             @if(in_array($transaction->type, ['purchase', 'purchase_return']))
                 <div class="row invoice-info">
                     <div class="col-sm-4 invoice-col">
@@ -157,7 +158,7 @@
                     <br>
                 @endif
             @endcan
-            @if($transaction->payment_status != 'paid')
+            @if($transaction->payment_status != 'paid' && !$transaction->usesBusinessCentralPayments())
                 <div class="row">
                     <div class="col-md-12">
                         @if((auth()->user()->can('hms.add_booking_payment') && (in_array($transaction->type, ['hms_booking']))) || (auth()->user()->can('purchase.payments') && (in_array($transaction->type, ['purchase', 'purchase_return']))) || (auth()->user()->can('sell.payments') && (in_array($transaction->type, ['sell', 'sell_return']))) || ((auth()->user()->can('all_expense.access') || auth()->user()->can('view_own_expense')) &&  $transaction->type == 'expense') )

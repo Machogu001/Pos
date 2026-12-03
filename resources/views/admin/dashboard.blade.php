@@ -1670,6 +1670,7 @@
                     <input type="hidden" name="business_central_enabled" value="0">
                     <input type="hidden" name="business_central_require_sale_sync" value="0">
                     <input type="hidden" name="business_central_item_tracking_enabled" value="0">
+                    <input type="hidden" name="business_central_branch_routing_enabled" value="0">
 
                     <div class="modal-body bc-modal-body">
                         <div id="bcSyncPanel" class="bc-sync-panel mb-3 d-none">
@@ -1696,6 +1697,7 @@
                                         <li data-step="salespeople"><i class="fas fa-circle"></i><span>Salespeople</span><em></em></li>
                                         <li data-step="inventory"><i class="fas fa-circle"></i><span>Inventory</span><em></em></li>
                                         <li data-step="sales"><i class="fas fa-circle"></i><span>POS sales</span><em></em></li>
+                                        <li data-step="invoice_payments"><i class="fas fa-circle"></i><span>Invoice balances</span><em></em></li>
                                     </ul>
                                 </div>
                             </div>
@@ -1852,6 +1854,21 @@
                                         </div>
                                         <div class="bc-toggle-card mt-3">
                                             <div class="bc-toggle-copy">
+                                                <label class="fw-bold mb-1" for="businessCentralBranchRouting">Route sales to the customer’s mapped BC branch</label>
+                                                <small class="text-muted d-block">Requires the updated BreMac POS BC extension and sales codeunit. Customers without an enabled location mapping use the selected POS branch. BC uses the customer’s Dimension 1, or the location’s default Dimension 1.</small>
+                                            </div>
+                                            <div class="bc-toggle-control">
+                                                <input class="bc-toggle-input" type="checkbox" name="business_central_branch_routing_enabled"
+                                                       id="businessCentralBranchRouting" value="1"
+                                                       {{ ($settings?->business_central_branch_routing_enabled ?? false) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralBranchRouting">
+                                                    <span class="sr-only">Toggle BC branch routing</span>
+                                                </label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
+                                        <div class="bc-toggle-card mt-3">
+                                            <div class="bc-toggle-copy">
                                                 <label class="fw-bold mb-1" for="businessCentralItemTracking">Allocate BC item tracking before posting sales</label>
                                                 <small class="text-muted d-block">
                                                     Enable only when Business Central uses item tracking (lot/serial/package numbers).
@@ -1994,10 +2011,16 @@
                                         <span class="badge bg-primary rounded-circle me-2">4</span>
                                         <div>
                                             <h6 class="mb-0 fw-bold">Map POS branches to BC locations</h6>
-                                            <small class="text-muted">Enable each branch that should synchronize and enter its BC location code.</small>
+                                            <small class="text-muted">Enable each branch that should synchronize. Save the connection first, then load BC locations and their default branch dimensions.</small>
                                         </div>
                                     </div>
                                     <div class="card-body p-0">
+                                        <div class="p-3">
+                                            <button type="button" class="btn btn-outline-primary btn-sm" onclick="loadBusinessCentralLocations(this)">Load BC locations</button>
+                                            <span id="bcLocationStatus" class="small text-muted ms-2"></span>
+                                            <datalist id="bcLocationChoices"></datalist>
+                                            <div id="bcUnmappedLocations" class="small mt-2"></div>
+                                        </div>
                                         <div class="table-responsive">
                                             <table class="table table-hover table-sm align-middle mb-0">
                                                 <thead class="table-light">
@@ -2006,6 +2029,7 @@
                                                         <th>POS business</th>
                                                         <th>POS branch</th>
                                                         <th>BC location code</th>
+                                                        <th>Default branch dimension</th>
                                                         <th>Resolved BC location ID</th>
                                                     </tr>
                                                 </thead>
@@ -2013,7 +2037,7 @@
                                                     @forelse(($schedulerLocations ?? collect()) as $location)
                                                         @php($bcLocationMapping = ($businessCentralLocationMappings ?? collect())->get($location->id))
                                                         @php($locationBusiness = ($schedulerBusinesses ?? collect())->firstWhere('id', $location->business_id))
-                                                        <tr>
+                                                        <tr data-bc-business-id="{{ $location->business_id }}">
                                                             <td class="ps-3">
                                                                 <input type="hidden" name="business_central_location_mappings[{{ $location->id }}][enabled]" value="0">
                                                                 <input type="checkbox" class="form-check-input"
@@ -2024,15 +2048,16 @@
                                                             <td>{{ $locationBusiness?->name ?? $location->business_id }}</td>
                                                             <td class="fw-medium">{{ $location->name }}</td>
                                                             <td>
-                                                                <input type="text" class="form-control form-control-sm"
+                                                                <input type="text" class="form-control form-control-sm bc-location-code" list="bcLocationChoices"
                                                                        name="business_central_location_mappings[{{ $location->id }}][bc_location_code]"
                                                                        value="{{ $bcLocationMapping?->bc_location_code ?? '' }}"
                                                                        placeholder="e.g. MAIN">
                                                             </td>
+                                                            <td class="small text-muted bc-location-branch">Load BC locations</td>
                                                             <td class="small text-muted">{{ $bcLocationMapping?->bc_location_id ?? 'Resolved on first sync' }}</td>
                                                         </tr>
                                                     @empty
-                                                        <tr><td colspan="5" class="text-center text-muted py-4">No POS locations are available.</td></tr>
+                                                        <tr><td colspan="6" class="text-center text-muted py-4">No POS locations are available.</td></tr>
                                                     @endforelse
                                                 </tbody>
                                             </table>
@@ -2675,6 +2700,10 @@
             border-color: #bbf7d0;
             background: #f4fdf7;
         }
+        .bc-sync-panel.is-warning {
+            border-color: #fde68a;
+            background: #fffbeb;
+        }
         .bc-panel-ring {
             position: relative;
             width: 64px;
@@ -2705,6 +2734,9 @@
         .bc-sync-panel.is-failed .bc-panel-ring-value {
             stroke: #dc2626;
         }
+        .bc-sync-panel.is-warning .bc-panel-ring-value {
+            stroke: #d97706;
+        }
         .bc-panel-ring-label {
             position: absolute;
             inset: 0;
@@ -2721,6 +2753,10 @@
         }
         .bc-sync-panel.is-failed .bc-panel-ring-label {
             color: #dc2626;
+            font-size: 1.3rem;
+        }
+        .bc-sync-panel.is-warning .bc-panel-ring-label {
+            color: #d97706;
             font-size: 1.3rem;
         }
         .bc-mode-badge {
@@ -4043,7 +4079,7 @@
                 });
             };
             const showSurfaces = () => {
-                if (panel) panel.classList.remove('d-none', 'is-success', 'is-failed');
+                if (panel) panel.classList.remove('d-none', 'is-success', 'is-failed', 'is-warning');
             };
             const setMode = (mode) => {
                 if (!panelMode) return;
@@ -4096,6 +4132,15 @@
                         finish('is-success', '\u2713', 100, 'Synchronization complete', status.message || '');
                         if (typeof showToast === 'function') {
                             showToast('success', status.message || 'Business Central synchronization finished.');
+                        }
+                    } else if (status.state === 'warning') {
+                        stop();
+                        renderSteps(status);
+                        setMode(status.mode);
+                        setElapsed(status.started_at);
+                        finish('is-warning', '!', 100, 'Synchronization completed with unresolved invoices', status.message || '');
+                        if (typeof showToast === 'function') {
+                            showToast('warning', status.message || 'Some BC invoice balances remain unresolved.');
                         }
                     } else if (status.state === 'failed') {
                         stop();
@@ -4157,6 +4202,78 @@
         if (window.jQuery) {
             $(document).on('shown.bs.modal', '#businessCentralModal', resumeBusinessCentralSyncIfActive);
         }
+
+        let businessCentralLoadedLocations = [];
+        let businessCentralLoadedBusinessId = null;
+
+        function refreshBusinessCentralLocationDisplay() {
+            const card = document.getElementById('bc-setup-locations');
+            const available = document.getElementById('bcUnmappedLocations');
+            if (!card || !available || businessCentralLoadedBusinessId === null) return;
+            const byCode = new Map(businessCentralLoadedLocations.map(location => [String(location.code).trim().toUpperCase(), location]));
+            const mapped = new Set();
+            card.querySelectorAll('tr[data-bc-business-id]').forEach(row => {
+                const input = row.querySelector('.bc-location-code');
+                const enabled = row.querySelector('input[type="checkbox"]');
+                const code = input.value.trim().toUpperCase();
+                const location = byCode.get(code);
+                row.querySelector('.bc-location-branch').textContent = location
+                    ? (location.branchCode || 'No default branch dimension')
+                    : (code ? 'Not found in loaded BC locations' : '—');
+                if (enabled.checked && String(row.dataset.bcBusinessId) === String(businessCentralLoadedBusinessId) && code) {
+                    mapped.add(code);
+                }
+            });
+            available.replaceChildren();
+            businessCentralLoadedLocations.forEach(location => {
+                if (mapped.has(String(location.code).trim().toUpperCase())) return;
+                const line = document.createElement('div');
+                line.textContent = location.code + ' — ' + location.name + ' (branch: ' + (location.branchCode || 'not set') + ') ';
+                @can('business_settings.access')
+                if (String(businessCentralLoadedBusinessId) === @json((string) session('user.business_id'))) {
+                    const link = document.createElement('a');
+                    const url = new URL('{{ action([\App\Http\Controllers\BusinessLocationController::class, 'index']) }}', window.location.origin);
+                    url.searchParams.set('bc_location_code', location.code);
+                    link.href = url.toString();
+                    link.textContent = 'Create POS branch';
+                    line.appendChild(link);
+                }
+                @endcan
+                available.appendChild(line);
+            });
+        }
+
+        async function loadBusinessCentralLocations(button) {
+            const status = document.getElementById('bcLocationStatus');
+            button.disabled = true;
+            status.textContent = 'Loading saved company locations...';
+            try {
+                const response = await fetch('{{ route('admin.settings.business-central.locations') }}', {
+                    headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+                });
+                const data = await response.json();
+                if (!response.ok || !data.success) throw new Error(data.message || 'Could not load BC locations.');
+                const form = button.closest('form');
+                if (String(form.querySelector('#businessCentralBusiness').value) !== String(data.business_id)
+                    || String(form.querySelector('#businessCentralCompany').value) !== String(data.company_id)) {
+                    throw new Error('Save the selected POS business and BC company before loading locations.');
+                }
+                businessCentralLoadedLocations = data.locations;
+                businessCentralLoadedBusinessId = data.business_id;
+                const choices = document.getElementById('bcLocationChoices');
+                choices.replaceChildren();
+                data.locations.forEach(location => choices.appendChild(new Option(location.name + ' — ' + (location.branchCode || 'no branch dimension'), location.code)));
+                refreshBusinessCentralLocationDisplay();
+                status.textContent = data.locations.length + ' BC locations loaded for the saved company. Create branches while signed in to that business.';
+            } catch (error) {
+                status.textContent = error.message;
+            } finally {
+                button.disabled = false;
+            }
+        }
+
+        document.getElementById('bc-setup-locations')?.addEventListener('input', refreshBusinessCentralLocationDisplay);
+        document.getElementById('bc-setup-locations')?.addEventListener('change', refreshBusinessCentralLocationDisplay);
 
         async function loadBusinessCentralCompanies(button) {
             const form = button.closest('form');

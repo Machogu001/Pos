@@ -9,6 +9,19 @@ use Tests\TestCase;
 
 class BusinessCentralClientTest extends TestCase
 {
+    public function test_invoice_ledger_query_escapes_customer_and_invoice_numbers_and_does_not_filter_out_closed_entries(): void
+    {
+        Http::fake(['*posCustomerInvoiceLedgers*' => Http::response(['value' => []])]);
+        (new BusinessCentralClient($this->settings()))->customerInvoiceLedger("C'1", "INV'1");
+        Http::assertSent(function ($request) {
+            $query = [];
+            parse_str(parse_url($request->url(), PHP_URL_QUERY), $query);
+
+            return $query['$filter'] === "customerNumber eq 'C''1' and documentNumber eq 'INV''1'"
+                && $query['$select'] === 'customerNumber,documentNumber,amount,remainingAmount,open';
+        });
+    }
+
     public function test_it_downloads_a_sales_invoice_pdf_from_the_bc_media_link(): void
     {
         Http::fake([
@@ -155,6 +168,57 @@ class BusinessCentralClientTest extends TestCase
         });
     }
 
+    public function test_branch_routing_uses_the_versioned_sales_operation(): void
+    {
+        Http::fake([
+            'https://bc.test/BC240/WS/TEST/Codeunit/BreMacPOSSalesIntegration' => Http::response(
+                '<?xml version="1.0" encoding="utf-8"?>'
+                .'<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">'
+                .'<soap:Body><PostSaleV5_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration">'
+                .'<return_value>{"success":true,"id":"posted-id","number":"INV-1"}</return_value>'
+                .'</PostSaleV5_Result></soap:Body></soap:Envelope>',
+                200,
+                ['Content-Type' => 'text/xml']
+            ),
+        ]);
+        $settings = $this->settings();
+        $settings->business_central_sales_codeunit_url = 'https://bc.test/BC240/WS/TEST/Codeunit/BreMacPOSSalesIntegration';
+
+        $result = (new BusinessCentralClient($settings))->postSale(['locationCode' => 'HQ'], true);
+
+        $this->assertSame('INV-1', $result['number']);
+        Http::assertSent(fn ($request) => $request->hasHeader(
+            'SOAPAction',
+            'urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration:PostSaleV5'
+        ));
+    }
+
+    public function test_branch_routing_does_not_retry_with_an_older_codeunit_operation(): void
+    {
+        Http::fake([
+            'https://bc.test/BC240/WS/TEST/Codeunit/BreMacPOSSalesIntegration' => Http::response(
+                '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<soap:Fault><faultstring>Unknown operation PostSaleV5</faultstring></soap:Fault>'
+                .'</soap:Body></soap:Envelope>',
+                500,
+                ['Content-Type' => 'text/xml']
+            ),
+        ]);
+        $settings = $this->settings();
+        $settings->business_central_sales_codeunit_url = 'https://bc.test/BC240/WS/TEST/Codeunit/BreMacPOSSalesIntegration';
+        try {
+            (new BusinessCentralClient($settings))->postSale(['locationCode' => 'HQ'], true);
+            $this->fail('The old codeunit must not be used as a fallback.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('Unknown operation PostSaleV5', $exception->getMessage());
+        }
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request->hasHeader(
+            'SOAPAction',
+            'urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration:PostSaleV5'
+        ));
+    }
+
     public function test_it_resolves_item_units_from_the_custom_api_when_inventory_uses_odata(): void
     {
         Http::fake([
@@ -177,6 +241,27 @@ class BusinessCentralClientTest extends TestCase
         Http::assertSent(fn ($request) => str_starts_with(
             $request->url(),
             'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)/posItemUnits'
+        ));
+    }
+
+    public function test_it_loads_location_branch_dimensions_from_the_custom_api(): void
+    {
+        Http::fake([
+            'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)/posLocations*' => Http::response([
+                'value' => [
+                    ['id' => 'location-1', 'code' => 'HQ', 'name' => 'Head office', 'branchCode' => 'NAIROBI'],
+                    ['id' => 'location-2', 'code' => 'STORE', 'name' => 'Store', 'branchCode' => ''],
+                ],
+            ]),
+        ]);
+
+        $rows = (new BusinessCentralClient($this->settings()))->locationsWithBranchDimensions();
+
+        $this->assertSame('NAIROBI', $rows[0]['branchCode']);
+        $this->assertSame('', $rows[1]['branchCode']);
+        Http::assertSent(fn ($request) => str_contains(
+            urldecode($request->url()),
+            '/posLocations?$select=id,code,name,branchCode'
         ));
     }
 

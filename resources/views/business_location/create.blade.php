@@ -2,6 +2,9 @@
     <div class="modal-content">
 
         {!! Form::open(['url' => action([\App\Http\Controllers\BusinessLocationController::class, 'store']), 'method' => 'post', 'id' => 'business_location_add_form', 'autocomplete' => 'off' ]) !!}
+        @if(!empty($bcLocation))
+            <input type="hidden" name="bc_location_code" value="{{ $bcLocation['code'] }}">
+        @endif
 
         <div class="modal-header">
             <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
@@ -9,11 +12,15 @@
         </div>
 
         <div class="modal-body">
+            @if(!empty($bcLocation))
+                <p>Business Central location: <strong>{{ $bcLocation['code'] }} — {{ $bcLocation['name'] }}</strong>
+                    (default branch: {{ $bcLocation['branchCode'] ?: 'not set' }}). Choose the POS invoice and payment settings below.</p>
+            @endif
             <div class="row">
                 <div class="col-sm-12">
                     <div class="form-group">
                         {!! Form::label('name', __( 'invoice.name' ) . ':*') !!}
-                        {!! Form::text('name', null, ['class' => 'form-control', 'required', 'placeholder' => __( 'invoice.name' ) ]); !!}
+                        {!! Form::text('name', $bcLocation['name'] ?? null, ['class' => 'form-control', 'required', 'placeholder' => __( 'invoice.name' ) ]); !!}
                     </div>
                 </div>
                 <div class="clearfix"></div>

@@ -266,6 +266,22 @@ class BusinessCentralClient
         ], $this->bremacPosEntityUrl('posCustomerLocations'));
     }
 
+    public function locationsWithBranchDimensions(): array
+    {
+        return $this->getCollection('posLocations', [
+            '$select' => 'id,code,name,branchCode',
+        ], $this->bremacPosEntityUrl('posLocations'));
+    }
+
+    public function customerInvoiceLedger(string $customerNumber, string $invoiceNumber): array
+    {
+        return $this->getCollection('posCustomerInvoiceLedgers', [
+            '$filter' => "customerNumber eq '".str_replace("'", "''", $customerNumber)
+                ."' and documentNumber eq '".str_replace("'", "''", $invoiceNumber)."'",
+            '$select' => 'customerNumber,documentNumber,amount,remainingAmount,open',
+        ], $this->bremacPosEntityUrl('posCustomerInvoiceLedgers'));
+    }
+
     /**
      * Resolves the URL of a BreMac POS extension API entity set, preferring
      * the configured inventory URL's base and falling back to deriving the
@@ -337,13 +353,13 @@ class BusinessCentralClient
         return trim((string) $this->settings->business_central_sales_codeunit_url) !== '';
     }
 
-    public function postSale(array $payload): array
+    public function postSale(array $payload, bool $usePosLocation = false): array
     {
         // Posting (with lot allocation) can exceed the default timeout under
         // load; BC keeps processing even if this connection drops, and the
         // caller verifies the posted invoice on connection errors.
         return $this->callSalesCodeunit(
-            'PostSaleV4',
+            $usePosLocation ? 'PostSaleV5' : 'PostSaleV4',
             ['saleJson' => json_encode($payload, JSON_THROW_ON_ERROR)],
             'post POS sale',
             120

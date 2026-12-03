@@ -101,6 +101,9 @@ class TransactionPaymentController extends Controller
                 abort(403, 'Unauthorized action.');
             }
 
+            if ($transaction->usesBusinessCentralPayments()) {
+                throw new \InvalidArgumentException('Record Add Sale invoice payments in Business Central; the balance is synchronized from the customer ledger.');
+            }
             if ($transaction->payment_status != 'paid') {
                 $inputs = $request->only(['amount', 'method', 'note', 'card_number', 'card_holder_name',
                     'card_transaction_number', 'card_type', 'card_month', 'card_year', 'card_security',
@@ -181,7 +184,9 @@ class TransactionPaymentController extends Controller
             DB::rollBack();
             $msg = __('messages.something_went_wrong');
 
-            if (get_class($e) == \App\Exceptions\AdvanceBalanceNotAvailable::class || $e instanceof \InvalidArgumentException) {
+            if ($e instanceof \Illuminate\Validation\ValidationException) {
+                $msg = collect($e->errors())->flatten()->first();
+            } elseif (get_class($e) == \App\Exceptions\AdvanceBalanceNotAvailable::class || $e instanceof \InvalidArgumentException) {
                 $msg = $e->getMessage();
             } else {
                 \Log::emergency('File:'.$e->getFile().'Line:'.$e->getLine().'Message:'.$e->getMessage());
@@ -361,7 +366,9 @@ class TransactionPaymentController extends Controller
             \Log::emergency('File:'.$e->getFile().'Line:'.$e->getLine().'Message:'.$e->getMessage());
 
             $output = ['success' => false,
-                'msg' => __('messages.something_went_wrong'),
+                'msg' => $e instanceof \Illuminate\Validation\ValidationException
+                    ? collect($e->errors())->flatten()->first()
+                    : __('messages.something_went_wrong'),
             ];
         }
 
@@ -449,6 +456,7 @@ class TransactionPaymentController extends Controller
             $transaction = Transaction::where('business_id', $business_id)
                                         ->with(['contact', 'location'])
                                         ->findOrFail($transaction_id);
+            abort_if($transaction->usesBusinessCentralPayments(), 422, 'This invoice is settled in Business Central. Its balance is synchronized from the customer ledger.');
             if ($transaction->payment_status != 'paid') {
                 $show_advance = in_array($transaction->type, ['sell', 'purchase']) ? true : false;
                 $payment_types = $this->transactionUtil->payment_types($transaction->location, $show_advance);

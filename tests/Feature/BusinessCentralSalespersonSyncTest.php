@@ -1020,6 +1020,312 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             ->posLocationIdForContact($business->id, $contact->id));
     }
 
+    public function test_opt_in_branch_routing_checks_customer_mapping_permissions_and_stale_codes(): void
+    {
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('ROUTE-1');
+        $mainId = $sale->location_id;
+        $main = DB::table('business_locations')->where('id', $mainId)->first();
+        $otherId = DB::table('business_locations')->insertGetId([
+            'business_id' => $business->id,
+            'name' => 'Other branch',
+            'country' => 'Kenya',
+            'state' => 'Nairobi',
+            'city' => 'Nairobi',
+            'zip_code' => '00100',
+            'invoice_scheme_id' => $main->invoice_scheme_id,
+            'invoice_layout_id' => $main->invoice_layout_id,
+            'is_active' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        BusinessCentralLocationMapping::create([
+            'business_id' => $business->id,
+            'pos_location_id' => $otherId,
+            'bc_location_code' => 'STORE',
+            'enabled' => true,
+        ]);
+        $sale->contact->update(['bc_location_code' => 'store']);
+        $this->assertFalse(app(BusinessCentralSyncService::class)->routesCustomerLocationsFor($business->id));
+        AdminSetting::first()->update(['business_central_branch_routing_enabled' => true]);
+        $service = app(BusinessCentralSyncService::class);
+        $this->assertTrue($service->routesCustomerLocationsFor($business->id));
+        $options = $service->saleLocationOptions($business->id, [$mainId]);
+        $this->assertTrue($options['HQ']['allowed']);
+        $this->assertFalse($options['STORE']['allowed']);
+        $this->assertNotNull($service->saleLocationError($business->id, $sale->contact_id, $mainId, 'all', 'HQ'));
+        $this->assertNotNull($service->saleLocationError($business->id, $sale->contact_id, $otherId, [$mainId], 'STORE'));
+        $this->assertNotNull($service->saleLocationError($business->id, $sale->contact_id, $otherId, 'all', 'OLD'));
+        $this->assertNull($service->saleLocationError($business->id, $sale->contact_id, $otherId, 'all', 'store'));
+
+        $sale->contact->update(['bc_location_code' => 'UNMAPPED']);
+        $this->assertNull($service->saleLocationError($business->id, $sale->contact_id, $mainId, 'all', 'HQ'));
+        DB::table('business_locations')->where('id', $otherId)->update(['is_active' => false]);
+        $sale->contact->update(['bc_location_code' => 'STORE']);
+        $this->assertNull($service->saleLocationError($business->id, $sale->contact_id, $mainId, 'all', 'HQ'));
+        DB::table('business_locations')->where('id', $otherId)->update(['is_active' => true]);
+        BusinessCentralLocationMapping::where('pos_location_id', $otherId)->update(['bc_location_code' => 'hq']);
+        $this->assertStringContainsString(
+            'more than one POS branch',
+            $service->saleLocationError($business->id, $sale->contact_id, $mainId, 'all', 'HQ')
+        );
+    }
+
+    public function test_branch_routed_sale_uses_its_saved_location_even_after_mapping_changes(): void
+    {
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('ROUTE-2');
+        $sale->bc_sale_location_code = 'ORIGINAL';
+        $sale->save();
+        BusinessCentralLocationMapping::where('pos_location_id', $sale->location_id)
+            ->update(['bc_location_code' => 'CHANGED', 'enabled' => false]);
+        AdminSetting::first()->update([
+            'business_central_branch_routing_enabled' => false,
+            'business_central_sales_codeunit_url' => 'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration',
+        ]);
+        Http::fake([
+            'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration' => Http::response(
+                '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<PostSaleV5_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration">'
+                .'<return_value>{"success":true,"id":"posted-id","number":"INV-1"}</return_value>'
+                .'</PostSaleV5_Result></soap:Body></soap:Envelope>',
+                200,
+                ['Content-Type' => 'text/xml']
+            ),
+        ]);
+
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        Http::assertSent(fn ($request) => $request->hasHeader(
+            'SOAPAction',
+            'urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration:PostSaleV5'
+        ) && str_contains($request->body(), '"locationCode":"ORIGINAL"'));
+    }
+
+    public function test_branch_routed_sale_never_falls_back_to_the_standard_invoice_api(): void
+    {
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('ROUTE-3');
+        $sale->bc_sale_location_code = 'HQ';
+        $sale->save();
+        Http::fake();
+
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('A sale requiring branch routing must fail without the sales codeunit.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('requires the updated BreMac POS sales codeunit', $exception->getMessage());
+        }
+        Http::assertNothingSent();
+        $this->assertDatabaseHas('business_central_mappings', [
+            'entity_type' => 'sale',
+            'local_id' => $sale->id,
+            'status' => 'failed',
+        ]);
+    }
+
+    public function test_cross_branch_sale_payment_stays_in_the_open_register(): void
+    {
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('ROUTE-4');
+        $main = DB::table('business_locations')->where('id', $sale->location_id)->first();
+        $registerLocationId = DB::table('business_locations')->insertGetId([
+            'business_id' => $business->id,
+            'name' => 'Register branch',
+            'country' => 'Kenya',
+            'state' => 'Nairobi',
+            'city' => 'Nairobi',
+            'zip_code' => '00100',
+            'invoice_scheme_id' => $main->invoice_scheme_id,
+            'invoice_layout_id' => $main->invoice_layout_id,
+            'is_active' => true,
+        ]);
+        $register = \App\CashRegister::create([
+            'business_id' => $business->id,
+            'user_id' => $business->owner_id,
+            'location_id' => $registerLocationId,
+            'status' => 'open',
+        ]);
+        $this->actingAs(User::findOrFail($business->owner_id));
+        $this->withSession(['currency' => ['decimal_separator' => '.', 'thousand_separator' => ',']]);
+
+        app(\App\Utils\CashRegisterUtil::class)->addSellPayments($sale, [
+            ['amount' => 15, 'method' => 'cash', 'is_return' => 0],
+        ]);
+
+        $this->assertDatabaseHas('cash_register_transactions', [
+            'cash_register_id' => $register->id,
+            'transaction_id' => $sale->id,
+            'amount' => 15,
+        ]);
+    }
+
+    public function test_pos_and_direct_sale_reject_items_entered_at_the_wrong_customer_branch(): void
+    {
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('ROUTE-6');
+        $main = DB::table('business_locations')->where('id', $sale->location_id)->first();
+        $otherId = DB::table('business_locations')->insertGetId([
+            'business_id' => $business->id, 'name' => 'Other branch', 'country' => 'Kenya',
+            'state' => 'Nairobi', 'city' => 'Nairobi', 'zip_code' => '00100',
+            'invoice_scheme_id' => $main->invoice_scheme_id, 'invoice_layout_id' => $main->invoice_layout_id,
+            'is_active' => true,
+        ]);
+        BusinessCentralLocationMapping::create([
+            'business_id' => $business->id, 'pos_location_id' => $otherId,
+            'bc_location_code' => 'STORE', 'enabled' => true,
+        ]);
+        $sale->contact->update(['bc_location_code' => 'STORE']);
+        AdminSetting::first()->update(['business_central_branch_routing_enabled' => true]);
+        $owner = User::findOrFail($business->owner_id);
+        foreach (['sell.create', 'direct_sell.access', 'access_all_locations'] as $name) {
+            $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($name));
+        }
+        \App\CashRegister::create([
+            'business_id' => $business->id, 'user_id' => $owner->id,
+            'location_id' => $sale->location_id, 'status' => 'open',
+        ]);
+        $transactionUtil = \Mockery::mock(\App\Utils\TransactionUtil::class);
+        $transactionUtil->shouldReceive('isCustomerCreditLimitExeeded')->andReturn(false);
+        $this->app->instance(\App\Utils\TransactionUtil::class, $transactionUtil);
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class);
+        $module->shouldReceive('isSubscribed')->andReturn(true);
+        $module->shouldReceive('isQuotaAvailable')->andReturn(true);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-branch-sale',
+            [\App\Http\Controllers\SellPosController::class, 'store']
+        );
+        $input = [
+            'status' => 'final', 'contact_id' => $sale->contact_id,
+            'location_id' => $sale->location_id, 'bc_routing_location_code' => 'HQ',
+            'products' => [['variation_id' => $sale->sell_lines->first()->variation_id]],
+        ];
+        $session = ['user.business_id' => $business->id, 'user.id' => $owner->id];
+        $count = Transaction::count();
+        $this->actingAs($owner)->withSession($session)
+            ->postJson('http://localhost/test-branch-sale', $input)
+            ->assertOk()->assertJson(['success' => 0])
+            ->assertJsonFragment(['msg' => 'The customer’s mapped sale location changed. Reload the sale and select the customer again before adding items.']);
+        $input['is_direct_sale'] = 1;
+        $this->actingAs($owner)->withSession($session)
+            ->post('http://localhost/test-branch-sale', $input)
+            ->assertRedirect()->assertSessionHas('status.success', 0);
+        $this->assertSame($count, Transaction::count());
+    }
+
+    public function test_bc_location_creation_reuses_the_pos_branch_form_and_rejects_duplicates(): void
+    {
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('ROUTE-5');
+        $existing = DB::table('business_locations')->where('id', $sale->location_id)->first();
+        $owner = User::findOrFail($business->owner_id);
+        $permission = \Spatie\Permission\Models\Permission::findOrCreate('business_settings.access');
+        $owner->givePermissionTo($permission);
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class);
+        $module->shouldReceive('isSubscribed')->andReturn(true);
+        $module->shouldReceive('isQuotaAvailable')->andReturn(true);
+        $module->shouldReceive('setAndGetReferenceCount')->andReturn(1);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+        $util = \Mockery::mock(\App\Utils\Util::class);
+        $util->shouldReceive('payment_types')->andReturn(['cash' => 'Cash']);
+        $this->app->instance(\App\Utils\Util::class, $util);
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-bc-location-create',
+            [\App\Http\Controllers\BusinessLocationController::class, 'store']
+        );
+        Http::fake([
+            'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)/posLocations*' => Http::response([
+                'value' => [['id' => 'bc-store-id', 'code' => 'STORE', 'name' => 'Store', 'branchCode' => 'NAIROBI']],
+            ]),
+        ]);
+        $input = [
+            'bc_location_code' => 'store',
+            'name' => 'Store',
+            'location_id' => 'POS-STORE',
+            'country' => 'Kenya',
+            'state' => 'Nairobi',
+            'city' => 'Nairobi',
+            'zip_code' => '00100',
+            'invoice_scheme_id' => $existing->invoice_scheme_id,
+            'invoice_layout_id' => $existing->invoice_layout_id,
+        ];
+        $unauthorized = User::factory()->create(['business_id' => $business->id]);
+        $this->actingAs($unauthorized)->withSession(['user.business_id' => $business->id])
+            ->postJson('http://localhost/test-bc-location-create', $input)->assertForbidden();
+        $this->actingAs($owner)->withSession(['user.business_id' => $business->id + 100])
+            ->postJson('http://localhost/test-bc-location-create', $input)->assertOk()->assertJson(['success' => false]);
+        Http::assertNothingSent();
+        $this->withoutExceptionHandling()->actingAs($owner)->withSession(['user.business_id' => $business->id])
+            ->postJson('http://localhost/test-bc-location-create', $input)->assertOk()->assertJson(['success' => true]);
+        $locationId = DB::table('business_locations')->where('location_id', 'POS-STORE')->value('id');
+        $this->assertDatabaseHas('business_central_location_mappings', [
+            'business_id' => $business->id,
+            'pos_location_id' => $locationId,
+            'bc_location_code' => 'STORE',
+            'bc_location_id' => 'bc-store-id',
+        ]);
+        $this->actingAs($owner)->withSession(['user.business_id' => $business->id])
+            ->postJson('http://localhost/test-bc-location-create', $input)->assertOk()->assertJson(['success' => false]);
+        $this->assertSame(1, DB::table('business_locations')->where('location_id', 'POS-STORE')->count());
+    }
+
+    public function test_stale_admin_form_preserves_new_branch_mapping_and_rejects_its_duplicate(): void
+    {
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('ROUTE-7');
+        $main = DB::table('business_locations')->where('id', $sale->location_id)->first();
+        $otherId = DB::table('business_locations')->insertGetId([
+            'business_id' => $business->id, 'name' => 'New branch', 'country' => 'Kenya',
+            'state' => 'Nairobi', 'city' => 'Nairobi', 'zip_code' => '00100',
+            'invoice_scheme_id' => $main->invoice_scheme_id, 'invoice_layout_id' => $main->invoice_layout_id,
+            'is_active' => true,
+        ]);
+        BusinessCentralLocationMapping::create([
+            'business_id' => $business->id, 'pos_location_id' => $otherId,
+            'bc_location_code' => 'STORE', 'enabled' => true,
+        ]);
+        \Illuminate\Support\Facades\Gate::define('admin', fn () => true);
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-bc-settings',
+            [\App\Http\Controllers\AdminController::class, 'updateSettings']
+        );
+        $settings = AdminSetting::first();
+        $input = [
+            'monthly_price' => 0, 'quarterly_price' => 0, 'yearly_price' => 0,
+            'grace_period_days' => 0, 'recent_limit' => 1,
+            'business_central_enabled' => 1, 'business_central_branch_routing_enabled' => 1,
+            'business_central_business_id' => $business->id,
+            'business_central_api_url' => $settings->business_central_api_url,
+            'business_central_inventory_url' => 'https://bc.test/inventory',
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_company_id' => $settings->business_central_company_id,
+            'business_central_auth_type' => $settings->business_central_auth_type,
+            'business_central_username' => $settings->business_central_username,
+            'business_central_location_mappings' => [
+                $sale->location_id => ['enabled' => 1, 'bc_location_code' => 'HQ'],
+            ],
+        ];
+        $owner = User::findOrFail($business->owner_id);
+        $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $input)
+            ->assertOk()->assertJson(['success' => true]);
+        $this->assertDatabaseHas('business_central_location_mappings', [
+            'pos_location_id' => $otherId, 'bc_location_code' => 'STORE',
+        ]);
+        $input['business_central_location_mappings'][$sale->location_id]['bc_location_code'] = 'store';
+        $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $input)
+            ->assertUnprocessable()->assertJsonValidationErrors('business_central_location_mappings');
+        $this->assertDatabaseHas('business_central_location_mappings', [
+            'pos_location_id' => $sale->location_id, 'bc_location_code' => 'HQ',
+        ]);
+    }
+
     public function test_sale_posting_requests_tracking_allocation_only_when_the_toggle_is_on(): void
     {
         $business = $this->configureIntegration();
@@ -1171,6 +1477,241 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $mapping = BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $sale->id)->first();
         $this->assertSame('synced', $mapping->status);
         $this->assertSame('INV-2', $mapping->bc_number);
+    }
+
+    public function test_bc_add_sale_posts_without_a_local_payment_even_if_a_hidden_payment_was_submitted(): void
+    {
+        \Illuminate\Support\Facades\Event::fake([\App\Events\SellCreatedOrModified::class]);
+        Http::fake();
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $fixture = $makeSale('PAYMENT-FIXTURE');
+        $line = $fixture->sell_lines->first();
+        $line->product->update(['enable_stock' => false]);
+        $owner = User::findOrFail($business->owner_id);
+        foreach (['direct_sell.access', 'access_all_locations'] as $name) {
+            $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($name));
+        }
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class)->makePartial();
+        $module->shouldReceive('isSubscribed', 'isQuotaAvailable')->andReturn(true);
+        $module->shouldReceive('isModuleEnabled')->andReturn(false);
+        $module->shouldReceive('getModuleData')->andReturn([]);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+        $notification = \Mockery::mock(\App\Utils\NotificationUtil::class);
+        $notification->shouldReceive('autoSendNotification')->andReturn(null);
+        $this->app->instance(\App\Utils\NotificationUtil::class, $notification);
+        $audit = \Mockery::mock(\App\Services\SellPostingAuditService::class);
+        $audit->shouldReceive('reconcileTransaction')->andReturn([]);
+        $this->app->instance(\App\Services\SellPostingAuditService::class, $audit);
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-bc-unpaid-sale',
+            [\App\Http\Controllers\SellPosController::class, 'store']
+        );
+        $this->actingAs($owner)->withSession([
+            'user.business_id' => $business->id, 'user.id' => $owner->id,
+            'business.accounting_method' => 'fifo',
+            'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
+        ])->post('http://localhost/test-bc-unpaid-sale', [
+            'is_direct_sale' => 1, 'status' => 'final', 'invoice_no' => 'UNPAID-ADD-SALE',
+            'contact_id' => $fixture->contact_id, 'location_id' => $fixture->location_id,
+            'discount_type' => 'fixed', 'discount_amount' => 0, 'tax_rate_id' => null,
+            'final_total' => 15, 'payment_status' => 'paid',
+            'payment' => [['amount' => 15, 'method' => 'cash']],
+            'products' => [[
+                'product_id' => $line->product_id, 'variation_id' => $line->variation_id,
+                'quantity' => 1, 'unit_price' => 15, 'unit_price_inc_tax' => 15,
+                'line_discount_type' => 'fixed', 'line_discount_amount' => 0,
+                'item_tax' => 0, 'tax_id' => null, 'enable_stock' => 0,
+                'product_type' => 'single', 'product_unit_id' => $line->product->unit_id,
+            ]],
+        ])->assertRedirect()->assertSessionHas('status.success', 1);
+        $sale = Transaction::where('invoice_no', 'UNPAID-ADD-SALE')->firstOrFail();
+        $this->assertSame('due', $sale->payment_status);
+        $this->assertSame(0, $sale->payment_lines()->count());
+    }
+
+    public function test_direct_sale_payment_status_tracks_bc_partial_closed_and_reopened_invoices_without_cash_receipts(): void
+    {
+        \Illuminate\Support\Facades\Event::fake([\App\Events\SellCreatedOrModified::class]);
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('LEDGER-1');
+        $sale->update(['is_direct_sale' => true, 'payment_status' => 'due']);
+        BusinessCentralMapping::create([
+            'business_id' => $business->id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+            'bc_number' => 'BC-INV-1', 'status' => 'synced',
+        ]);
+        $posSale = $makeSale('COUNTER-1');
+        BusinessCentralMapping::create([
+            'business_id' => $business->id, 'entity_type' => 'sale', 'local_id' => $posSale->id,
+            'bc_number' => 'BC-POS-1', 'status' => 'synced',
+        ]);
+        $remaining = 15;
+        $open = true;
+        Http::fake([
+            '*posCustomerInvoiceLedgers*' => function () use (&$remaining, &$open) {
+                return Http::response(['value' => [[
+                    'customerNumber' => 'CUS003018', 'documentNumber' => 'BC-INV-1',
+                    'amount' => 15, 'remainingAmount' => $remaining, 'open' => $open,
+                ]]]);
+            },
+        ]);
+        $util = app(\App\Utils\TransactionUtil::class);
+        foreach ([
+            [15, true, 'due', 0],
+            [6, true, 'partial', 9],
+            [0, true, 'partial', 15],
+            [0, false, 'paid', 15],
+            [15, true, 'due', 0],
+        ] as [$remaining, $open, $status, $paid]) {
+            $this->assertSame(1, app(BusinessCentralSyncService::class)->syncInvoicePayments());
+            $this->assertSame($status, $sale->fresh()->payment_status);
+            $this->assertSame($status, $util->calculatePaymentStatus($sale->id));
+            $this->assertEquals($paid, $util->getTotalPaid($sale->id));
+        }
+        $this->assertSame('paid', $posSale->fresh()->payment_status);
+        $this->assertSame(0, \App\TransactionPayment::count());
+        $this->assertSame(0, \App\CashRegisterTransaction::count());
+        Http::assertSent(fn ($request) => str_contains(
+            urldecode($request->url()),
+            "customerNumber eq 'CUS003018' and documentNumber eq 'BC-INV-1'"
+        ));
+        Http::assertNotSent(fn ($request) => str_contains(urldecode($request->url()), 'BC-POS-1'));
+    }
+
+    public function test_invalid_bc_ledger_data_never_marks_a_direct_sale_paid(): void
+    {
+        \Illuminate\Support\Facades\Event::fake([\App\Events\SellCreatedOrModified::class]);
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('LEDGER-2');
+        $sale->update(['is_direct_sale' => true, 'payment_status' => 'due']);
+        BusinessCentralMapping::create([
+            'business_id' => $business->id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+            'bc_number' => 'BC-INV-2', 'status' => 'synced',
+        ]);
+        foreach ([
+            [['customerNumber' => 'OTHER', 'documentNumber' => 'BC-INV-2', 'amount' => 15, 'remainingAmount' => 0, 'open' => false]],
+            [['customerNumber' => 'CUS003018', 'documentNumber' => 'BC-INV-2', 'amount' => 15, 'open' => false]],
+            [['customerNumber' => 'CUS003018', 'documentNumber' => 'BC-INV-2', 'amount' => 15, 'remainingAmount' => 6, 'open' => false]],
+        ] as $rows) {
+            Http::fake(['*posCustomerInvoiceLedgers*' => Http::response(['value' => $rows])]);
+            try {
+                app(BusinessCentralSyncService::class)->syncInvoicePayments();
+                $this->fail('Invalid ledger data must be reported.');
+            } catch (\RuntimeException $exception) {
+                $this->assertStringContainsString('BC', $exception->getMessage());
+            }
+            $this->assertSame('due', $sale->fresh()->payment_status);
+            $this->assertNull($sale->fresh()->bc_invoice_payment_synced_at);
+        }
+    }
+
+    public function test_missing_bc_invoices_remain_unresolved_without_blocking_other_balances_or_reposting(): void
+    {
+        \Illuminate\Support\Facades\Event::fake([\App\Events\SellCreatedOrModified::class]);
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $missing = $makeSale('OLD-INVOICE');
+        $valid = $makeSale('CURRENT-INVOICE');
+        $previouslyVerified = $makeSale('PREVIOUSLY-VERIFIED');
+        foreach ([
+            [$missing, 'BC-MISSING'], [$valid, 'BC-CURRENT'], [$previouslyVerified, 'BC-VERIFIED'],
+        ] as [$sale, $number]) {
+            $sale->update(['is_direct_sale' => true]);
+            BusinessCentralMapping::create([
+                'business_id' => $business->id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+                'bc_number' => $number, 'status' => 'synced',
+            ]);
+        }
+        $previouslyVerified->update([
+            'bc_invoice_amount' => 15, 'bc_invoice_remaining_amount' => 0,
+            'bc_invoice_open' => false, 'bc_invoice_payment_synced_at' => now()->subDay(),
+        ]);
+        $previousCheck = $previouslyVerified->fresh()->bc_invoice_payment_synced_at;
+        $missingEntriesRestored = false;
+        Http::fake([
+            '*posCustomerInvoiceLedgers*' => function ($request) use (&$missingEntriesRestored) {
+                $query = [];
+                parse_str(parse_url($request->url(), PHP_URL_QUERY), $query);
+                preg_match("/documentNumber eq '([^']+)'/", $query['$filter'], $match);
+                if (! $missingEntriesRestored && $match[1] !== 'BC-CURRENT') {
+                    return Http::response(['value' => []]);
+                }
+
+                return Http::response(['value' => [[
+                    'customerNumber' => 'CUS003018', 'documentNumber' => $match[1],
+                    'amount' => 15, 'remainingAmount' => 6, 'open' => true,
+                ]]]);
+            },
+        ]);
+        $service = \Mockery::mock(BusinessCentralSyncService::class, [app(ProductUtil::class)])->makePartial();
+        $service->shouldReceive('syncItems', 'syncCustomers', 'syncVendors', 'syncPurchaseInvoices',
+            'syncSalespeople', 'syncInventory', 'syncPendingSales')->andReturn(0);
+        $result = $service->syncAll();
+        $this->assertSame(1, $result['invoice_payments']);
+        $this->assertSame(2, $result['invoice_payments_unresolved']);
+        $this->assertSame('warning', BusinessCentralSyncService::syncStatus()['state']);
+        $this->assertStringContainsString('BC-MISSING', AdminSetting::first()->business_central_last_error);
+        $this->assertSame('due', $missing->fresh()->payment_status);
+        $this->assertNull($missing->fresh()->bc_invoice_payment_synced_at);
+        $this->assertSame('partial', $valid->fresh()->payment_status);
+        $this->assertEquals(6, $valid->fresh()->bc_invoice_remaining_amount);
+        $this->assertSame('paid', $previouslyVerified->fresh()->payment_status);
+        $this->assertEquals($previousCheck, $previouslyVerified->fresh()->bc_invoice_payment_synced_at);
+        $mapping = BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $missing->id)->firstOrFail();
+        $this->assertSame('synced', $mapping->status);
+        $this->assertStringContainsString('unresolved', $mapping->last_error);
+        $this->assertTrue($service->syncSale($missing->fresh()));
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+
+        $missingEntriesRestored = true;
+        $result = $service->syncAll();
+        $this->assertSame(3, $result['invoice_payments']);
+        $this->assertSame(0, $result['invoice_payments_unresolved']);
+        $this->assertSame('succeeded', BusinessCentralSyncService::syncStatus()['state']);
+        $this->assertNull(AdminSetting::first()->business_central_last_error);
+        $this->assertNull($mapping->fresh()->last_error);
+        $this->assertSame(0, \App\TransactionPayment::count());
+    }
+
+    public function test_direct_sale_rejects_local_payments_but_pos_and_disabled_bc_keep_their_payment_behavior(): void
+    {
+        \Illuminate\Support\Facades\Event::fake([\App\Events\SellCreatedOrModified::class]);
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('LEDGER-3');
+        $sale->update(['is_direct_sale' => true]);
+        $util = app(\App\Utils\TransactionUtil::class);
+        $this->assertSame('due', $util->updatePaymentStatus($sale->id));
+        $payment = [
+            'business_id' => $business->id, 'amount' => 15, 'method' => 'cash',
+            'paid_on' => now(), 'created_by' => $business->owner_id,
+        ];
+        try {
+            $sale->payment_lines()->create($payment);
+            $this->fail('Local payments must not settle BC Add Sale invoices.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            $this->assertArrayHasKey('payment', $exception->errors());
+        }
+        try {
+            $util->payAtOnce(new \App\TransactionPayment([
+                'payment_for' => $sale->contact_id, 'amount' => 15, 'business_id' => $business->id,
+            ]), 'sell');
+            $this->fail('Bulk customer payments must not bypass the BC invoice payment rule.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            $this->assertArrayHasKey('payment', $exception->errors());
+        }
+        $pos = $makeSale('COUNTER-2');
+        $pos->payment_lines()->create($payment);
+        $this->assertSame('paid', $util->updatePaymentStatus($pos->id));
+        $this->assertEquals(15, $util->getTotalPaid($pos->id));
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $sale->payment_lines()->create($payment);
+        $this->assertSame('paid', $util->updatePaymentStatus($sale->id));
+        Http::fake();
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncInvoicePayments());
+        Http::assertNothingSent();
     }
 
     protected function createSaleFixture(Business $business): \Closure

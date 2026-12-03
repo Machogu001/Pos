@@ -23,6 +23,17 @@ class TransactionPayment extends Model
     {
         parent::boot();
 
+        static::saving(function ($payment) {
+            if (! empty($payment->transaction_id)) {
+                $transaction = $payment->transaction ?: Transaction::find($payment->transaction_id);
+                if ($transaction && $transaction->usesBusinessCentralPayments()) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'payment' => 'Add Sale invoice payments are managed in Business Central. Use POS for over-the-counter payments.',
+                    ]);
+                }
+            }
+        });
+
         static::creating(function ($payment) {
             try {
                 if (empty($payment->account_id) && $payment->method != 'advance' && ! empty($payment->transaction_id)) {

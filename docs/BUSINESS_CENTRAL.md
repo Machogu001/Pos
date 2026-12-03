@@ -37,9 +37,17 @@ If the integration is disabled, the scheduler and sale listener skip BC processi
 | Main | MAIN | Main sales and inventory use BC MAIN |
 | XYZ Branch | XYZ | XYZ sales and inventory use BC XYZ |
 
-The first synchronization resolves each location code to its BC location GUID. A finalized sale from Main sends that location GUID on every invoice line. When BC posts the invoice, stock is consumed from MAIN rather than another warehouse.
+The first synchronization resolves each location code to its BC location GUID. Standard API invoice lines use that GUID. With the sales codeunit, location selection depends on the routing mode described below.
 
 Do not enable a POS location until its BC location code is correct.
+
+### Customer branch routing (optional)
+
+After deploying the updated extension and POS migrations, enable **Route sales to the customer’s mapped BC branch** in Operations Hub. It is off by default. Configure and save the BC company first, then load BC locations and map each enabled location to one active POS branch. The locations list also links to the existing branch creation form; the signed-in business, branch permissions, and subscription limits still apply.
+
+On Add Sale and POS, a customer's synchronized BC Location Code selects its mapped POS branch. If it has no enabled active mapping, the selected POS branch is used instead. The cashier must have access to the resulting branch. Changing branches after adding items requires confirmation and removes those items; drafts with incompatible branch changes must be recreated. Payments remain in the cashier's current register.
+
+BC posts using the selected location and the customer's Global Dimension 1. If the customer has no Global Dimension 1 value, BC uses that location's default value for the General Ledger Setup Global Dimension 1; posting fails if neither exists. Queued routed sales retain their original location even if the mapping or toggle changes. They require the updated BC sales codeunit and never fall back to the standard invoice API.
 
 ## Product synchronization
 
@@ -102,6 +110,20 @@ Items that no longer have an open quantity in BC are reset to zero in the mapped
 
 Only finalized `sell` transactions are synchronized. Subscription invoices are excluded.
 
+### Add Sale invoices versus POS counter sales
+
+With BC enabled, **Add Sale** posts an invoice on credit; Post and Post & Print do not collect a payment or mark it paid. Only **POS** records over-the-counter payments in the current register. Add Sale payment fields are unavailable, and local invoice/customer-payment entry cannot settle these invoices. With BC disabled, normal POS payment behavior is unchanged.
+
+The scheduler checks each synchronized Add Sale invoice against the BC **Customer Ledger Entries**, matching the posted BC invoice number and customer:
+
+- The full original amount remains: **Due**.
+- The remaining amount has reduced: **Partially paid**, with the BC remaining balance displayed.
+- Remaining Amount is zero **and** Open is false: **Paid**.
+
+Closed invoices are checked again so an unapplied payment can reopen the invoice in POS. Until a valid ledger response arrives, a new Add Sale remains due; missing ledger entries, permissions, or API failures never count as proof of payment. A missing historical invoice is recorded as **unresolved** and does not stop checks for other invoices. The run completes with a warning and an unresolved count; invoice details show the reason. Existing verified snapshots are retained, and invoices are never automatically reposted. A later successful check clears the warning. Invalid ledger data or API failures still report an explicit failure. Balance panels show the last successful check. These balances reflect BC settlement/application, which may include credits, not necessarily a cash receipt.
+
+This requires extension **1.5.1.0+**, the `posCustomerInvoiceLedgers` API, its ledger read permissions, and the invoice-payment snapshot migration. Settlements update only payment status and balance snapshots: no POS cash-register receipt, local payment line, or bank-account posting is invented. Existing local payment history is retained and is not authoritative for BC invoice settlement.
+
 For each sale:
 
 1. POS locates the mapping for the transaction's POS location.
@@ -112,7 +134,7 @@ For each sale:
 6. BC creates the posted invoice and updates inventory for the mapped location.
 7. POS stores the posted invoice number and GUID for printing.
 
-When no sales codeunit URL is configured, POS falls back to creating and posting a sales invoice through the standard API.
+When no sales codeunit URL is configured, POS falls back to creating and posting a sales invoice through the standard API, except for routed sales, which require the updated codeunit.
 
 While a sale is finalizing, the POS page shows a live status pill ("Business Central is allocating lot numbers and posting — N lines … 7s") so cashiers see progress instead of a silent spinner. If the connection to BC drops mid-posting, POS verifies whether the invoice was actually posted and completes the sale instead of cancelling it.
 
@@ -146,6 +168,7 @@ The command synchronizes:
 5. Salespeople
 6. Inventory for every enabled branch mapping
 7. Pending or retryable finalized sales
+8. Add Sale invoice balances from BC customer ledger entries (including closed invoices)
 
 Use **Save and sync now** to run it immediately after changing configuration.
 

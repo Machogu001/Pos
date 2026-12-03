@@ -2,6 +2,8 @@ codeunit 50603 "BreMac POS Sales Integration"
 {
     Permissions = tabledata Customer = R,
         tabledata "Custom Report Selection" = R,
+        tabledata "Default Dimension" = R,
+        tabledata "General Ledger Setup" = R,
         tabledata Item = R,
         tabledata "Item Ledger Entry" = R,
         tabledata "Item Unit of Measure" = R,
@@ -21,7 +23,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         DraftNo: Code[20];
         ResponseJson: Text;
     begin
-        ExecutePostSale(SaleJson, DraftNo, ResponseJson);
+        ExecutePostSale(SaleJson, DraftNo, ResponseJson, false);
         exit(ResponseJson);
     end;
 
@@ -38,6 +40,28 @@ codeunit 50603 "BreMac POS Sales Integration"
     procedure PostSaleV4(SaleJson: Text): Text
     begin
         exit(PostSale(SaleJson));
+    end;
+
+    procedure PostSaleV5(SaleJson: Text): Text
+    var
+        DraftNo: Code[20];
+        ResponseJson: Text;
+    begin
+        ExecutePostSale(SaleJson, DraftNo, ResponseJson, true);
+        exit(ResponseJson);
+    end;
+
+    procedure GetLocationBranchDimension(LocationCode: Code[10]): Code[20]
+    var
+        GeneralLedgerSetup: Record "General Ledger Setup";
+        DefaultDimension: Record "Default Dimension";
+    begin
+        GeneralLedgerSetup.Get();
+        if GeneralLedgerSetup."Global Dimension 1 Code" = '' then
+            exit('');
+        if DefaultDimension.Get(Database::Location, LocationCode, GeneralLedgerSetup."Global Dimension 1 Code") then
+            exit(DefaultDimension."Dimension Value Code");
+        exit('');
     end;
 
     procedure GetPostedInvoicePdf(InvoiceId: Text): Text
@@ -270,7 +294,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         exit(ResponseText);
     end;
 
-    local procedure ExecutePostSale(SaleJson: Text; var DraftNo: Code[20]; var ResponseJson: Text)
+    local procedure ExecutePostSale(SaleJson: Text; var DraftNo: Code[20]; var ResponseJson: Text; UsePosLocation: Boolean)
     var
         Customer: Record Customer;
         Location: Record Location;
@@ -284,6 +308,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         LocationCode: Code[10];
         AllocateTracking: Boolean;
         BranchCode: Text;
+        BranchDimension: Code[20];
         PosUserName: Text;
         PostingDate: Date;
         SalespersonCode: Code[20];
@@ -301,18 +326,26 @@ codeunit 50603 "BreMac POS Sales Integration"
         Customer.Get(CustomerNumber);
         // The customer's assigned BC Location Code wins; the POS-mapped
         // location is only the fallback for customers without one.
-        if Customer."Location Code" <> '' then
+        if not UsePosLocation and (Customer."Location Code" <> '') then
             LocationCode := Customer."Location Code";
         Salesperson.Get(SalespersonCode);
         Salesperson.TestField(Blocked, false);
         Location.Get(LocationCode);
-        // The Branch Code goes hand in hand with the chosen location.
-        BranchCode := GetBranchCodeFromLocation(Location);
 
         if FindPostedInvoice(ExternalDocumentNumber, CustomerNumber, SalesInvoiceHeader) then begin
             ResponseJson := PostedInvoiceResponse(SalesInvoiceHeader);
             exit;
         end;
+
+        // The Branch Code goes hand in hand with the chosen location.
+        if UsePosLocation then begin
+            BranchDimension := Customer."Global Dimension 1 Code";
+            if BranchDimension = '' then
+                BranchDimension := GetLocationBranchDimension(LocationCode);
+            if BranchDimension = '' then
+                Error('Customer %1 and location %2 do not have a default branch dimension.', CustomerNumber, LocationCode);
+        end else
+            BranchCode := GetBranchCodeFromLocation(Location);
 
         DeleteExistingDraft(ExternalDocumentNumber, CustomerNumber);
         SalesHeader.Init();
@@ -330,14 +363,17 @@ codeunit 50603 "BreMac POS Sales Integration"
         // document links back to the user who made the sale.
         if PosUserName <> '' then
             SalesHeader.Validate("Your Reference", CopyStr(PosUserName, 1, MaxStrLen(SalesHeader."Your Reference")));
-        ApplyBranchCodeToHeader(SalesHeader, BranchCode);
+        if UsePosLocation then
+            SalesHeader.Validate("Shortcut Dimension 1 Code", BranchDimension)
+        else
+            ApplyBranchCodeToHeader(SalesHeader, BranchCode);
         SalesHeader.Ship := true;
         SalesHeader.Invoice := true;
         SalesHeader.Modify(true);
         SalesHeader.Get(SalesHeader."Document Type"::Order, DraftNo);
         SalesHeader.TestField("Location Code", LocationCode);
 
-        InsertLines(SalesHeader, Lines, LocationCode, BranchCode);
+        InsertLines(SalesHeader, Lines, LocationCode, BranchCode, BranchDimension);
         SalesHeader.Get(SalesHeader."Document Type"::Order, DraftNo);
         SalesHeader."Location Code" := LocationCode;
         SalesHeader.Modify(false);
@@ -354,7 +390,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         DraftNo := '';
     end;
 
-    local procedure InsertLines(SalesHeader: Record "Sales Header"; Lines: JsonArray; LocationCode: Code[10]; BranchCode: Text)
+    local procedure InsertLines(SalesHeader: Record "Sales Header"; Lines: JsonArray; LocationCode: Code[10]; BranchCode: Text; BranchDimension: Code[20])
     var
         Item: Record Item;
         ItemUnitOfMeasure: Record "Item Unit of Measure";
@@ -407,6 +443,8 @@ codeunit 50603 "BreMac POS Sales Integration"
             SalesLine.Validate("No.", ItemNumber);
             SalesLine.Validate("Unit of Measure Code", UnitOfMeasureCode);
             SalesLine.Validate("Location Code", LocationCode);
+            if BranchDimension <> '' then
+                SalesLine.ValidateShortcutDimCode(1, BranchDimension);
             SalesLine.Validate(Quantity, Quantity);
             SalesLine.Validate("Unit Price", UnitPrice);
             if DiscountPercent <> 0 then

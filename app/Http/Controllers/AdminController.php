@@ -734,6 +734,35 @@ class AdminController extends Controller
         return response()->json(BusinessCentralSyncService::syncStatus());
     }
 
+    public function businessCentralLocations()
+    {
+        $this->authorize('admin');
+
+        $settings = AdminSetting::first();
+        if (! $settings || empty($settings->business_central_company_id) || empty($settings->business_central_secret)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Save the Business Central connection and company before loading locations.',
+            ], 422);
+        }
+
+        try {
+            return response()->json([
+                'success' => true,
+                'locations' => (new BusinessCentralClient($settings))->locationsWithBranchDimensions(),
+                'business_id' => (int) $settings->business_central_business_id,
+                'company_id' => (string) $settings->business_central_company_id,
+            ]);
+        } catch (\Throwable $e) {
+            \Log::warning('Could not load Business Central locations.', ['error' => $e->getMessage()]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Could not load Business Central locations: '.mb_substr(trim(strip_tags($e->getMessage())), 0, 500),
+            ], 502);
+        }
+    }
+
     /**
      * Starts `business-central:sync` as a detached background process so the
      * save request returns immediately; the full synchronization regularly
@@ -937,12 +966,13 @@ class AdminController extends Controller
             'business_central_enabled' => 'nullable|boolean',
             'business_central_require_sale_sync' => 'nullable|boolean',
             'business_central_item_tracking_enabled' => 'nullable|boolean',
+            'business_central_branch_routing_enabled' => 'nullable|boolean',
             'business_central_business_id' => 'nullable|required_if:business_central_enabled,1|integer|exists:business,id',
             'business_central_location_id' => 'nullable|integer|exists:business_locations,id',
             'business_central_api_url' => 'nullable|required_if:business_central_enabled,1|url|max:500',
             'business_central_inventory_url' => 'nullable|required_if:business_central_enabled,1|url|max:500',
             'business_central_salespeople_url' => 'nullable|url|max:500',
-            'business_central_sales_codeunit_url' => 'nullable|url|max:500',
+            'business_central_sales_codeunit_url' => 'nullable|required_if:business_central_branch_routing_enabled,1|url|max:500',
             'business_central_invoice_report_id' => 'nullable|integer|min:1|max:2000000000',
             'business_central_unregistered_invoice_report_id' => 'nullable|integer|min:1|max:2000000000',
             'business_central_company_id' => 'nullable|required_if:business_central_enabled,1|string|max:100',
@@ -981,6 +1011,13 @@ class AdminController extends Controller
 
         $settings = AdminSetting::firstOrCreate([]);
 
+        if ($request->boolean('business_central_branch_routing_enabled')
+            && ! $request->boolean('business_central_enabled')) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'business_central_branch_routing_enabled' => 'Enable Business Central before enabling branch routing.',
+            ]);
+        }
+
         if ($request->boolean('business_central_enabled')) {
             if (! $request->filled('business_central_secret') && empty($settings->business_central_secret)) {
                 throw \Illuminate\Validation\ValidationException::withMessages([
@@ -1002,6 +1039,21 @@ class AdminController extends Controller
                     || empty(trim((string) ($mapping['bc_location_code'] ?? '')))) {
                     throw \Illuminate\Validation\ValidationException::withMessages([
                         'business_central_location_mappings' => 'Every enabled mapping must use a POS location from the selected business and include its BC location code.',
+                    ]);
+                }
+            }
+            if ($request->boolean('business_central_branch_routing_enabled')) {
+                $submittedLocationIds = array_map('intval', array_keys($request->input('business_central_location_mappings', [])));
+                $unseenCodes = BusinessCentralLocationMapping::where('business_id', (int) $request->input('business_central_business_id'))
+                    ->where('enabled', true)
+                    ->whereNotIn('pos_location_id', $submittedLocationIds)
+                    ->pluck('bc_location_code');
+                $codes = $requestedMappings->map(fn ($mapping) => $mapping['bc_location_code'])
+                    ->concat($unseenCodes)
+                    ->map(fn ($code) => mb_strtoupper(trim((string) $code)));
+                if ($codes->duplicates()->isNotEmpty()) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'business_central_location_mappings' => 'Each Business Central location may be mapped to only one POS branch.',
                     ]);
                 }
             }
@@ -1059,6 +1111,7 @@ class AdminController extends Controller
             'business_central_enabled',
             'business_central_require_sale_sync',
             'business_central_item_tracking_enabled',
+            'business_central_branch_routing_enabled',
             'business_central_business_id',
             'business_central_location_id',
             'business_central_api_url',
@@ -1133,7 +1186,10 @@ class AdminController extends Controller
                 );
             }
             BusinessCentralLocationMapping::where('business_id', $businessId)
-                ->when(! empty($keptLocationIds), fn ($query) => $query->whereNotIn('pos_location_id', $keptLocationIds))
+                ->whereIn('pos_location_id', collect(array_keys($request->input('business_central_location_mappings', [])))
+                    ->map(fn ($id) => (int) $id)
+                    ->diff($keptLocationIds)
+                    ->all())
                 ->delete();
         }
 

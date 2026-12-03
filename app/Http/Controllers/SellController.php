@@ -458,7 +458,7 @@ class SellController extends Controller
                                 if (auth()->user()->can('sell.payments') ||
                                     auth()->user()->can('edit_sell_payment') ||
                                     auth()->user()->can('delete_sell_payment')) {
-                                    if ($row->payment_status != 'paid') {
+                                    if ($row->payment_status != 'paid' && ! $row->usesBusinessCentralPayments()) {
                                         $html .= '<li><a href="'.action([\App\Http\Controllers\TransactionPaymentController::class, 'addPayment'], [$row->id]).'" class="add_payment_modal"><i class="fas fa-money-bill-alt"></i> '.__('purchase.add_payment').'</a></li>';
                                     }
 
@@ -517,7 +517,9 @@ class SellController extends Controller
                 ->editColumn(
                     'payment_status',
                     function ($row) {
-                        $payment_status = Transaction::getPaymentStatus($row);
+                        $payment_status = $row->usesBusinessCentralPayments()
+                            ? $row->businessCentralPaymentStatus()
+                            : Transaction::getPaymentStatus($row);
 
                         return (string) view('sell.partials.payment_status', ['payment_status' => $payment_status, 'id' => $row->id]);
                     }
@@ -527,7 +529,9 @@ class SellController extends Controller
                     '<span class="service-type-label" data-orig-value="{{$types_of_service_name}}" data-status-name="{{$types_of_service_name}}">{{$types_of_service_name}}</span>'
                 )
                 ->addColumn('total_remaining', function ($row) {
-                    $total_remaining = $row->final_total - $row->total_paid;
+                    $total_remaining = $row->usesBusinessCentralPayments()
+                        ? ($row->bc_invoice_remaining_amount ?? $row->final_total)
+                        : $row->final_total - $row->total_paid;
                     $total_remaining_html = '<span class="payment_due" data-orig-value="'.$total_remaining.'">'.$this->transactionUtil->num_f($total_remaining, true).'</span>';
 
                     return $total_remaining_html;
@@ -777,6 +781,11 @@ class SellController extends Controller
 
         //Business Central style inline item entry on the items table
         $bc_inline_entry = app(BusinessCentralSyncService::class)->enabledFor((int) $business_id);
+        $bcService = app(BusinessCentralSyncService::class);
+        $bc_branch_routing = $bcService->routesCustomerLocationsFor((int) $business_id);
+        $bc_branch_locations = $bc_branch_routing
+            ? $bcService->saleLocationOptions((int) $business_id, auth()->user()->permitted_locations())
+            : [];
 
         //Data for the BC-style General section
         $bc_salesperson_code = null;
@@ -820,7 +829,9 @@ class SellController extends Controller
                 'change_return',
                 'bc_inline_entry',
                 'bc_salesperson_code',
-                'bc_location_codes'
+                'bc_location_codes',
+                'bc_branch_routing',
+                'bc_branch_locations'
             ));
     }
 
@@ -1271,8 +1282,12 @@ class SellController extends Controller
         //Added check because $users is of no use if enable_contact_assign if false
         $users = config('constants.enable_contact_assign') ? User::forDropdown($business_id, false, false, false, true) : [];
 
+        $bcService = app(BusinessCentralSyncService::class);
+        $bc_edit_location_code = $bcService->routesCustomerLocationsFor((int) $business_id)
+            ? ($transaction->bc_sale_location_code ?: $bcService->mappedSaleLocationCode((int) $business_id, (int) $transaction->location_id) ?: '')
+            : null;
         return view('sell.edit')
-            ->with(compact('business_details', 'taxes', 'sell_details', 'transaction', 'commission_agent', 'types', 'customer_groups', 'pos_settings', 'waiters', 'invoice_schemes', 'default_invoice_schemes', 'redeem_details', 'edit_discount', 'edit_price', 'shipping_statuses', 'warranties', 'statuses', 'sales_orders', 'payment_types', 'accounts', 'payment_lines', 'change_return', 'is_order_request_enabled', 'customer_due', 'users'));
+            ->with(compact('business_details', 'taxes', 'sell_details', 'transaction', 'commission_agent', 'types', 'customer_groups', 'pos_settings', 'waiters', 'invoice_schemes', 'default_invoice_schemes', 'redeem_details', 'edit_discount', 'edit_price', 'shipping_statuses', 'warranties', 'statuses', 'sales_orders', 'payment_types', 'accounts', 'payment_lines', 'change_return', 'is_order_request_enabled', 'customer_due', 'users', 'bc_edit_location_code'));
     }
 
     /**

@@ -6,6 +6,7 @@ use App\AdminSetting;
 use App\BusinessCentralMapping;
 use App\BusinessCentralLocationMapping;
 use App\BusinessCentralSalesperson;
+use App\BusinessLocation;
 use App\Contact;
 use App\Product;
 use App\ProductUnitConversion;
@@ -38,13 +39,14 @@ class BusinessCentralSyncService
      * report an overall progress percentage. Items dominate the runtime.
      */
     protected const SYNC_STEP_WEIGHTS = [
-        'items' => 70,
+        'items' => 68,
         'customers' => 4,
         'vendors' => 2,
         'purchases' => 4,
         'salespeople' => 3,
         'inventory' => 12,
         'sales' => 5,
+        'invoice_payments' => 2,
     ];
 
     protected int $syncProgressBase = 0;
@@ -54,6 +56,8 @@ class BusinessCentralSyncService
     protected float $lastStepFractionReportAt = 0.0;
 
     protected bool $forceFullSync = false;
+
+    protected array $invoicePaymentWarnings = [];
 
     /**
      * Cache token under which the current sale posting reports live status,
@@ -80,6 +84,83 @@ class BusinessCentralSyncService
     {
         return $this->enabledFor($businessId)
             && (bool) $this->settings->business_central_require_sale_sync;
+    }
+
+    public function routesCustomerLocationsFor(?int $businessId = null): bool
+    {
+        return $this->enabledFor($businessId)
+            && (bool) ($this->settings->business_central_branch_routing_enabled ?? false);
+    }
+
+    public function mappedSaleLocationCode(int $businessId, int $locationId): ?string
+    {
+        return BusinessCentralLocationMapping::where('business_id', $businessId)
+            ->where('pos_location_id', $locationId)
+            ->where('enabled', true)
+            ->value('bc_location_code');
+    }
+
+    public function saleLocationOptions(int $businessId, array|string $permittedLocations): array
+    {
+        $options = [];
+        $mappings = BusinessCentralLocationMapping::where('business_central_location_mappings.business_id', $businessId)
+            ->where('business_central_location_mappings.enabled', true)
+            ->join('business_locations', 'business_locations.id', '=', 'business_central_location_mappings.pos_location_id')
+            ->where('business_locations.business_id', $businessId)
+            ->where('business_locations.is_active', true)
+            ->select('business_central_location_mappings.bc_location_code', 'business_locations.id', 'business_locations.name')
+            ->get();
+
+        foreach ($mappings as $mapping) {
+            $code = mb_strtoupper(trim((string) $mapping->bc_location_code));
+            if ($code === '') {
+                continue;
+            }
+            if (isset($options[$code])) {
+                throw new RuntimeException('Business Central location '.$code.' is mapped to more than one POS branch.');
+            }
+            $options[$code] = [
+                'id' => (int) $mapping->id,
+                'name' => $mapping->name,
+                'allowed' => $permittedLocations === 'all' || in_array((int) $mapping->id, array_map('intval', $permittedLocations), true),
+            ];
+        }
+
+        return $options;
+    }
+
+    public function saleLocationError(int $businessId, int $contactId, int $locationId, array|string $permittedLocations, ?string $expectedCode = null): ?string
+    {
+        try {
+            $this->saleLocationOptions($businessId, $permittedLocations);
+        } catch (RuntimeException $e) {
+            return $e->getMessage();
+        }
+        if (! Contact::where('business_id', $businessId)->whereIn('type', ['customer', 'both'])
+            ->where('id', $contactId)->exists()) {
+            return 'The selected customer does not belong to this business.';
+        }
+        $location = BusinessLocation::where('business_id', $businessId)
+            ->where('is_active', true)
+            ->find($locationId);
+        if (! $location || ($permittedLocations !== 'all'
+            && ! in_array($locationId, array_map('intval', $permittedLocations), true))) {
+            return 'You do not have access to the selected sale location.';
+        }
+
+        $customerLocationId = $this->posLocationIdForContact($businessId, $contactId);
+        if ($customerLocationId !== null && $customerLocationId !== $locationId) {
+            return 'The customer’s mapped sale location changed. Reload the sale and select the customer again before adding items.';
+        }
+        $mappedCode = $this->mappedSaleLocationCode($businessId, $locationId);
+        if (empty($mappedCode)) {
+            return 'The selected sale location is not mapped to an enabled Business Central location.';
+        }
+        if ($expectedCode !== null && strcasecmp(trim($expectedCode), trim($mappedCode)) !== 0) {
+            return 'The BC location mapping changed. Reload the sale and add the items again.';
+        }
+
+        return null;
     }
 
     /**
@@ -113,9 +194,13 @@ class BusinessCentralSyncService
             return null;
         }
 
-        $mapping = BusinessCentralLocationMapping::where('business_id', $businessId)
+        $query = BusinessCentralLocationMapping::where('business_id', $businessId)
             ->where('enabled', true)
-            ->get()
+            ->when($this->routesCustomerLocationsFor($businessId), fn ($query) => $query->whereHas(
+                'posLocation',
+                fn ($location) => $location->where('business_id', $businessId)->where('is_active', true)
+            ));
+        $mapping = $query->get()
             ->first(fn ($candidate) => strcasecmp(trim((string) $candidate->bc_location_code), $bcLocationCode) === 0);
 
         return $mapping ? (int) $mapping->pos_location_id : null;
@@ -124,6 +209,7 @@ class BusinessCentralSyncService
     public function syncAll(bool $fullSync = false): array
     {
         $this->forceFullSync = $fullSync;
+        $this->invoicePaymentWarnings = [];
         if (! $this->enabledFor()) {
             if (! empty($this->settings?->business_central_business_id)) {
                 $this->ensureDefaultWalkInCustomer((int) $this->settings->business_central_business_id);
@@ -146,6 +232,8 @@ class BusinessCentralSyncService
                 'salespeople' => 0,
                 'inventory' => 0,
                 'sales' => 0,
+                'invoice_payments' => 0,
+                'invoice_payments_unresolved' => 0,
             ];
         }
 
@@ -156,6 +244,7 @@ class BusinessCentralSyncService
                 'message' => null,
                 'counts' => [],
                 'progress' => 0,
+                'invoice_payments_unresolved' => 0,
                 'mode' => $this->deltaCutoffUtc() !== null ? 'changes' : 'full',
                 'started_at' => now()->toDateTimeString(),
                 'finished_at' => null,
@@ -169,6 +258,7 @@ class BusinessCentralSyncService
                 'salespeople' => ['Synchronizing salespeople', 'syncSalespeople'],
                 'inventory' => ['Synchronizing inventory', 'syncInventory'],
                 'sales' => ['Posting pending POS sales', 'syncPendingSales'],
+                'invoice_payments' => ['Checking BC invoice balances', 'syncInvoicePayments'],
             ];
             $result = ['enabled' => true];
             $counts = [];
@@ -183,26 +273,32 @@ class BusinessCentralSyncService
                 $progressBase += self::SYNC_STEP_WEIGHTS[$key];
             }
 
+            $result['invoice_payments_unresolved'] = count($this->invoicePaymentWarnings);
+            $warningMessage = $this->invoicePaymentWarnings
+                ? count($this->invoicePaymentWarnings).' invoice balance(s) unresolved: '.implode(' ', array_slice($this->invoicePaymentWarnings, 0, 3))
+                : null;
             $this->settings->update([
                 'business_central_last_sync_at' => now(),
-                'business_central_last_error' => null,
+                'business_central_last_error' => $warningMessage,
             ]);
             $this->reportSyncProgress([
-                'state' => 'succeeded',
+                'state' => $warningMessage === null ? 'succeeded' : 'warning',
                 'step' => null,
                 'step_key' => null,
                 'counts' => $counts,
+                'invoice_payments_unresolved' => $result['invoice_payments_unresolved'],
                 'progress' => 100,
                 'message' => sprintf(
-                    'Synchronized %d items, %d customers, %d vendors, %d purchase invoices, %d salespeople, %d inventory rows, and %d sales.',
+                    'Synchronized %d items, %d customers, %d vendors, %d purchase invoices, %d salespeople, %d inventory rows, %d sales, and %d invoice balances.',
                     $result['items'],
                     $result['customers'],
                     $result['vendors'],
                     $result['purchases'],
                     $result['salespeople'],
                     $result['inventory'],
-                    $result['sales']
-                ),
+                    $result['sales'],
+                    $result['invoice_payments']
+                ).($warningMessage === null ? '' : ' '.$warningMessage),
                 'finished_at' => now()->toDateTimeString(),
             ]);
 
@@ -296,6 +392,85 @@ class BusinessCentralSyncService
         }
     }
 
+    public function syncInvoicePayments(): int
+    {
+        $this->invoicePaymentWarnings = [];
+        if (! $this->enabledFor()) {
+            return 0;
+        }
+        $businessId = (int) $this->settings->business_central_business_id;
+        $count = 0;
+        $client = $this->client();
+        $transactions = Transaction::where('business_id', $businessId)
+            ->where('type', 'sell')->where('status', 'final')->where('is_direct_sale', true)
+            ->where(fn ($query) => $query->whereNull('sub_type')->orWhere('sub_type', '!=', 'subscription_invoice'))
+            ->whereIn('id', BusinessCentralMapping::where('business_id', $businessId)
+                ->where('entity_type', 'sale')->where('status', 'synced')->select('local_id'))
+            ->get();
+
+        foreach ($transactions as $transaction) {
+            $mapping = BusinessCentralMapping::where('business_id', $businessId)
+                ->where('entity_type', 'sale')->where('local_id', $transaction->id)->firstOrFail();
+            $customerNumber = BusinessCentralMapping::where('business_id', $businessId)
+                ->where('entity_type', 'customer')->where('local_id', $transaction->contact_id)
+                ->value('bc_number');
+            if (empty($customerNumber) || empty($mapping->bc_number)) {
+                throw new RuntimeException('Cannot check the BC invoice balance: the customer or posted invoice number is missing for sale '.$transaction->invoice_no.'.');
+            }
+            $rows = $client->customerInvoiceLedger($customerNumber, $mapping->bc_number);
+            if ($rows === []) {
+                $message = 'Invoice settlement unresolved: no BC customer ledger invoice was found for '
+                    .$mapping->bc_number.' (POS '.$transaction->invoice_no.'). Check the BC company and historical invoice mapping; the invoice was not reposted.';
+                $mapping->update(['last_error' => $message]);
+                if ($transaction->bc_invoice_payment_synced_at === null && $transaction->payment_status !== 'due') {
+                    $transaction->update(['payment_status' => 'due']);
+                }
+                $this->invoicePaymentWarnings[] = $message;
+                Log::warning('Business Central invoice settlement unresolved.', [
+                    'transaction_id' => $transaction->id,
+                    'bc_invoice_number' => $mapping->bc_number,
+                    'error' => $message,
+                ]);
+                $this->reportStepFraction($count + count($this->invoicePaymentWarnings), $transactions->count());
+
+                continue;
+            }
+            if (count($rows) !== 1) {
+                throw new RuntimeException('Expected one BC customer ledger invoice for '.$mapping->bc_number.'; found '.count($rows).'.');
+            }
+            $entry = $rows[0];
+            if (($entry['customerNumber'] ?? null) !== $customerNumber
+                || ($entry['documentNumber'] ?? null) !== $mapping->bc_number
+                || ! is_numeric($entry['amount'] ?? null)
+                || ! is_numeric($entry['remainingAmount'] ?? null)
+                || ! is_bool($entry['open'] ?? null)) {
+                throw new RuntimeException('BC returned invalid customer ledger data for invoice '.$mapping->bc_number.'.');
+            }
+            $amount = (float) $entry['amount'];
+            $remaining = (float) $entry['remainingAmount'];
+            if ($amount < 0 || $remaining < 0 || $remaining > $amount
+                || (! $entry['open'] && $remaining !== 0.0)) {
+                throw new RuntimeException('BC returned inconsistent customer ledger amounts for invoice '.$mapping->bc_number.'.');
+            }
+            DB::transaction(function () use ($transaction, $amount, $remaining, $entry) {
+                $transaction->refresh();
+                $transaction->fill([
+                    'bc_invoice_amount' => $amount,
+                    'bc_invoice_remaining_amount' => $remaining,
+                    'bc_invoice_open' => $entry['open'],
+                    'bc_invoice_payment_synced_at' => now(),
+                ]);
+                $transaction->payment_status = $transaction->businessCentralPaymentStatus();
+                $transaction->save();
+            });
+            $mapping->update(['last_error' => null]);
+            $count++;
+            $this->reportStepFraction($count + count($this->invoicePaymentWarnings), $transactions->count());
+        }
+
+        return $count;
+    }
+
     public function syncSale(Transaction $transaction): bool
     {
         if (! $this->enabledFor((int) $transaction->business_id)
@@ -316,14 +491,16 @@ class BusinessCentralSyncService
                 'step' => 'Checking the Business Central branch, customer, and salesperson',
                 'started_at' => now()->toDateTimeString(),
             ]);
+            $branchRouting = ! empty($transaction->bc_sale_location_code);
             $locationMapping = BusinessCentralLocationMapping::where('business_id', $transaction->business_id)
                 ->where('pos_location_id', $transaction->location_id)
                 ->where('enabled', true)
                 ->first();
-            if (! $locationMapping) {
+            if (! $branchRouting && ! $locationMapping) {
                 throw new RuntimeException('The POS sale location is not mapped to a Business Central location.');
             }
-            $bcLocationId = $this->resolveBcLocationId($locationMapping);
+            $locationCode = $branchRouting ? $transaction->bc_sale_location_code : $locationMapping->bc_location_code;
+            $bcLocationId = $branchRouting ? null : $this->resolveBcLocationId($locationMapping);
 
             $transaction->loadMissing(['contact', 'sell_lines.product.unit', 'sell_lines.sub_unit', 'sell_lines.variations']);
             $customerMapping = BusinessCentralMapping::where('business_id', $transaction->business_id)
@@ -350,6 +527,9 @@ class BusinessCentralSyncService
             }
 
             $client = $this->client();
+            if ($branchRouting && ! $client->hasSalesCodeunit()) {
+                throw new RuntimeException('Business Central branch routing requires the updated BreMac POS sales codeunit.');
+            }
             $externalNumber = str_replace("'", "''", (string) $transaction->invoice_no);
             $invoiceDate = Carbon::parse($transaction->transaction_date)->format('Y-m-d');
             $linePayloads = [];
@@ -371,13 +551,13 @@ class BusinessCentralSyncService
                         'customerNumber' => $customerNumber,
                         'postingDate' => $invoiceDate,
                         'salespersonCode' => $salesperson->code,
-                        'locationCode' => $locationMapping->bc_location_code,
+                        'locationCode' => $locationCode,
                         'allocateItemTracking' => $this->allocatesItemTracking(),
                         // The cashier's name lands in BC's "Your Reference"
                         // so every posted document links back to the POS user.
                         'posUserName' => trim((string) optional(User::find($transaction->created_by))->user_full_name),
                         'lines' => $linePayloads,
-                    ]);
+                    ], $branchRouting);
                 } catch (ConnectionException $connectionError) {
                     // BC keeps processing when the HTTP connection times out;
                     // treat the posting as done when the invoice exists so a

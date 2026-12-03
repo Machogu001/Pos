@@ -17,6 +17,54 @@ function notifyDashboardSaleFinalized(payload) {
 }
 $(document).ready(function() {
     customer_set = false;
+    var bcRoutingElement = document.getElementById('bc-branch-routing');
+    var bcRouting = bcRoutingElement ? JSON.parse(bcRoutingElement.textContent) : null;
+    var bcFallbackLocation = bcRouting ? String(bcRouting.fallbackId) : '';
+    var bcSwitchingLocation = false;
+
+    function bcCustomerLocation(code) {
+        var key = String(code || '').trim().toUpperCase();
+        return bcRouting && key ? bcRouting.locations[key] : null;
+    }
+
+    function bcSetSaleLocation(id, name) {
+        id = String(id || '');
+        if ($('select#select_location_id').length) {
+            bcSwitchingLocation = true;
+            $('select#select_location_id').val(id).trigger('change');
+            bcSwitchingLocation = false;
+        } else {
+            $('input#location_id').val(id);
+            var attributes = bcRouting.attributes[id] || {};
+            var priceGroup = attributes['data-default_price_group'] || 0;
+            $('#default_price_group').val(priceGroup);
+            if ($('#price_group option[value="' + priceGroup + '"]').length) {
+                $('#price_group').val(priceGroup).trigger('change');
+            }
+            $('input#suggestion_page').val(1);
+            $('div#product_list_body, #featured_products_box').empty();
+            get_product_suggestion_list(global_p_category_id, global_brand_id, id);
+            get_featured_products();
+        }
+        var code = Object.keys(bcRouting.locations).find(function(key) {
+            return String(bcRouting.locations[key].id) === id;
+        }) || '';
+        $('#bc_routing_location_code').val(code);
+        $('#bc-sale-branch-label').text('Sale branch: ' + (name || id));
+        $('input#search_product, input#bc_inline_product_search').val('');
+    }
+
+    function bcSetDefaultCustomerLocation() {
+        if (!bcRouting) return;
+        var location = $('#default_customer_id').val()
+            ? bcCustomerLocation(bcRouting.defaultCustomerLocation) : null;
+        if (location && !location.allowed) {
+            toastr.error('You do not have access to the default customer’s mapped sale branch.');
+            return;
+        }
+        bcSetSaleLocation(location ? location.id : bcFallbackLocation,
+            location ? location.name : bcRouting.fallbackName);
+    }
     //Prevent enter key function except texarea
     $('form').on('keyup keypress', function(e) {
         var keyCode = e.keyCode || e.which;
@@ -38,7 +86,15 @@ $(document).ready(function() {
     }
 
     $('select#select_location_id').change(function() {
-        reset_pos_form();
+        if (bcRouting && bcSwitchingLocation) {
+            set_location();
+        } else {
+            if (bcRouting) {
+                bcFallbackLocation = String($(this).val() || '');
+                bcRouting.fallbackName = $(this).find(':selected').text();
+            }
+            reset_pos_form();
+        }
 
         var default_price_group = $(this).find(':selected').data('default_price_group')
         if (default_price_group) {
@@ -151,6 +207,29 @@ $(document).ready(function() {
             );
         }
     });
+    $('#customer_id').on('select2:selecting', function(e) {
+        if (!bcRouting) return;
+        var data = e.params.args.data || {};
+        var location = bcCustomerLocation(data.bc_location_code);
+        if (location && !location.allowed) {
+            e.preventDefault();
+            toastr.error('You do not have access to this customer’s mapped sale branch.');
+            return;
+        }
+        var target = location ? String(location.id) : bcFallbackLocation;
+        if (target !== String($('input#location_id').val() || '')) {
+            if ($('tr.product_row').length && !window.confirm('Changing the sale branch removes the current items. Continue?')) {
+                e.preventDefault();
+                return;
+            }
+            $('tr.product_row').remove();
+            $('#modal_payment .remove_payment_row').each(function() {
+                $(this).closest('.payment_row').remove();
+            });
+            pos_total_row();
+            bcSetSaleLocation(target, location ? location.name : bcRouting.fallbackName);
+        }
+    });
     $('#customer_id').on('select2:select', function(e) {
         var data = e.params.data;
         if (data.pay_term_number) {
@@ -201,16 +280,19 @@ $(document).ready(function() {
                     if ($('#price_group').length > 0) {
                         price_group = $('#price_group').val();
                     }
+                    var searchLocation = $('input#location_id').val();
                     $.getJSON(
                         '/products/list',
                         {
                             price_group: price_group,
-                            location_id: $('input#location_id').val(),
+                            location_id: searchLocation,
                             term: request.term,
                             not_for_selling: 0,
                             search_fields: search_fields
                         },
-                        response
+                        function(data) {
+                            response(!bcRouting || searchLocation === $('input#location_id').val() ? data : []);
+                        }
                     );
                 },
                 minLength: 2,
@@ -359,16 +441,19 @@ $(document).ready(function() {
                 if ($('#price_group').length > 0) {
                     price_group = $('#price_group').val();
                 }
+                var searchLocation = $('input#location_id').val();
                 $.getJSON(
                     '/products/list',
                     {
                         price_group: price_group,
-                        location_id: $('input#location_id').val(),
+                        location_id: searchLocation,
                         term: request.term,
                         not_for_selling: 0,
                         search_fields: search_fields
                     },
-                    response
+                    function(data) {
+                        response(!bcRouting || searchLocation === $('input#location_id').val() ? data : []);
+                    }
                 );
             },
             response: function(event, ui) {
@@ -1741,6 +1826,10 @@ $(document).ready(function() {
     }, 60000);
 
     set_search_fields();
+    if (bcRouting) {
+        bcSetDefaultCustomerLocation();
+        $(document).on('sell_form_reset', bcSetDefaultCustomerLocation);
+    }
 });
 
 function set_payment_type_dropdown() {
@@ -1774,6 +1863,7 @@ function get_featured_products() {
             url: '/sells/pos/get-featured-products/' + location_id,
             dataType: 'html',
             success: function(result) {
+                if ($('#bc-branch-routing').length && String(location_id) !== String($('#location_id').val())) return;
                 if (result) {
                     $('#feature_product_div').removeClass('hide');
                     $('#featured_products_box').html(result);
@@ -1819,6 +1909,7 @@ function get_product_suggestion_list(category_id, brand_id, location_id, url = n
         },
         dataType: 'html',
         success: function(result) {
+            if ($('#bc-branch-routing').length && String(location_id) !== String($('#location_id').val())) return;
             $('div#product_list_body').append(result);
             $('#suggestion_page_loader').fadeOut(700);
         },

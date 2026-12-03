@@ -384,6 +384,11 @@ class SellPosController extends Controller
 
         //Added check because $users is of no use if enable_contact_assign if false
         $users = config('constants.enable_contact_assign') ? User::forDropdown($business_id, false, false, false, true) : [];
+        $bcService = app(BusinessCentralSyncService::class);
+        $bc_branch_routing = $bcService->routesCustomerLocationsFor((int) $business_id);
+        $bc_branch_locations = $bc_branch_routing
+            ? $bcService->saleLocationOptions((int) $business_id, $user->permitted_locations())
+            : [];
 
         return view('sale_pos.create')
             ->with(compact(
@@ -418,6 +423,8 @@ class SellPosController extends Controller
                 'default_invoice_schemes',
                 'invoice_layouts',
                 'users',
+                'bc_branch_routing',
+                'bc_branch_locations',
             ));
     }
 
@@ -447,6 +454,14 @@ class SellPosController extends Controller
 
         try {
             $input = $request->except('_token');
+            $bcInvoicePayments = $is_direct_sale
+                && ($input['type'] ?? 'sell') === 'sell'
+                && app(BusinessCentralSyncService::class)->enabledFor((int) $request->session()->get('user.business_id'));
+            if ($bcInvoicePayments) {
+                $input['payment'] = [];
+                $input['change_return'] = 0;
+                $input['payment_status'] = 'due';
+            }
 
             // Diagnostic: log presence/count of products in incoming finalize request
             try {
@@ -527,11 +542,27 @@ class SellPosController extends Controller
 
                 $user_id = $request->session()->get('user.id');
 
+                $bcService = app(BusinessCentralSyncService::class);
+                if ($bcService->routesCustomerLocationsFor((int) $business_id)) {
+                    $locationError = $bcService->saleLocationError(
+                        (int) $business_id,
+                        (int) ($input['contact_id'] ?? 0),
+                        (int) ($input['location_id'] ?? 0),
+                        auth()->user()->permitted_locations(),
+                        (string) ($input['bc_routing_location_code'] ?? '')
+                    );
+                    if ($locationError !== null) {
+                        $output = ['success' => 0, 'msg' => $locationError];
+
+                        return $is_direct_sale ? redirect()->back()->with('status', $output) : $output;
+                    }
+                }
+
                 //With BC enabled, book the Add Sale at the POS location mapped
                 //to the customer's BC Location Code so stock reduces there and
                 //the sale belongs to that location/branch on both sides.
-                if ($is_direct_sale && ! empty($input['contact_id'])) {
-                    $bcSaleLocationId = app(BusinessCentralSyncService::class)
+                if (! $bcService->routesCustomerLocationsFor((int) $business_id) && $is_direct_sale && ! empty($input['contact_id'])) {
+                    $bcSaleLocationId = $bcService
                         ->posLocationIdForContact((int) $business_id, (int) $input['contact_id']);
                     if (! empty($bcSaleLocationId) && (int) $input['location_id'] !== $bcSaleLocationId) {
                         \Log::info('Business Central customer location applied to sale.', [
@@ -655,6 +686,14 @@ class SellPosController extends Controller
                 $input['document'] = $this->transactionUtil->uploadFile($request, 'sell_document', 'documents');
 
                 $transaction = $this->transactionUtil->createSellTransaction($business_id, $input, $invoice_total, $user_id);
+                if ($bcService->routesCustomerLocationsFor((int) $business_id)) {
+                    $transaction->bc_sale_location_code = $bcService->mappedSaleLocationCode((int) $business_id, (int) $input['location_id']);
+                    if (empty($transaction->bc_sale_location_code)
+                        || strcasecmp($transaction->bc_sale_location_code, (string) ($input['bc_routing_location_code'] ?? '')) !== 0) {
+                        throw new BusinessCentralSaleSyncFailed('The sale location mapping changed while the sale was being saved. Please reload and try again.');
+                    }
+                    $transaction->save();
+                }
 
                 //Upload Shipping documents
                 Media::uploadMedia($business_id, $transaction, $request, 'shipping_documents', false, 'shipping_document');
@@ -668,12 +707,12 @@ class SellPosController extends Controller
 
                 $is_credit_sale = isset($input['is_credit_sale']) && $input['is_credit_sale'] == 1 ? true : false;
 
-                if (!$transaction->is_suspend && !empty($input['payment']) && !$is_credit_sale) {
+                if (!$bcInvoicePayments && !$transaction->is_suspend && !empty($input['payment']) && !$is_credit_sale) {
                     $this->transactionUtil->createOrUpdatePaymentLines($transaction, $input['payment']);
                 }
 
                 // Server-side safeguard: if sale is being finalized, ensure balance is zero and any MPESA payments are confirmed
-                if (isset($input['status']) && $input['status'] == 'final') {
+                if (!$bcInvoicePayments && isset($input['status']) && $input['status'] == 'final') {
                     // Calculate total paid from posted payment lines (exclude change_return / is_return)
                     $totalPaid = 0;
                     foreach ($input['payment'] as $pl) {
@@ -1643,6 +1682,10 @@ class SellPosController extends Controller
         //Added check because $users is of no use if enable_contact_assign if false
         $users = config('constants.enable_contact_assign') ? User::forDropdown($business_id, false, false, false, true) : [];
         $only_payment = request()->segment(2) == 'payment';
+        $bcService = app(BusinessCentralSyncService::class);
+        $bc_edit_location_code = $bcService->routesCustomerLocationsFor((int) $business_id)
+            ? ($transaction->bc_sale_location_code ?: $bcService->mappedSaleLocationCode((int) $business_id, (int) $transaction->location_id) ?: '')
+            : null;
 
         return view('sale_pos.edit')
             ->with(compact('business_details', 'taxes', 'payment_types', 'walk_in_customer',
@@ -1651,7 +1694,7 @@ class SellPosController extends Controller
                 'brands', 'accounts', 'waiters', 'redeem_details', 'edit_price', 'edit_discount',
                 'shipping_statuses', 'warranties', 'sub_type', 'pos_module_data', 'invoice_schemes',
                 'default_invoice_schemes', 'invoice_layouts', 'featured_products', 'customer_due',
-                'users', 'only_payment'));
+                'users', 'only_payment', 'bc_edit_location_code'));
     }
 
     /**
@@ -1733,6 +1776,26 @@ class SellPosController extends Controller
                 $business_id = $request->session()->get('user.business_id');
                 $user_id = $request->session()->get('user.id');
                 $commsn_agnt_setting = $request->session()->get('business.sales_cmsn_agnt');
+                $bcService = app(BusinessCentralSyncService::class);
+                $bcRouting = $bcService->routesCustomerLocationsFor((int) $business_id);
+                $bcInvoicePayments = $transaction_before->usesBusinessCentralPayments();
+                if ($status_before !== 'final' && ($bcRouting || ! empty($transaction_before->bc_sale_location_code))) {
+                    $locationId = (int) ($input['location_id'] ?? 0);
+                    $locationError = $locationId !== (int) $transaction_before->location_id
+                        ? 'Changing a draft’s branch requires creating the sale again so its items use the correct stock.'
+                        : ($bcRouting ? $bcService->saleLocationError(
+                            (int) $business_id,
+                            (int) ($input['contact_id'] ?? 0),
+                            $locationId,
+                            auth()->user()->permitted_locations(),
+                            (string) ($input['bc_routing_location_code'] ?? '')
+                        ) : null);
+                    if ($locationError !== null) {
+                        $output = ['success' => 0, 'msg' => $locationError];
+
+                        return $is_direct_sale ? redirect()->back()->with('status', $output) : $output;
+                    }
+                }
 
                 $discount = ['discount_type' => $input['discount_type'],
                     'discount_amount' => $input['discount_amount'],
@@ -1851,6 +1914,14 @@ class SellPosController extends Controller
                 DB::beginTransaction();
 
                 $transaction = $this->transactionUtil->updateSellTransaction($id, $business_id, $input, $invoice_total, $user_id);
+                if ($status_before !== 'final' && $bcRouting) {
+                    $transaction->bc_sale_location_code = $bcService->mappedSaleLocationCode((int) $business_id, (int) $input['location_id']);
+                    if (empty($transaction->bc_sale_location_code)
+                        || strcasecmp($transaction->bc_sale_location_code, (string) ($input['bc_routing_location_code'] ?? '')) !== 0) {
+                        throw new BusinessCentralSaleSyncFailed('The sale location mapping changed while the sale was being saved. Please reload and try again.');
+                    }
+                    $transaction->save();
+                }
 
                 //update service staff timer
                 if (!$is_direct_sale && $transaction->status == 'final') {
@@ -1909,7 +1980,7 @@ class SellPosController extends Controller
                     $this->transactionUtil->updateSalesOrderStatus($sales_order_ids);
                 }
 
-                if (!$transaction->is_suspend && !$is_credit_sale) {
+                if (!$bcInvoicePayments && !$transaction->is_suspend && !$is_credit_sale) {
                     //Add change return
                     $change_return['amount'] = $input['change_return'] ?? 0;
                     $change_return['is_return'] = 1;

@@ -66,3 +66,21 @@
 <!-- /.content -->
 
 @endsection
+
+@section('javascript')
+@if(request()->filled('bc_location_code'))
+<script>
+$(function () {
+    $.ajax({
+        url: '{{ action([\App\Http\Controllers\BusinessLocationController::class, 'create']) }}',
+        data: { bc_location_code: @json(request()->input('bc_location_code')) },
+        dataType: 'html',
+        success: function (html) { $('.location_add_modal').html(html).modal('show'); },
+        error: function (xhr) {
+            toastr.error((xhr.responseJSON && xhr.responseJSON.message) || 'Could not load the BC location. Check the connection and that it is not already mapped.');
+        }
+    });
+});
+</script>
+@endif
+@endsection

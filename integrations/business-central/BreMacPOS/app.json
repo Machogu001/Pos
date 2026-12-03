@@ -2,7 +2,7 @@
   "id": "993621c8-8ee8-4efb-9a6a-a7675b54851e",
   "name": "BreMac POS Integration",
   "publisher": "BreMac",
-  "version": "1.4.4.0",
+  "version": "1.5.1.0",
   "brief": "Location-aware inventory and sales integration for BreMac POS",
   "description": "Exposes Business Central location inventory and atomically posts location-aware BreMac POS sales.",
   "privacyStatement": "",
@@ -15,6 +15,18 @@
   "platform": "24.0.0.0",
   "application": "24.0.0.0",
   "idRanges": [
+    {
+      "from": 50121,
+      "to": 50121
+    },
+    {
+      "from": 50147,
+      "to": 50149
+    },
+    {
+      "from": 50221,
+      "to": 50221
+    },
     {
       "from": 50600,
       "to": 50609

@@ -23,9 +23,11 @@ The `BreMacPOS` AL project contains:
 - `BreMac POS Inventory Entries` API page (`posInventoryEntries`)
 - `BreMac POS Item Units` API page (`posItemUnits`)
 - `BreMac POS Customer Locations` API page (`posCustomerLocations`)
+- `BreMac POS Locations` API page (`posLocations`, including the location's default Global Dimension 1)
+- `BreMac POS Invoice Ledger` API page (`posCustomerInvoiceLedgers`, invoice Customer Ledger Entries with Amount, Remaining Amount, and Open)
 - `BreMac POS Salespeople` API page (`posSalespeople`)
 - `BreMac POS Integration` codeunit
-- `BreMac POS Sales Integration` codeunit (SOAP; `PostSaleV4`, PDF, and reprint operations)
+- `BreMac POS Sales Integration` codeunit (SOAP; `PostSaleV4`, `PostSaleV5`, PDF, and reprint operations)
 - `BreMac POS API` permission set
 
 The extension deliberately ships no page extensions: AL allows only one page extension per target page per module, and host environments commonly customize the sales lists already. To show the POS cashier as a filterable **Sold By** column, add this field to the environment's existing Posted Sales Invoices page extension (or create one in the host app if none exists):
@@ -48,7 +50,7 @@ The API pages register automatically when the extension is installed, so they su
 
 The inventory API exposes open Item Ledger Entries with item number, location code, and remaining quantity. POS aggregates those entries by item and mapped location.
 
-The sales codeunit receives the sale as JSON through the SOAP `PostSaleV4` operation and atomically creates, releases, and posts a location-aware Sales Order (ship + invoice) in one call. It also exposes `GetPostedInvoicePdf` (report-selection render), `GetPostedInvoicePdfV2` (render a specific report ID), and `GetPostedInvoicePdfV3` (render one of two report IDs depending on the customer's custom boolean `Registered` flag, resolved dynamically on the Customer table). When the sales codeunit web service is configured, POS invoice printing uses these report PDFs. Operations Hub can set a registered-customer report ID (e.g. 50100) and an unregistered-customer report ID (e.g. 50101).
+The sales codeunit receives the sale as JSON through the SOAP `PostSaleV4` operation, or `PostSaleV5` for customer branch routing, and atomically creates, releases, and posts a location-aware Sales Order (ship + invoice) in one call. It also exposes `GetPostedInvoicePdf` (report-selection render), `GetPostedInvoicePdfV2` (render a specific report ID), and `GetPostedInvoicePdfV3` (render one of two report IDs depending on the customer's custom boolean `Registered` flag, resolved dynamically on the Customer table). When the sales codeunit web service is configured, POS invoice printing uses these report PDFs. Operations Hub can set a registered-customer report ID (e.g. 50100) and an unregistered-customer report ID (e.g. 50101).
 
 When the Operations Hub toggle **Allocate BC item tracking before posting sales** is enabled, the sale payload carries `allocateItemTracking: true` and the codeunit allocates item tracking for every tracked sales line before posting: open positive item ledger entries at the sale location are consumed first-expiry-first (FEFO), then undated stock in entry order, writing surplus `Reservation Entry` records with the lot, serial, and package numbers of the consumed layers. Items without an Item Tracking Code are skipped, and when the toggle is off (or an older POS omits the property) posting behaves exactly as before. If tracked stock is insufficient, the codeunit raises a clear error and nothing posts.
 
@@ -159,7 +161,7 @@ One configured BC company can contain multiple BC locations. Each enabled POS br
 
 During the first sync, POS resolves the BC location code through the standard `locations` API and stores its GUID. If the administrator changes the location code, the stored GUID is cleared and resolved again.
 
-When POS posts a sale, every invoice line includes the resolved BC `locationId`. Posting the invoice therefore consumes inventory from the BC location mapped to the POS branch that created the transaction.
+For standard API posting, every invoice line includes the resolved BC `locationId`. Codeunit posting sends the mapped location code; the selected operation determines how it is applied.
 
 Inventory synchronization runs independently for every enabled mapping. Before applying the BC result, POS resets mapped-product quantities for that POS branch to zero, then applies the quantities returned for the mapped BC location. This ensures items that reach zero in BC do not retain stale POS stock.
 
@@ -174,15 +176,29 @@ Inventory synchronization runs independently for every enabled mapping. Before a
 - Unmapped POS users fail explicitly instead of using the wrong BC salesperson.
 - Failed sales remain recorded in POS and are retried by the scheduler when it is safe to do so (with strict mode, a BC error cancels the sale instead).
 
+## Invoice settlement
+
+Extension 1.5.1.0 adds read-only API page 50608 for invoice Customer Ledger Entries. It calculates Amount and Remaining Amount from detailed entries and exposes the Open flag. Reassign/update the `BreMac POS API` permission set as needed: it now includes read access to Customer Ledger Entry and Detailed Customer Ledger Entry.
+
+With BC enabled, Add Sale creates an unpaid invoice without local payment lines; only POS handles counter payments. Every sync checks posted Add Sale invoice numbers and customers against the ledger API, including previously closed invoices so payment unapplication is detected. Due/Partial reflects the remaining balance; Paid requires both zero remaining and a closed entry. A missing ledger entry is recorded as unresolved in the synced sale mapping's `last_error`, logged, and shown in invoice settlement details. Other invoice balances continue; the overall run reports a warning and an unresolved count. The mapping remains synced so historical invoices are not accidentally queued for reposting. A later valid ledger match clears the warning. Existing verified snapshots are retained; invoices with no verified snapshot stay due. Inconsistent ledger data and API failures still fail explicitly. POS counter-sale payments and BC-disabled behavior are unchanged.
+
+The snapshot columns on `transactions` store the BC invoice amount, remaining amount, Open flag, and last check time. These are not synthetic POS payment records or cash/bank postings. Old local payment history is retained but excluded from the BC-managed invoice balance shown in the sales list/details. Do not treat BC settlement as proof of a cash payment; applications can also include credits.
+
+Publish extension 1.5.1.0+, apply `2026_12_03_000002_add_business_central_invoice_payment_snapshot.php`, and deploy/reload the POS PHP code before using this behavior. If the API or permission is missing, the invoice-balances synchronization stage reports the BC error rather than declaring invoices paid.
+
 ## Sale location and branch resolution
 
-When posting a sale, the codeunit chooses the BC location as follows: if the BC customer card has a **Location Code** assigned, that location is used; otherwise the POS-mapped BC location code is the fallback. The **Branch Code** goes hand in hand with the chosen location — the codeunit reads the custom `Branch Code` field from the chosen Location record (resolved dynamically by field name, so no compile-time dependency on the customization) and validates it onto the sales header and every sales line when those tables carry a matching field. If the environment has no `Branch Code` customization, posting proceeds with the location only.
+With **Route sales to the customer’s mapped BC branch** off (the default), existing `PostSaleV4` and POS behavior is unchanged. V4 prefers the customer's BC Location Code and retains the existing custom Branch Code handling.
 
-POS mirrors the same rule: customer sync imports each customer's BC Location Code (exposed by the extension's `posCustomerLocations` API page) into `contacts.bc_location_code`, and when an Add Sale is saved for a customer whose BC location maps to an enabled POS location mapping, POS books the sale at that POS location — stock reduces there and the sale belongs to that location/branch on both sides. Customers without a BC location, unmapped BC locations, and environments without the deployed page keep the POS-selected location.
+To enable routing, first deploy the updated extension and POS migrations and configure the sales codeunit URL. Save the BC company, load its locations in Operations Hub, and map each enabled BC location to one active POS branch. Administrators may create branches using the existing branch form, subject to normal business, permission, and subscription restrictions. Grant cashiers access to every branch where their customers may be routed.
+
+Customer sync imports BC Location Code through `posCustomerLocations`. Add Sale and POS select the customer's mapped active branch, or retain the cashier's selected branch if no active mapping exists. Changing the branch with items present requires confirmation and clears the items. Incompatible draft branch changes are rejected; payments still go to the current register. Stale or unauthorized branch submissions are rejected.
+
+Routed transactions snapshot the BC location code and use `PostSaleV5`, including on retries after settings or mappings change. V5 uses that exact location, sets Global Dimension 1 from the BC customer or, if blank, the location's default dimension for General Ledger Setup's Global Dimension 1, and errors if neither value exists. The location API displays that default for setup. The Philmed eTIMS Branch Code is not used as the reporting dimension in V5. A missing updated codeunit causes an explicit error; there is no standard API or V4 fallback for routed sales.
 
 ## Deployment
 
-Run migrations after deploying the PHP changes:
+Publish the updated BC extension first, deploy the PHP and JavaScript changes, and run migrations before enabling the routing toggle:
 
 ```bash
 php artisan migrate --force
@@ -198,6 +214,7 @@ Required migrations create:
 - `business_central_mappings`
 - `business_central_location_mappings`
 - `business_central_salespeople`
+- The default-off branch routing setting and per-transaction BC location snapshot
 
 ## Troubleshooting
 

@@ -27,7 +27,29 @@ class Transaction extends Model
         'sales_order_ids' => 'array',
         'export_custom_fields_info' => 'array',
         'purchase_requisition_ids' => 'array',
+        'bc_invoice_open' => 'boolean',
+        'bc_invoice_payment_synced_at' => 'datetime',
     ];
+
+    public function usesBusinessCentralPayments(): bool
+    {
+        return $this->type === 'sell'
+            && (bool) $this->is_direct_sale
+            && $this->sub_type !== 'subscription_invoice'
+            && app(\App\Services\BusinessCentralSyncService::class)->enabledFor((int) $this->business_id);
+    }
+
+    public function businessCentralPaymentStatus(): string
+    {
+        if ($this->bc_invoice_payment_synced_at === null) {
+            return 'due';
+        }
+        if ($this->bc_invoice_open === false && (float) $this->bc_invoice_remaining_amount === 0.0) {
+            return 'paid';
+        }
+
+        return (float) $this->bc_invoice_remaining_amount < (float) $this->bc_invoice_amount ? 'partial' : 'due';
+    }
 
     /**
      * The table associated with the model.
@@ -59,6 +81,11 @@ class Transaction extends Model
     public function payment_lines()
     {
         return $this->hasMany(\App\TransactionPayment::class, 'transaction_id');
+    }
+
+    public function businessCentralSaleMapping()
+    {
+        return $this->hasOne(BusinessCentralMapping::class, 'local_id')->where('entity_type', 'sale');
     }
 
     public function location()

@@ -39,15 +39,19 @@ class SyncBusinessCentral extends Command
             }
 
             $this->info(sprintf(
-                'Synchronized %d items, %d customers, %d vendors, %d purchase invoices, %d salespeople, %d inventory rows, and %d sales.',
+                'Synchronized %d items, %d customers, %d vendors, %d purchase invoices, %d salespeople, %d inventory rows, %d sales, and %d invoice balances.',
                 $result['items'],
                 $result['customers'],
                 $result['vendors'],
                 $result['purchases'],
                 $result['salespeople'],
                 $result['inventory'],
-                $result['sales']
+                $result['sales'],
+                $result['invoice_payments']
             ));
+            if ($result['invoice_payments_unresolved'] > 0) {
+                $this->warn($result['invoice_payments_unresolved'].' invoice balance(s) remain unresolved. Check invoice settlement details or the synchronization log.');
+            }
 
             return self::SUCCESS;
         } catch (Throwable $e) {

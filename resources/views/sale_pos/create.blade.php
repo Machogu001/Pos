@@ -4,6 +4,7 @@
 
 @section('content')
     <section class="content no-print">
+        @include('sale_pos.partials.bc_branch_routing')
         <input type="hidden" id="default_sale_unit_page" value="pos">
         <input type="hidden" id="amount_rounding_method" value="{{ $pos_settings['amount_rounding_method'] ?? '' }}">
         @if (!empty($pos_settings['allow_overselling']))
@@ -21,6 +22,9 @@
             'method' => 'post',
             'id' => 'add_pos_sell_form',
         ]) !!}
+        @if(!empty($bc_branch_routing))
+            <input type="hidden" name="bc_routing_location_code" id="bc_routing_location_code">
+        @endif
         <div class="row mb-12">
             <div class="col-md-12 tw-pt-0 tw-mb-14">
                 <div class="row tw-flex lg:tw-flex-row md:tw-flex-col sm:tw-flex-col tw-flex-col tw-items-start md:tw-gap-4">

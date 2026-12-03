@@ -735,6 +735,11 @@ class TransactionUtil extends Util
         if ($transaction->status == 'draft') {
             return true;
         }
+        if ($transaction->usesBusinessCentralPayments()) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'payment' => 'Add Sale invoice payments are managed in Business Central. Use POS for over-the-counter payments.',
+            ]);
+        }
         $c = 0;
         $prefix_type = 'sell_payment';
         if ($transaction->type == 'purchase') {
@@ -1719,7 +1724,9 @@ class TransactionUtil extends Util
         //Paid & Amount due, only if final
         if ($transaction_type == 'sell' && $transaction->status == 'final') {
             $paid_amount = $this->getTotalPaid($transaction->id);
-            $due = $transaction->final_total - $paid_amount;
+            $due = $transaction->usesBusinessCentralPayments()
+                ? ($transaction->bc_invoice_remaining_amount ?? $transaction->final_total)
+                : $transaction->final_total - $paid_amount;
 
             $output['total_paid'] = ($paid_amount == 0) ? 0 : $this->num_f($paid_amount, $show_currency, $business_details);
             $output['total_paid_label'] = $il->paid_label;
@@ -3309,6 +3316,11 @@ class TransactionUtil extends Util
      */
     public function getTotalPaid($transaction_id)
     {
+        $transaction = Transaction::findOrFail($transaction_id);
+        if ($transaction->usesBusinessCentralPayments()) {
+            return $transaction->bc_invoice_payment_synced_at === null ? 0
+                : max(0, (float) $transaction->bc_invoice_amount - (float) $transaction->bc_invoice_remaining_amount);
+        }
         $total_paid = TransactionPayment::where('transaction_id', $transaction_id)
                 ->select(DB::raw('SUM(CASE WHEN is_return = 0 THEN amount ELSE amount * -1 END) as total_paid'))
                 ->first()
@@ -3326,6 +3338,10 @@ class TransactionUtil extends Util
      */
     public function calculatePaymentStatus($transaction_id, $final_amount = null)
     {
+        $transaction = Transaction::findOrFail($transaction_id);
+        if ($transaction->usesBusinessCentralPayments()) {
+            return $transaction->businessCentralPaymentStatus();
+        }
         $total_paid = $this->getTotalPaid($transaction_id);
 
         if (is_null($final_amount)) {
@@ -3423,6 +3439,12 @@ class TransactionUtil extends Util
                                 ->where('payment_status', '!=', 'paid')
                                 ->orderBy('transaction_date', 'asc')
                                 ->get();
+
+        if ($due_transactions->contains(fn ($transaction) => $transaction->usesBusinessCentralPayments())) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'payment' => 'This customer has Add Sale invoices managed in Business Central. Record their settlement in BC, not as a POS customer payment.',
+            ]);
+        }
 
         $total_amount = $parent_payment->amount;
 
@@ -5821,6 +5843,13 @@ protected function mapPurchaseSellForStocktakeReduction($business_id, $sell_line
      */
     public function getListSells($business_id, $sale_type = 'sell')
     {
+        $totalPaidSql = '(SELECT SUM(IF(TP.is_return = 1,-1*TP.amount,TP.amount)) FROM transaction_payments AS TP WHERE TP.transaction_id=transactions.id)';
+        if ($sale_type === 'sell' && app(\App\Services\BusinessCentralSyncService::class)->enabledFor((int) $business_id)) {
+            $totalPaidSql = "CASE WHEN transactions.is_direct_sale = 1 AND (transactions.sub_type IS NULL OR transactions.sub_type != 'subscription_invoice')
+                THEN CASE WHEN transactions.bc_invoice_payment_synced_at IS NULL THEN 0
+                    ELSE GREATEST(0, transactions.bc_invoice_amount - transactions.bc_invoice_remaining_amount) END
+                ELSE ".$totalPaidSql.' END';
+        }
         $sells = Transaction::leftJoin('contacts', 'transactions.contact_id', '=', 'contacts.id')
                 // ->leftJoin('transaction_payments as tp', 'transactions.id', '=', 'tp.transaction_id')
                 ->leftJoin('transaction_sell_lines as tsl', function ($join) {
@@ -5840,6 +5869,12 @@ protected function mapPurchaseSellForStocktakeReduction($business_id, $sell_line
                 ->leftJoin(
                     'transactions AS SR',
                     'transactions.id',
+                    'transactions.business_id',
+                    'transactions.sub_type',
+                    'transactions.bc_invoice_amount',
+                    'transactions.bc_invoice_remaining_amount',
+                    'transactions.bc_invoice_open',
+                    'transactions.bc_invoice_payment_synced_at',
                     '=',
                     'SR.return_parent_id'
                 )
@@ -5891,8 +5926,7 @@ protected function mapPurchaseSellForStocktakeReduction($business_id, $sell_line
                     'transactions.custom_field_4',
                     DB::raw('DATE_FORMAT(transactions.transaction_date, "%Y/%m/%d") as sale_date'),
                     DB::raw("CONCAT(COALESCE(u.surname, ''),' ',COALESCE(u.first_name, ''),' ',COALESCE(u.last_name,'')) as added_by"),
-                    DB::raw('(SELECT SUM(IF(TP.is_return = 1,-1*TP.amount,TP.amount)) FROM transaction_payments AS TP WHERE
-                        TP.transaction_id=transactions.id) as total_paid'),
+                    DB::raw($totalPaidSql.' as total_paid'),
                     'bl.name as business_location',
                     DB::raw('COUNT(SR.id) as return_exists'),
                     DB::raw('(SELECT SUM(TP2.amount) FROM transaction_payments AS TP2 WHERE
