@@ -2378,6 +2378,20 @@ class SellPosController extends Controller
             }
         }
 
+        $unit_page = request()->input('default_sale_unit_page');
+        $unit_setting = null;
+        if (empty($so_line) && request()->get('type') != 'sell-return') {
+            if ($unit_page === 'direct' && $is_direct_sell && ! $is_sales_order && ! $is_draft) {
+                $unit_setting = 'default_direct_sale_unit_id';
+            } elseif ($unit_page === 'pos' && ! $is_direct_sell) {
+                $unit_setting = 'default_pos_sale_unit_id';
+            }
+        }
+        $preferred_unit_id = $unit_setting !== null ? ($business_details->common_settings[$unit_setting] ?? null) : null;
+        if (! empty($preferred_unit_id) && isset($sub_units[$preferred_unit_id])) {
+            $product->sub_unit_id = (int) $preferred_unit_id;
+        }
+
         //Get customer group and change the price accordingly
         $customer_id = request()->get('customer_id', null);
         $cg = $this->contactUtil->getCustomerGroup($business_id, $customer_id);

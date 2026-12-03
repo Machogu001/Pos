@@ -27,6 +27,22 @@
                                 <p class="help-block">@lang('lang_v1.default_purchase_unit_help')</p>
                             </div>
                         </div>
+                        <div class="row">
+                            <div class="col-sm-5">
+                                <div class="form-group">
+                                    {!! Form::label('default_direct_sale_unit_id', __('lang_v1.default_direct_sale_unit') . ':') !!}
+                                    {!! Form::select('default_direct_sale_unit_id', $units_dropdown, $common_settings['default_direct_sale_unit_id'] ?? null, ['class' => 'form-control select2', 'placeholder' => __('messages.please_select')]) !!}
+                                    <p class="help-block">@lang('lang_v1.default_page_sale_unit_help')</p>
+                                </div>
+                            </div>
+                            <div class="col-sm-5">
+                                <div class="form-group">
+                                    {!! Form::label('default_pos_sale_unit_id', __('lang_v1.default_pos_sale_unit') . ':') !!}
+                                    {!! Form::select('default_pos_sale_unit_id', $units_dropdown, $common_settings['default_pos_sale_unit_id'] ?? null, ['class' => 'form-control select2', 'placeholder' => __('messages.please_select')]) !!}
+                                    <p class="help-block">@lang('lang_v1.default_page_sale_unit_help')</p>
+                                </div>
+                            </div>
+                        </div>
                         <div class="col-sm-5">
                             <div class="form-group">
                                 {!! Form::label('default_sale_unit_id', __('lang_v1.default_sales_unit') . ':') !!}

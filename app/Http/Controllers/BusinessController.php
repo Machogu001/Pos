@@ -921,9 +921,13 @@ class BusinessController extends Controller
 
             $business_details['custom_labels'] = json_encode($business_details['custom_labels']);
 
-            $business_details['common_settings'] = Business::normalizeCommonSettings(
-                ! empty($request->input('common_settings')) ? $request->input('common_settings') : []
-            );
+            $common_settings = ! empty($request->input('common_settings')) ? $request->input('common_settings') : [];
+            foreach (['default_direct_sale_unit_id', 'default_pos_sale_unit_id'] as $setting) {
+                if (array_key_exists($setting, $business->common_settings ?? [])) {
+                    $common_settings[$setting] = $business->common_settings[$setting];
+                }
+            }
+            $business_details['common_settings'] = Business::normalizeCommonSettings($common_settings);
 
             // Enabled modules: only update when module section is present in request.
             // This prevents accidental wipes when large settings forms are truncated.

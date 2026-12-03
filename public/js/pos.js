@@ -1956,6 +1956,7 @@ function pos_product_row(variation_id = null, purchase_line_id = null, weighing_
                 is_sales_order: is_sales_order,
                 disable_qty_alert: disable_qty_alert,
                 is_draft: is_draft,
+                default_sale_unit_page: $('#default_sale_unit_page').val(),
                 bc_line_layout: $('#bc_inline_product_search').length > 0 ? 1 : 0
             },
             dataType: 'json',
@@ -1987,7 +1988,7 @@ function pos_product_row(variation_id = null, purchase_line_id = null, weighing_
                     pos_total_row();
 
                     //Check if multipler is present then multiply it when a new row is added.
-                    if(__getUnitMultiplier(this_row) > 1){
+                    if(__getUnitMultiplier(this_row) != 1){
                         this_row.find('select.sub_unit').trigger('change');
                     }
 

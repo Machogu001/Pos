@@ -305,7 +305,7 @@
 			<span class="bonus-help-text">@if($initial_bonus_qty > 0)Bonus: {{@format_quantity($initial_bonus_qty)}} free @endif</span>
 		</small>
 
-		<input type="hidden" class="hidden_base_unit_sell_price" value="{{$product->default_sell_price / $multiplier}}">
+		<input type="hidden" class="hidden_base_unit_sell_price" value="{{(!empty($so_line) || $action == 'edit') ? $product->default_sell_price / $multiplier : $product->default_sell_price}}">
 		
 		{{-- Hidden fields for combo products --}}
 		@if($product->product_type == 'combo'&& !empty($product->combo_products))

@@ -151,6 +151,8 @@ The command exits successfully without contacting BC when the integration is dis
 | Remaining Item Ledger Entry quantity | POS branch quantity available |
 | POS invoice number | BC external document number |
 
+On the Units page, administrators can configure separate default units for new Add Sale and POS lines (for example WHL and PCS). Each page default overrides the configured sale unit when available for the product; otherwise the existing product or business default is used. Cashiers can still change the unit.
+
 ## Location behavior
 
 One configured BC company can contain multiple BC locations. Each enabled POS branch maps to exactly one BC location code.
@@ -186,10 +188,9 @@ Run migrations after deploying the PHP changes:
 php artisan migrate --force
 php artisan optimize:clear
 php artisan view:cache
-sudo systemctl reload php8.2-fpm php8.3-fpm php8.4-fpm
 ```
 
-The PHP-FPM reload is required: the server runs with `opcache.validate_timestamps=0`, so web requests keep executing the previously cached code until FPM reloads (CLI commands always see fresh code, which can make a stale deployment hard to notice).
+Reload the web server or PHP-FPM service actually serving the site when its OPcache has `opcache.validate_timestamps=0`; CLI commands can otherwise see fresh code while web requests use stale code. On the current `solutions.bremac.co.ke` Apache configuration, PHP is served by Apache's PHP 8.4 module, so a graceful Apache reload is needed. Deployments using PHP-FPM should reload their active FPM service instead.
 
 Required migrations create:
 

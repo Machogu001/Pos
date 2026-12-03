@@ -18,6 +18,7 @@ use App\Services\BusinessCentralSyncService;
 use App\Transaction;
 use App\Unit;
 use App\User;
+use App\Utils\ProductUtil;
 use App\Variation;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -654,6 +655,195 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         );
         $this->assertArrayHasKey($wholesaleUnit->id, $subUnits);
         $this->assertSame(100.0, $subUnits[$wholesaleUnit->id]['multiplier']);
+    }
+
+    public function test_sale_pages_prefer_available_units_and_keep_the_base_price(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('TEST-UOM');
+        $line = $sale->sell_lines()->firstOrFail();
+        $product = $line->product;
+        $baseUnit = $product->unit;
+        $wholesaleUnit = Unit::create([
+            'business_id' => $business->id,
+            'actual_name' => 'Wholesale',
+            'short_name' => 'WHL',
+            'allow_decimal' => false,
+            'created_by' => $business->owner_id,
+        ]);
+        ProductUnitConversion::create([
+            'business_id' => $business->id,
+            'product_id' => $product->id,
+            'unit_id' => $wholesaleUnit->id,
+            'qty_per_base' => 100,
+            'is_sale_default' => true,
+        ]);
+        $business->update(['common_settings' => [
+            'default_direct_sale_unit_id' => $wholesaleUnit->id,
+            'default_pos_sale_unit_id' => $baseUnit->id,
+        ]]);
+
+        $productUtil = $this->partialMock(ProductUtil::class);
+        $productUtil->shouldReceive('getDetailsFromVariation')->andReturn((object) [
+            'product_id' => $product->id,
+            'variation_id' => $line->variation_id,
+            'unit_id' => $baseUnit->id,
+            'unit' => $baseUnit->short_name,
+            'product_name' => $product->name,
+            'sub_sku' => $product->sku,
+            'product_type' => 'single',
+            'enable_stock' => false,
+            'enable_sr_no' => false,
+            'qty_available' => 1000,
+            'default_sell_price' => 15,
+            'sell_price_inc_tax' => 15,
+            'tax_id' => null,
+            'warranty_id' => null,
+        ]);
+        $productUtil->shouldReceive('getProductDiscount')->andReturn(null);
+
+        \Log::shouldReceive('emergency')->andReturnUsing(function ($message) {
+            throw new \RuntimeException($message);
+        });
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-sale-unit-row/{variation_id}/{location_id}',
+            [\App\Http\Controllers\SellPosController::class, 'getProductRow']
+        );
+        $this->withoutExceptionHandling()->actingAs(User::findOrFail($business->owner_id));
+        $this->withSession([
+            'user.business_id' => $business->id,
+            'business' => ['common_settings' => [], 'quantity_precision' => 2],
+            'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
+        ]);
+        $url = 'http://localhost/test-sale-unit-row/'.$line->variation_id.'/'.$sale->location_id;
+
+        $direct = $this->getJson($url.'?'.http_build_query([
+            'product_row' => 0,
+            'is_direct_sell' => 'true',
+            'default_sale_unit_page' => 'direct',
+        ]))->assertOk()->json('html_content');
+        $this->assertMatchesRegularExpression('/<option value="'.$wholesaleUnit->id.'"[^>]*selected/', $direct);
+        $this->assertMatchesRegularExpression('/class="hidden_base_unit_sell_price" value="15(?:\.0+)?"/', $direct);
+        $this->assertMatchesRegularExpression('/class="base_unit_multiplier"[^>]*value="100(?:\.0+)?"/', $direct);
+
+        $pos = $this->getJson($url.'?'.http_build_query([
+            'product_row' => 0,
+            'is_direct_sell' => 'false',
+            'default_sale_unit_page' => 'pos',
+        ]))->assertOk()->json('html_content');
+        $this->assertMatchesRegularExpression('/<option value="'.$baseUnit->id.'"[^>]*selected/', $pos);
+
+        ProductUnitConversion::where('product_id', $product->id)->update(['is_sale_default' => false]);
+        $baseConversion = ProductUnitConversion::create([
+            'business_id' => $business->id,
+            'product_id' => $product->id,
+            'unit_id' => $baseUnit->id,
+            'qty_per_base' => 1,
+            'is_sale_default' => true,
+        ]);
+        $draft = $this->getJson($url.'?'.http_build_query([
+            'product_row' => 0,
+            'is_direct_sell' => 'true',
+            'is_draft' => 'true',
+            'default_sale_unit_page' => 'direct',
+        ]))->assertOk()->json('html_content');
+        $this->assertMatchesRegularExpression('/<option value="'.$baseUnit->id.'"[^>]*selected/', $draft);
+
+        $baseConversion->update(['is_sale_default' => false]);
+        ProductUnitConversion::where('product_id', $product->id)->where('unit_id', $wholesaleUnit->id)
+            ->update(['is_sale_default' => true]);
+        $existing = $this->getJson($url.'?'.http_build_query([
+            'product_row' => 0,
+            'is_direct_sell' => 'false',
+        ]))->assertOk()->json('html_content');
+        $this->assertMatchesRegularExpression('/<option value="'.$wholesaleUnit->id.'"[^>]*selected/', $existing);
+
+        $product->unit_conversions()->where('unit_id', $wholesaleUnit->id)->delete();
+        $fallback = $this->getJson($url.'?'.http_build_query([
+            'product_row' => 0,
+            'is_direct_sell' => 'true',
+            'default_sale_unit_page' => 'direct',
+        ]))->assertOk()->json('html_content');
+        $this->assertStringNotContainsString('value="'.$wholesaleUnit->id.'"', $fallback);
+        $this->assertStringContainsString('value="'.$baseUnit->id.'"', $fallback);
+    }
+
+    public function test_unit_settings_save_page_defaults_and_reject_units_from_another_business(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('TEST-UNIT-SETTINGS');
+        $baseUnit = $sale->sell_lines()->firstOrFail()->product->unit;
+        $wholesaleUnit = Unit::create([
+            'business_id' => $business->id,
+            'actual_name' => 'Wholesale',
+            'short_name' => 'WHL',
+            'allow_decimal' => false,
+            'created_by' => $business->owner_id,
+        ]);
+        $otherBusiness = Business::create([
+            'name' => 'Other business',
+            'currency_id' => $business->currency_id,
+            'owner_id' => $business->owner_id,
+            'tax_number_1' => 'P000000000B',
+            'tax_label_1' => 'PIN',
+            'stop_selling_before' => 0,
+            'weighing_scale_setting' => '{}',
+        ]);
+        $otherUnit = Unit::create([
+            'business_id' => $otherBusiness->id,
+            'actual_name' => 'Other business unit',
+            'short_name' => 'OTHER',
+            'allow_decimal' => false,
+            'created_by' => $business->owner_id,
+        ]);
+        $business->update(['common_settings' => ['enable_product_warranty' => 1]]);
+
+        \Illuminate\Support\Facades\Gate::before(function () {
+            return true;
+        });
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-unit-defaults',
+            [\App\Http\Controllers\UnitController::class, 'updateDefaultProductUnits']
+        );
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-business-settings',
+            [\App\Http\Controllers\BusinessController::class, 'postBusinessSettings']
+        );
+        $this->actingAs(User::findOrFail($business->owner_id))
+            ->withSession(['user.business_id' => $business->id]);
+
+        $this->post('http://localhost/test-unit-defaults', [
+            'default_direct_sale_unit_id' => $wholesaleUnit->id,
+            'default_pos_sale_unit_id' => $baseUnit->id,
+        ])->assertSessionHas('status.success', 1);
+        $settings = $business->fresh()->common_settings;
+        $this->assertSame($wholesaleUnit->id, $settings['default_direct_sale_unit_id']);
+        $this->assertSame($baseUnit->id, $settings['default_pos_sale_unit_id']);
+        $this->assertSame(1, $settings['enable_product_warranty']);
+
+        $this->post('http://localhost/test-business-settings', [
+            'on_product_expiry' => 'stop_selling',
+            'stop_selling_before' => 0,
+            'pos_settings' => [],
+            'custom_labels' => [],
+            'common_settings' => ['enable_product_warranty' => 1],
+        ])->assertSessionHas('status.success', 1);
+        $settings = $business->fresh()->common_settings;
+        $this->assertSame($wholesaleUnit->id, $settings['default_direct_sale_unit_id']);
+        $this->assertSame($baseUnit->id, $settings['default_pos_sale_unit_id']);
+
+        $this->post('http://localhost/test-unit-defaults', [
+            'default_direct_sale_unit_id' => $otherUnit->id,
+            'default_pos_sale_unit_id' => $baseUnit->id,
+        ])->assertSessionHasErrors('default_direct_sale_unit_id');
+        $this->assertSame($wholesaleUnit->id, $business->fresh()->common_settings['default_direct_sale_unit_id']);
+
+        $this->post('http://localhost/test-unit-defaults', [
+            'default_direct_sale_unit_id' => '',
+            'default_pos_sale_unit_id' => '',
+        ])->assertSessionHas('status.success', 1);
+        $this->assertNull($business->fresh()->common_settings['default_direct_sale_unit_id']);
+        $this->assertNull($business->fresh()->common_settings['default_pos_sale_unit_id']);
     }
 
     public function test_receipt_uses_posted_bc_invoice_layout_only_for_synced_sales(): void
