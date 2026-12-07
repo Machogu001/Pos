@@ -362,6 +362,16 @@ class BusinessCentralClient
 
     public function postSale(array $payload, bool $usePosLocation = false): array
     {
+        if (! empty($payload['validateVat'])) {
+            $payload['usePosLocation'] = $usePosLocation;
+
+            return $this->callSalesCodeunit(
+                'PostSaleV6',
+                ['saleJson' => json_encode($payload, JSON_THROW_ON_ERROR)],
+                'post VAT-validated POS sale',
+                120
+            );
+        }
         // Posting (with lot allocation) can exceed the default timeout under
         // load; BC keeps processing even if this connection drops, and the
         // caller verifies the posted invoice on connection errors.
@@ -391,6 +401,11 @@ class BusinessCentralClient
             'apply POS payment to BC invoice',
             120
         );
+    }
+
+    public function vatConfiguration(): array
+    {
+        return $this->callSalesCodeunit('GetVatConfiguration', [], 'read BC VAT Posting Setup', 120);
     }
 
     /**

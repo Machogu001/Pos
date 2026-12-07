@@ -1671,6 +1671,7 @@
                     <input type="hidden" name="business_central_require_sale_sync" value="0">
                     <input type="hidden" name="business_central_item_tracking_enabled" value="0">
                     <input type="hidden" name="business_central_item_barcodes_enabled" value="0">
+                    <input type="hidden" name="business_central_vat_enabled" value="0">
                     <input type="hidden" name="business_central_branch_routing_enabled" value="0">
                     <input type="hidden" name="business_central_mpesa_auto_post_enabled" value="0">
 
@@ -1867,6 +1868,20 @@
                                                 <label class="bc-toggle-slider" for="businessCentralMpesaAutoPost">
                                                     <span class="sr-only">Toggle automatic BC POS payment posting and application</span>
                                                 </label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
+                                        <div class="bc-toggle-card mt-3">
+                                            <div class="bc-toggle-copy">
+                                                <label class="fw-bold mb-1" for="businessCentralVatEnabled">Sync BC VAT and item taxes</label>
+                                                <small class="text-muted d-block">Publish extension 1.10.0.0 or later, then enable and synchronize. Imports VAT Posting Setup and item VAT Prod. Posting Groups as POS Tax codes. Sales use the customer's BC VAT business group. POS displays VAT-inclusive prices; BC receives net unit prices and calculates VAT. Missing setup or mismatched totals stop posting.</small>
+                                                <label class="form-label mt-2" for="businessCentralVatCatalogGroup">Catalog VAT Bus. Posting Group</label>
+                                                <input class="form-control" id="businessCentralVatCatalogGroup" name="business_central_vat_catalog_group" maxlength="20" value="{{ $settings?->business_central_vat_catalog_group ?? 'LOCAL' }}">
+                                                <small class="text-muted d-block">LOCAL by default; used only for catalog prices. Each sale uses its selected customer's group, including FOREIGN.</small>
+                                            </div>
+                                            <div class="bc-toggle-control">
+                                                <input class="bc-toggle-input" type="checkbox" name="business_central_vat_enabled" id="businessCentralVatEnabled" value="1" {{ ($settings?->business_central_vat_enabled ?? false) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralVatEnabled"><span class="sr-only">Toggle BC VAT synchronization</span></label>
                                                 <span class="bc-toggle-state" aria-hidden="true"></span>
                                             </div>
                                         </div>

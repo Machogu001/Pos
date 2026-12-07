@@ -132,6 +132,9 @@ $(document).ready(function () {
     } else {
         __currency_precision = 2;
     }
+    if ($('table#pos_table[data-bc-vat-enabled="1"]').length) {
+        __currency_precision = Math.max(2, Number(__currency_precision));
+    }
 
     if ($('input#__quantity_precision').length > 0) {
         __quantity_precision = $('input#__quantity_precision').val();

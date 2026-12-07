@@ -11,11 +11,11 @@
 						$pos_unit_price = !empty($product->unit_price_before_discount) ? $product->unit_price_before_discount : $product->default_sell_price;
 					@endphp
 					<label>@lang('sale.unit_price')</label>
-						<input type="text" name="products[{{$row_count}}][unit_price]" class="form-control pos_unit_price input_number mousetrap" value="{{@num_format($pos_unit_price)}}" @if(!empty($pos_settings['enable_msp'])) data-rule-min-value="{{$pos_unit_price}}" data-msg-min-value="{{__('lang_v1.minimum_selling_price_error_msg', ['price' => @num_format($pos_unit_price)])}}" @endif>
+						<input type="text" name="products[{{$row_count}}][unit_price]" class="form-control pos_unit_price input_number mousetrap" value="{{$format_price($pos_unit_price)}}" @if(!empty($pos_settings['enable_msp'])) data-rule-min-value="{{$pos_unit_price}}" data-msg-min-value="{{__('lang_v1.minimum_selling_price_error_msg', ['price' => $format_price($pos_unit_price)])}}" @endif>
 				</div>
 				@if(!auth()->user()->can('edit_product_price_from_sale_screen'))
 					<div class="form-group col-xs-12">
-						<strong>@lang('sale.unit_price'):</strong> {{@num_format(!empty($product->unit_price_before_discount) ? $product->unit_price_before_discount : $product->default_sell_price)}}
+						<strong>@lang('sale.unit_price'):</strong> {{$format_price(!empty($product->unit_price_before_discount) ? $product->unit_price_before_discount : $product->default_sell_price)}}
 					</div>
 				@endif
 				<div class="form-group col-xs-12 col-sm-6 @if(!$edit_discount) hide @endif">
@@ -24,7 +24,7 @@
 				</div>
 				<div class="form-group col-xs-12 col-sm-6 @if(!$edit_discount) hide @endif">
 					<label>@lang('sale.discount_amount')</label>
-						{!! Form::text("products[$row_count][line_discount_amount]", @num_format($discount_amount), ['class' => 'form-control input_number row_discount_amount']); !!}
+						{!! Form::text("products[$row_count][line_discount_amount]", $format_price($discount_amount), ['class' => 'form-control input_number row_discount_amount']); !!}
 				</div>
 				@if(!empty($discount))
 					<div class="form-group col-xs-12">
@@ -34,9 +34,12 @@
 				<div class="form-group col-xs-12 {{$hide_tax}}">
 					<label>@lang('sale.tax')</label>
 
-					{!! Form::hidden("products[$row_count][item_tax]", @num_format($item_tax), ['class' => 'item_tax']); !!}
+					{!! Form::hidden("products[$row_count][item_tax]", $format_price($item_tax), ['class' => 'item_tax']); !!}
 		
-					{!! Form::select("products[$row_count][tax_id]", $tax_dropdown['tax_rates'], $tax_id, ['placeholder' => 'Select', 'class' => 'form-control tax_id'], $tax_dropdown['attributes']); !!}
+					{!! Form::select("products[$row_count][tax_id]", $tax_dropdown['tax_rates'], $tax_id, ['placeholder' => 'Select', 'class' => 'form-control tax_id', 'disabled' => !empty($product->bc_vat_customer_id)], $tax_dropdown['attributes']); !!}
+					@if(!empty($product->bc_vat_customer_id))
+						{!! Form::hidden("products[$row_count][tax_id]", $tax_id) !!}
+					@endif
 				</div>
 				@if(!empty($warranties))
 					<div class="form-group col-xs-12">

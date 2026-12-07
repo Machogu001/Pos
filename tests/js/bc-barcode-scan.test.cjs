@@ -6,11 +6,11 @@ const puppeteer = require('puppeteer');
 
 const publicJs = path.resolve(__dirname, '../../public/js');
 
-async function setup(browser, inline = false) {
+async function setup(browser, inline = false, customer = false) {
     const page = await browser.newPage();
     await page.goto(pathToFileURL(path.join(publicJs, 'pos.js')).href);
     await page.setContent(`<html><head><meta name="csrf-token" content="test"></head><body>
-        <form><input type="hidden" id="location_id" value="1">
+        <form>${customer ? '<select id="customer_id"><option value="1">Local</option><option value="2">Foreign</option></select>' : ''}<input type="hidden" id="location_id" value="1">
         <input type="hidden" id="bc_barcode_scan_enabled">
         <input type="hidden" id="item_addition_method" value="0">
         <input type="hidden" id="product_row_count" value="0">
@@ -162,6 +162,34 @@ test('out-of-stock product selections show a toast and do not add a sale line', 
             ],
             warningSounds: 2,
         });
+    } finally {
+        await browser.close();
+    }
+});
+
+test('changing customer cannot leave BC VAT lines priced for a different customer', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await setup(browser, false, true);
+        await page.waitForFunction(() => window.jQuery('#customer_id').data('select2'));
+        const result = await page.evaluate(() => {
+            const $ = window.jQuery;
+            $('#pos_table tbody').append('<tr class="product_row" data-bc-vat-customer="1"><td>VAT16</td></tr>');
+            const change = $.Event('select2:selecting', { params: { args: { data: { id: '2' } } } });
+            $('#customer_id').trigger(change);
+            const same = $.Event('select2:selecting', { params: { args: { data: { id: '1' } } } });
+            $('#customer_id').trigger(same);
+            const rowsPreserved = $('.product_row').length;
+            $('.product_row').remove();
+            const empty = $.Event('select2:selecting', { params: { args: { data: { id: '2' } } } });
+            $('#customer_id').trigger(empty);
+            return { blocked: change.isDefaultPrevented(), sameBlocked: same.isDefaultPrevented(), emptyBlocked: empty.isDefaultPrevented(), rowsPreserved, errors: window.errors };
+        });
+        assert.equal(result.blocked, true);
+        assert.equal(result.sameBlocked, false);
+        assert.equal(result.emptyBlocked, false);
+        assert.equal(result.rowsPreserved, 1);
+        assert.match(result.errors[0], /BC VAT/);
     } finally {
         await browser.close();
     }

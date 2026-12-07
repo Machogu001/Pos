@@ -587,7 +587,8 @@ class SellPosController extends Controller
                 $discount = ['discount_type' => $input['discount_type'],
                     'discount_amount' => $input['discount_amount'],
                 ];
-                $invoice_total = $this->productUtil->calculateInvoiceTotal($input['products'], $input['tax_rate_id'], $discount);
+                $bc_invoice_total = \App\Services\BusinessCentralVatService::forCurrentSettings()->validateSaleInput((int) $business_id, $input);
+                $invoice_total = $bc_invoice_total ?? $this->productUtil->calculateInvoiceTotal($input['products'], $input['tax_rate_id'], $discount);
 
                 DB::beginTransaction();
 
@@ -708,7 +709,10 @@ class SellPosController extends Controller
                 //Upload Shipping documents
                 Media::uploadMedia($business_id, $transaction, $request, 'shipping_documents', false, 'shipping_document');
 
-                $this->transactionUtil->createOrUpdateSellLines($transaction, $input['products'], $input['location_id']);
+                $this->transactionUtil->createOrUpdateSellLines($transaction, $input['products'], $input['location_id'], false, null, [
+                    'bc_line_net_amount' => 'bc_line_net_amount', 'bc_line_vat_amount' => 'bc_line_vat_amount', 'bc_line_total' => 'bc_line_total',
+                    'bc_line_discount_amount' => 'bc_line_discount_amount',
+                ]);
 
                 $change_return['amount'] = $input['change_return'] ?? 0;
                 $change_return['is_return'] = 1;
@@ -1187,7 +1191,8 @@ class SellPosController extends Controller
             if (get_class($e) == \App\Exceptions\AdvanceBalanceNotAvailable::class) {
                 $msg = $e->getMessage();
             }
-            if ($e instanceof \Illuminate\Validation\ValidationException && isset($e->errors()['payment'])) {
+            if ($e instanceof \Illuminate\Validation\ValidationException
+                && (isset($e->errors()['payment']) || isset($e->errors()['products']))) {
                 $msg = $e->getMessage();
             }
             if ($e instanceof BusinessCentralSaleSyncFailed) {
@@ -1537,7 +1542,11 @@ class SellPosController extends Controller
             )
             ->get();
         if (!empty($sell_details)) {
+            $bcVatEnabled = \App\Services\BusinessCentralVatService::forCurrentSettings()->enabledFor((int) $business_id);
             foreach ($sell_details as $key => $value) {
+                if ($bcVatEnabled) {
+                    $value->bc_vat_customer_id = (int) $transaction->contact_id;
+                }
                 $variation = Variation::with('media')->find($value->variation_id);
                 $sell_details[$key]->media = $variation ? $variation->media : collect();
 
@@ -1849,7 +1858,8 @@ class SellPosController extends Controller
                 $discount = ['discount_type' => $input['discount_type'],
                     'discount_amount' => $input['discount_amount'],
                 ];
-                $invoice_total = $this->productUtil->calculateInvoiceTotal($input['products'], $input['tax_rate_id'], $discount);
+                $bc_invoice_total = \App\Services\BusinessCentralVatService::forCurrentSettings()->validateSaleInput((int) $business_id, $input);
+                $invoice_total = $bc_invoice_total ?? $this->productUtil->calculateInvoiceTotal($input['products'], $input['tax_rate_id'], $discount);
 
                 if (!empty($request->input('transaction_date'))) {
                     $input['transaction_date'] = $this->productUtil->uf_date($request->input('transaction_date'), true);
@@ -2046,7 +2056,10 @@ class SellPosController extends Controller
                 }
 
                 //Update Sell lines
-                $deleted_lines = $this->transactionUtil->createOrUpdateSellLines($transaction, $input['products'], $input['location_id'], true, $status_before);
+                $deleted_lines = $this->transactionUtil->createOrUpdateSellLines($transaction, $input['products'], $input['location_id'], true, $status_before, [
+                    'bc_line_net_amount' => 'bc_line_net_amount', 'bc_line_vat_amount' => 'bc_line_vat_amount', 'bc_line_total' => 'bc_line_total',
+                    'bc_line_discount_amount' => 'bc_line_discount_amount',
+                ]);
 
                 //Update update lines
                 $is_credit_sale = isset($input['is_credit_sale']) && $input['is_credit_sale'] == 1 ? true : false;
@@ -2385,7 +2398,8 @@ class SellPosController extends Controller
                     ? $e->getMessage()
                     : __('messages.something_went_wrong'),
             ];
-            if ($e instanceof \Illuminate\Validation\ValidationException && isset($e->errors()['payment'])) {
+            if ($e instanceof \Illuminate\Validation\ValidationException
+                && (isset($e->errors()['payment']) || isset($e->errors()['products']))) {
                 $output['msg'] = $e->getMessage();
             }
             if ($e instanceof BusinessCentralSaleSyncFailed) {
@@ -2678,6 +2692,22 @@ class SellPosController extends Controller
 
         $warranties = $this->__getwarranties();
 
+        $vat = \App\Services\BusinessCentralVatService::forCurrentSettings();
+        if (request()->get('type') !== 'sell-return' && $vat->enabledFor((int) $business_id)) {
+            $vatProduct = Product::where('business_id', $business_id)->findOrFail($product->product_id);
+            $vatSetup = $vat->taxFor($vatProduct->sku, (int) $customer_id);
+            $product->tax_id = $vatSetup['taxId'];
+            $product->sell_price_inc_tax = $product->default_sell_price * (1 + $vatSetup['rate'] / 100);
+            $product->item_tax = $product->sell_price_inc_tax - $product->default_sell_price;
+            $product->bc_vat_customer_id = (int) $customer_id;
+            $amount = $vat->rounding((int) $customer_id)->lines([[
+                'quantity' => 1, 'unitPrice' => (float) $product->default_sell_price,
+                'discountType' => 'fixed', 'discount' => 0, 'rate' => $vatSetup['rate'], 'group' => $vatSetup['group'],
+            ]])[0];
+            $product->sell_price_inc_tax = $amount['gross'];
+            $product->item_tax = $amount['vat'];
+        }
+
         $output['success'] = true;
         $output['enable_sr_no'] = $product->enable_sr_no;
 
@@ -2802,6 +2832,10 @@ class SellPosController extends Controller
 
             $output['success'] = false;
             $output['msg'] = __('lang_v1.some_error_in_input_field') ?: 'The selected product is no longer available. Refresh and try again.';
+        } catch (\App\Exceptions\BusinessCentralConfigurationException $e) {
+            \Log::warning('BC VAT configuration prevented adding a sale item.', ['message' => $e->getMessage()]);
+            $output['success'] = false;
+            $output['msg'] = $e->getMessage();
         } catch (\Exception $e) {
             \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
 

@@ -968,13 +968,15 @@ class AdminController extends Controller
             'business_central_require_sale_sync' => 'nullable|boolean',
             'business_central_item_tracking_enabled' => 'nullable|boolean',
             'business_central_item_barcodes_enabled' => 'nullable|boolean',
+            'business_central_vat_enabled' => 'nullable|boolean',
+            'business_central_vat_catalog_group' => 'nullable|required_if:business_central_vat_enabled,1|string|max:20',
             'business_central_branch_routing_enabled' => 'nullable|boolean',
             'business_central_business_id' => 'nullable|required_if:business_central_enabled,1|integer|exists:business,id',
             'business_central_location_id' => 'nullable|integer|exists:business_locations,id',
             'business_central_api_url' => 'nullable|required_if:business_central_enabled,1|url|max:500',
             'business_central_inventory_url' => 'nullable|required_if:business_central_enabled,1|url|max:500',
             'business_central_salespeople_url' => 'nullable|url|max:500',
-            'business_central_sales_codeunit_url' => 'nullable|required_if:business_central_branch_routing_enabled,1|url|max:500',
+            'business_central_sales_codeunit_url' => 'nullable|required_if:business_central_branch_routing_enabled,1|required_if:business_central_vat_enabled,1|url|max:500',
             'business_central_mpesa_payment_method' => 'nullable|string|max:10',
             'business_central_mpesa_change_payment_method' => 'nullable|string|max:10',
             'business_central_mpesa_auto_post_enabled' => 'nullable|boolean',
@@ -1017,6 +1019,13 @@ class AdminController extends Controller
         }
 
         $settings = AdminSetting::firstOrCreate([]);
+
+        if ($request->boolean('business_central_vat_enabled')
+            && ! $request->boolean('business_central_enabled')) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'business_central_vat_enabled' => 'Enable Business Central before enabling VAT synchronization.',
+            ]);
+        }
 
         if ($request->boolean('business_central_item_barcodes_enabled')
             && ! $request->boolean('business_central_enabled')) {
@@ -1126,6 +1135,8 @@ class AdminController extends Controller
             'business_central_require_sale_sync',
             'business_central_item_tracking_enabled',
             'business_central_item_barcodes_enabled',
+            'business_central_vat_enabled',
+            'business_central_vat_catalog_group',
             'business_central_branch_routing_enabled',
             'business_central_business_id',
             'business_central_location_id',

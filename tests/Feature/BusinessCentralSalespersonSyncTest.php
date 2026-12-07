@@ -2301,6 +2301,8 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'business_central_mpesa_payment_method' => 'MPESA',
             'business_central_payment_methods' => ['cash' => 'CASH', 'card' => 'CARD', 'custom_pay_1' => 'MOBILE'],
             'business_central_mpesa_auto_post_enabled' => 1,
+            'business_central_vat_enabled' => 1,
+            'business_central_vat_catalog_group' => 'LOCAL',
             'business_central_auth_type' => $settings->business_central_auth_type,
             'business_central_username' => $settings->business_central_username,
             'business_central_location_mappings' => [
@@ -2326,6 +2328,8 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertStringNotContainsString('business_central_payment_methods[advance]', $html);
         $this->assertStringNotContainsString('business_central_payment_methods[mpesa]', $html);
         $this->assertTrue(AdminSetting::first()->business_central_mpesa_auto_post_enabled);
+        $this->assertTrue(AdminSetting::first()->business_central_vat_enabled);
+        $this->assertSame('LOCAL', AdminSetting::first()->business_central_vat_catalog_group);
         $input['business_central_mpesa_auto_post_enabled'] = 0;
         $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $input)
             ->assertOk()->assertJson(['success' => true]);
@@ -3282,6 +3286,544 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertNull(AdminSetting::first()->business_central_company_id);
         $this->assertSame('pos-user', AdminSetting::first()->business_central_username);
         $this->assertSame('secret', AdminSetting::first()->business_central_secret);
+    }
+
+    public function test_bc_vat_imports_tax_codes_and_gross_catalog_prices_at_16_8_and_zero_percent(): void
+    {
+        $business = $this->configureIntegration();
+        $this->createSaleFixture($business);
+        AdminSetting::first()->update([
+            'business_central_vat_enabled' => true,
+            'business_central_vat_catalog_group' => 'LOCAL',
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_last_sync_at' => now()->subMinute(),
+        ]);
+        $configuration = $this->vatConfigurationFixture();
+        $items = array_map(fn ($item) => [
+            'id' => $item['number'].'-id', 'number' => $item['number'], 'displayName' => $item['number'],
+            'baseUnitOfMeasureCode' => 'PCS', 'unitPrice' => 100, 'unitCost' => 50, 'blocked' => false,
+        ], $configuration['items']);
+        Http::fake([
+            'https://bc.test/soap' => function () use (&$configuration) {
+                return Http::response($this->vatSoapResponse('GetVatConfiguration', $configuration));
+            },
+            'https://bc.test/BC240/api/v2.0/companies(company-id)/items*' => Http::response(['value' => $items]),
+            '*' => Http::response(['value' => []]),
+        ]);
+        $this->assertSame(3, app(BusinessCentralSyncService::class)->syncItems());
+        $taxIds = [];
+        foreach (['ITM00038' => ['VAT16', 16, 116], 'ITM8' => ['VAT8', 8, 108], 'ITMZERO' => ['ZERO', 0, 100]] as $sku => [$code, $rate, $gross]) {
+            $product = Product::where('business_id', $business->id)->where('sku', $sku)->firstOrFail();
+            $tax = \App\TaxRate::findOrFail($product->tax);
+            $taxIds[$sku] = $tax->id;
+            $this->assertSame($code, $tax->name);
+            $this->assertEquals($rate, $tax->amount);
+            $this->assertSame('exclusive', $product->tax_type);
+            $this->assertEquals(100, $product->variations->first()->default_sell_price);
+            $this->assertEquals($gross, $product->variations->first()->sell_price_inc_tax);
+        }
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/items?') && ! str_contains($request->url(), 'lastModifiedDateTime%20gt'));
+        $taxCount = \App\TaxRate::count();
+        $this->assertSame(3, app(BusinessCentralSyncService::class)->syncItems());
+        $this->assertSame($taxCount, \App\TaxRate::count());
+        $this->assertSame($taxIds['ITM00038'], Product::where('sku', 'ITM00038')->first()->tax);
+        $configuration['setups'][0]['rate'] = 8;
+        $this->assertSame(3, app(BusinessCentralSyncService::class)->syncItems());
+        $this->assertEquals(108, Product::where('sku', 'ITM00038')->first()->variations->first()->sell_price_inc_tax);
+        $this->assertEquals(8, \App\TaxRate::find($taxIds['ITM00038'])->amount);
+    }
+
+    public function test_bc_vat_uses_customer_group_and_posts_only_net_prices_with_expected_gross_total(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('VAT-NET-PRICE');
+        $vat = $this->importVatFixture($business);
+        $local = $vat->taxFor('ITM00038', $sale->contact_id);
+        $foreign = Contact::create([
+            'business_id' => $business->id, 'type' => 'customer', 'name' => 'Export customer',
+            'custom_field1' => 'EXPORT', 'mobile' => '-', 'created_by' => $business->owner_id,
+        ]);
+        $export = $vat->taxFor('ITM00038', $foreign->id);
+        $this->assertSame('LOCAL', $local['businessGroup']);
+        $this->assertEquals(16, $local['rate']);
+        $this->assertSame('FOREIGN', $export['businessGroup']);
+        $this->assertEquals(0, $export['rate']);
+        $blankCustomer = Contact::create([
+            'business_id' => $business->id, 'type' => 'customer', 'name' => 'Blank VAT group',
+            'custom_field1' => 'BLANK', 'mobile' => '-', 'created_by' => $business->owner_id,
+        ]);
+        $blank = $vat->taxFor('ITM00038', $blankCustomer->id);
+        $this->assertSame('', $blank['businessGroup']);
+        $this->assertEquals(0, $blank['rate']);
+        $sale->sell_lines()->update([
+            'unit_price_before_discount' => 100, 'unit_price' => 90,
+            'line_discount_type' => 'percentage', 'line_discount_amount' => 10,
+            'tax_id' => $local['taxId'], 'item_tax' => 14.4, 'unit_price_inc_tax' => 104.4,
+        ]);
+        $sale->update(['final_total' => 104.4]);
+        $payloads = [];
+        Http::fake(function ($request) use (&$payloads) {
+            $operation = substr(strrchr($request->header('SOAPAction')[0], ':'), 1);
+            $xml = simplexml_load_string($request->body());
+            $payloads[] = json_decode((string) $xml->xpath('//*[local-name()="saleJson"]')[0], true);
+            return Http::response($this->vatSoapResponse($operation, ['id' => 'vat-invoice', 'number' => 'BC-VAT']));
+        });
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        Http::assertSent(fn ($request) => str_ends_with($request->header('SOAPAction')[0], ':PostSaleV6'));
+        $this->assertCount(1, $payloads);
+        $this->assertTrue($payloads[0]['validateVat']);
+        $this->assertFalse($payloads[0]['usePosLocation']);
+        $this->assertEquals(104.4, $payloads[0]['expectedTotalIncludingVat']);
+        $this->assertSame(100, $payloads[0]['lines'][0]['unitPrice']);
+        $this->assertSame(10, $payloads[0]['lines'][0]['discountPercent']);
+        $this->assertSame('VAT16', $payloads[0]['lines'][0]['vatProductPostingGroup']);
+        $this->assertSame('LOCAL', $payloads[0]['lines'][0]['vatBusinessPostingGroup']);
+        $this->assertSame(16, $payloads[0]['lines'][0]['vatPercent']);
+        $this->assertArrayNotHasKey('taxAmount', $payloads[0]['lines'][0]);
+    }
+
+    public function test_bc_vat_input_validation_rejects_stale_tax_double_tax_and_wrong_inclusive_prices(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('VAT-VALIDATION');
+        $vat = $this->importVatFixture($business);
+        $tax = $vat->taxFor('ITM00038', $sale->contact_id);
+        $this->withSession(['currency' => ['decimal_separator' => '.', 'thousand_separator' => ',']]);
+        $input = ['contact_id' => $sale->contact_id, 'tax_rate_id' => null, 'products' => [[
+            'product_id' => $sale->sell_lines->first()->product_id,
+            'unit_price' => 100, 'unit_price_inc_tax' => 116, 'item_tax' => 16,
+            'tax_id' => $tax['taxId'], 'line_discount_amount' => 0, 'quantity' => 1, 'bc_line_total' => 116,
+        ]]];
+        $vat->validateSaleInput($business->id, $input);
+        foreach ([
+            array_replace_recursive($input, ['products' => [['unit_price_inc_tax' => 100]]]),
+            array_replace_recursive($input, ['products' => [['tax_id' => null]]]),
+            array_replace($input, ['tax_rate_id' => $tax['taxId']]),
+            array_replace($input, ['contact_id' => 99999]),
+        ] as $invalid) {
+            try {
+                $vat->validateSaleInput($business->id, $invalid);
+                $this->fail('Invalid VAT must not be accepted.');
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                $this->assertArrayHasKey('products', $e->errors());
+            }
+        }
+        $discounted = array_replace_recursive($input, ['products' => [[
+            'unit_price_inc_tax' => 104.4, 'item_tax' => 14.4, 'line_discount_type' => 'fixed', 'line_discount_amount' => 10, 'bc_line_total' => 104.4,
+        ]]]);
+        $vat->validateSaleInput($business->id, $discounted);
+        $sale->sell_lines()->update(['tax_id' => $tax['taxId'], 'unit_price' => 100, 'unit_price_before_discount' => 100, 'unit_price_inc_tax' => 100]);
+        Http::fake();
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('Incorrect persisted VAT must block posting.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('VAT does not match', $e->getMessage());
+        }
+        Http::assertNothingSent();
+        AdminSetting::first()->update(['business_central_vat_enabled' => false]);
+        \App\Services\BusinessCentralVatService::forCurrentSettings()->validateSaleInput($business->id, $invalid);
+        $this->assertFalse(\App\Services\BusinessCentralVatService::forCurrentSettings()->enabledFor($business->id));
+    }
+
+    public function test_bc_vat_missing_changed_or_unsupported_configuration_fails_explicitly(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('VAT-CONFIG-ERROR');
+        $this->importVatFixture($business);
+        $settings = AdminSetting::first();
+        $snapshot = $settings->business_central_vat_configuration;
+        foreach ([
+            [null, 'Synchronize BC VAT Posting Setup'],
+            [array_replace($snapshot, ['companyId' => 'other-company']), 'Synchronize BC VAT Posting Setup'],
+            [array_replace($snapshot, ['items' => []]), 'no imported VAT Prod. Posting Group'],
+            [array_replace($snapshot, ['customers' => []]), 'no imported BC VAT business group'],
+            [array_replace($snapshot, ['setups' => []]), 'No BC VAT Posting Setup'],
+            [array_replace_recursive($snapshot, ['setups' => [['calculationType' => 'Unsupported']]]), 'not supported'],
+        ] as [$configuration, $error]) {
+            $settings->update(['business_central_vat_configuration' => $configuration]);
+            try {
+                (new \App\Services\BusinessCentralVatService($settings))->taxFor('ITM00038', $sale->contact_id);
+                $this->fail('Invalid VAT setup must not default to zero.');
+            } catch (\App\Exceptions\BusinessCentralConfigurationException $e) {
+                $this->assertStringContainsString($error, $e->getMessage());
+            }
+        }
+        $settings->update(['business_central_vat_configuration' => $snapshot]);
+        \App\TaxRate::findOrFail($snapshot['setups'][0]['taxId'])->update(['amount' => 8]);
+        try {
+            (new \App\Services\BusinessCentralVatService($settings))->taxFor('ITM00038', $sale->contact_id);
+            $this->fail('Changed imported taxes must be detected.');
+        } catch (\App\Exceptions\BusinessCentralConfigurationException $e) {
+            $this->assertStringContainsString('changed or removed', $e->getMessage());
+        }
+    }
+
+    public function test_bc_vat_sale_rows_show_inclusive_prices_even_with_inline_tax_off_and_use_each_customer_group(): void
+    {
+        DB::connection()->getPdo()->sqliteCreateFunction('IF', fn ($condition, $yes, $no) => $condition ? $yes : $no, 3);
+        DB::connection()->getPdo()->sqliteCreateFunction('CONCAT', fn (...$parts) => implode('', $parts));
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('VAT-ROW');
+        $line = $sale->sell_lines()->firstOrFail();
+        $line->product->update(['enable_stock' => false]);
+        $line->variations->update(['default_sell_price' => 100, 'sell_price_inc_tax' => 100]);
+        $vat = $this->importVatFixture($business);
+        $foreign = Contact::create([
+            'business_id' => $business->id, 'type' => 'customer', 'name' => 'Foreign',
+            'custom_field1' => 'EXPORT', 'mobile' => '-', 'created_by' => $business->owner_id,
+        ]);
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-vat-row/{variation_id}/{location_id}',
+            [\App\Http\Controllers\SellPosController::class, 'getProductRow']
+        );
+        $this->actingAs(User::findOrFail($business->owner_id))->withSession([
+            'user.business_id' => $business->id,
+            'business' => ['common_settings' => [], 'quantity_precision' => 2, 'enable_inline_tax' => 0],
+            'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
+        ]);
+        foreach (['true', 'false'] as $direct) {
+            foreach ([$sale->contact_id => 116, $foreign->id => 100] as $contactId => $gross) {
+                $response = $this->getJson('http://localhost/test-vat-row/'.$line->variation_id.'/'.$sale->location_id.'?'.http_build_query([
+                    'product_row' => 0, 'customer_id' => $contactId, 'is_direct_sell' => $direct,
+                    'bc_line_layout' => 1,
+                ]))->assertOk()->assertJson(['success' => true]);
+                $document = new \DOMDocument();
+                @$document->loadHTML($response->json('html_content'));
+                $xpath = new \DOMXPath($document);
+                $this->assertSame((string) $contactId, $xpath->query('//tr[@data-bc-vat-customer]')->item(0)->getAttribute('data-bc-vat-customer'));
+                $price = $xpath->query('//input[contains(@class, "pos_unit_price_inc_tax")]')->item(0);
+                $this->assertEquals($gross, (float) str_replace(',', '', $price->getAttribute('value')));
+                $this->assertStringNotContainsString('hide', $price->parentNode->getAttribute('class'));
+                $taxId = $vat->taxFor('ITM00038', $contactId)['taxId'];
+                $taxInput = $xpath->query('//input[contains(@name, "[tax_id]")]')->item(0);
+                $this->assertSame((string) $taxId, $taxInput->getAttribute('value'));
+                $taxSelect = $xpath->query('//select[contains(@class, "tax_id")]')->item(0);
+                $this->assertTrue($taxSelect->hasAttribute('disabled'));
+            }
+        }
+        $response = $this->getJson('http://localhost/test-vat-row/'.$line->variation_id.'/'.$sale->location_id.'?product_row=0&customer_id=99999')
+            ->assertOk()->assertJson(['success' => false]);
+        $this->assertStringContainsString('no imported BC VAT business group', $response->json('msg'));
+    }
+
+    public function test_bc_vat_sale_rows_preserve_fractional_prices_with_zero_currency_precision(): void
+    {
+        DB::connection()->getPdo()->sqliteCreateFunction('IF', fn ($condition, $yes, $no) => $condition ? $yes : $no, 3);
+        DB::connection()->getPdo()->sqliteCreateFunction('CONCAT', fn (...$parts) => implode('', $parts));
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('VAT-ROUNDING');
+        $line = $sale->sell_lines()->firstOrFail();
+        $line->product->update(['enable_stock' => false]);
+        $line->variations->update(['default_sell_price' => 5.382, 'sell_price_inc_tax' => 6.24312]);
+        $vat = $this->importVatFixture($business);
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-vat-precision-row/{variation_id}/{location_id}',
+            [\App\Http\Controllers\SellPosController::class, 'getProductRow']
+        );
+        $this->actingAs(User::findOrFail($business->owner_id))->withSession([
+            'user.business_id' => $business->id,
+            'business' => ['common_settings' => [], 'quantity_precision' => 0, 'currency_precision' => 0, 'enable_inline_tax' => 0],
+            'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
+        ]);
+        foreach (['true', 'false'] as $direct) {
+            $response = $this->getJson('http://localhost/test-vat-precision-row/'.$line->variation_id.'/'.$sale->location_id.'?'.http_build_query([
+                'product_row' => 0, 'customer_id' => $sale->contact_id, 'is_direct_sell' => $direct,
+                'bc_line_layout' => 0,
+            ]))->assertOk()->assertJson(['success' => true]);
+            $document = new \DOMDocument();
+            @$document->loadHTML($response->json('html_content'));
+            $xpath = new \DOMXPath($document);
+            $getValue = fn ($class) => $xpath->query('//input[contains(concat(" ", normalize-space(@class), " "), " '.$class.' ")]')->item(0)->getAttribute('value');
+            $this->assertEquals(5.382, (float) $getValue('pos_unit_price'));
+            $this->assertEquals(6.24, (float) $getValue('pos_unit_price_inc_tax'));
+            $this->assertEquals(0.86, (float) $getValue('item_tax'));
+            $taxId = $vat->taxFor('ITM00038', $sale->contact_id)['taxId'];
+            $input = [
+                'contact_id' => $sale->contact_id, 'tax_rate_id' => null,
+                'products' => [[
+                    'product_id' => $line->product_id, 'unit_price' => $getValue('pos_unit_price'),
+                    'unit_price_inc_tax' => $getValue('pos_unit_price_inc_tax'), 'item_tax' => $getValue('item_tax'),
+                    'tax_id' => $taxId, 'line_discount_amount' => 0, 'quantity' => 1, 'bc_line_total' => $getValue('bc_line_total'),
+                ]],
+            ];
+            $vat->validateSaleInput($business->id, $input);
+            $taxSelect = $xpath->query('//select[contains(@class, "tax_id")]')->item(0);
+            $this->assertTrue($taxSelect->hasAttribute('disabled'));
+            $this->assertSame((string) $taxId, $xpath->query('//input[contains(@name, "[tax_id]")]')->item(0)->getAttribute('value'));
+            if ($direct === 'true') {
+                $this->assertFalse($xpath->query('//input[contains(@class, "row_discount_amount")]')->item(0)->hasAttribute('readonly'));
+            }
+        }
+        $settings = AdminSetting::first();
+        $snapshot = $settings->business_central_vat_configuration;
+        $snapshot['rounding'] = array_replace($snapshot['rounding'], ['amountPrecision' => 1, 'vatDirection' => 'Down']);
+        $snapshot['customers'][0]['currencyCode'] = 'KSH';
+        $settings->update(['business_central_vat_configuration' => $snapshot]);
+        $response = $this->getJson('http://localhost/test-vat-precision-row/'.$line->variation_id.'/'.$sale->location_id.'?'.http_build_query([
+            'product_row' => 0, 'customer_id' => $sale->contact_id, 'is_direct_sell' => 'false', 'bc_line_layout' => 0,
+        ]))->assertOk()->assertJson(['success' => true]);
+        $document = new \DOMDocument();
+        @$document->loadHTML($response->json('html_content'));
+        $xpath = new \DOMXPath($document);
+        $this->assertEquals(6, $xpath->query('//input[contains(@class, "pos_unit_price_inc_tax")]')->item(0)->getAttribute('value'));
+        $this->assertEquals(1, $xpath->query('//input[@class="item_tax"]')->item(0)->getAttribute('value'));
+        $configuration = json_decode($xpath->query('//tr[@data-bc-vat-configuration]')->item(0)->getAttribute('data-bc-vat-configuration'), true);
+        $this->assertSame('KSH', $configuration['rounding']['currencyCode']);
+        $this->assertSame('Nearest', $configuration['rounding']['vatDirection']);
+    }
+
+    public function test_bc_vat_whole_shilling_rounding_validates_and_persists_exact_amounts_for_posting(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('VAT-WHOLE-SHILLING');
+        $this->importVatFixture($business);
+        $settings = AdminSetting::first();
+        $snapshot = $settings->business_central_vat_configuration;
+        $snapshot['rounding'] = [
+            'currencyCode' => '', 'amountPrecision' => 1, 'unitAmountPrecision' => 0.0001, 'vatDirection' => 'Down',
+            'invoiceEnabled' => true, 'invoicePrecision' => 1, 'invoiceDirection' => 'Up',
+        ];
+        $settings->update(['business_central_vat_configuration' => $snapshot]);
+        $vat = new \App\Services\BusinessCentralVatService($settings);
+        $tax = $vat->taxFor('ITM00038', $sale->contact_id);
+        $line = $sale->sell_lines()->firstOrFail();
+        $this->withSession(['currency' => ['decimal_separator' => '.', 'thousand_separator' => ',']]);
+        $input = [
+            'contact_id' => $sale->contact_id, 'tax_rate_id' => null, 'final_total' => 44, 'round_off_amount' => 0,
+            'products' => [[
+                'product_id' => $line->product_id, 'variation_id' => $line->variation_id, 'quantity' => 7,
+                'unit_price' => 5.382, 'unit_price_inc_tax' => 6.2857, 'item_tax' => 0.8571,
+                'tax_id' => $tax['taxId'], 'line_discount_amount' => 0, 'bc_line_total' => 44,
+            ]],
+        ];
+        $totals = $vat->validateSaleInput($business->id, $input);
+        $this->assertEquals(44, $totals['final_total']);
+        $this->assertEquals(38, $input['products'][0]['bc_line_net_amount']);
+        $this->assertEquals(6, $input['products'][0]['bc_line_vat_amount']);
+        $extra = [
+            'bc_line_net_amount' => 'bc_line_net_amount', 'bc_line_vat_amount' => 'bc_line_vat_amount',
+            'bc_line_total' => 'bc_line_total', 'bc_line_discount_amount' => 'bc_line_discount_amount',
+        ];
+        app(\App\Utils\TransactionUtil::class)->createOrUpdateSellLines($sale, $input['products'], $sale->location_id, false, 'draft', $extra);
+        $saved = $sale->sell_lines()->firstOrFail();
+        $this->assertEquals(44, $saved->bc_line_total);
+        $this->assertEquals(38, $saved->bc_line_net_amount);
+        $this->assertEquals(6, $saved->bc_line_vat_amount);
+        $input['products'][0]['transaction_sell_lines_id'] = $saved->id;
+        $input['products'][0] = array_replace($input['products'][0], [
+            'quantity' => 1, 'unit_price_inc_tax' => 5, 'item_tax' => 0, 'bc_line_total' => 5,
+        ]);
+        $input['final_total'] = 5;
+        $vat->validateSaleInput($business->id, $input);
+        app(\App\Utils\TransactionUtil::class)->createOrUpdateSellLines($sale, $input['products'], $sale->location_id, false, 'draft', $extra);
+        $this->assertSame(1, $sale->sell_lines()->count());
+        $this->assertEquals(5, $saved->fresh()->bc_line_total);
+        $this->assertEquals(0, $saved->fresh()->bc_line_vat_amount);
+        $sale->update(['final_total' => 5]);
+        $sale->unsetRelation('sell_lines');
+        $payload = null;
+        Http::fake(function ($request) use (&$payload) {
+            $operation = substr(strrchr($request->header('SOAPAction')[0], ':'), 1);
+            $xml = simplexml_load_string($request->body());
+            $payload = json_decode((string) $xml->xpath('//*[local-name()="saleJson"]')[0], true);
+            return Http::response($this->vatSoapResponse($operation, ['id' => 'rounded-invoice', 'number' => 'BC-ROUND']));
+        });
+        app(BusinessCentralSyncService::class)->syncSale($sale);
+        $this->assertEquals(5.382, $payload['lines'][0]['unitPrice']);
+        $this->assertEquals(1, $payload['lines'][0]['quantity']);
+        $this->assertEquals(5, $payload['expectedTotalIncludingVat']);
+        $invalid = $input;
+        $invalid['products'][0]['bc_line_total'] = 43;
+        try {
+            $vat->validateSaleInput($business->id, $invalid);
+            $this->fail('A stale or manipulated rounded line total must be rejected.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            $this->assertArrayHasKey('products', $exception->errors());
+        }
+    }
+
+    public function test_bc_vat_preserves_explicit_local_currency_and_uses_its_rounding_instead_of_gl_rounding(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('VAT-KSH-CURRENCY');
+        $line = $sale->sell_lines()->firstOrFail();
+        $line->product->update(['sku' => 'ITM00088']);
+        $line->variations->update(['sub_sku' => 'ITM00088']);
+        $this->importVatFixture($business);
+        $settings = AdminSetting::first();
+        $snapshot = $settings->business_central_vat_configuration;
+        $snapshot['rounding'] = array_replace($snapshot['rounding'], [
+            'amountPrecision' => 1, 'vatDirection' => 'Down', 'invoiceEnabled' => true,
+            'invoicePrecision' => 1, 'invoiceDirection' => 'Up',
+        ]);
+        $snapshot['customers'][0]['currencyCode'] = 'KSH';
+        $snapshot['items'][0]['number'] = 'ITM00088';
+        $settings->update(['business_central_vat_configuration' => $snapshot]);
+        $vat = new \App\Services\BusinessCentralVatService($settings);
+        $this->assertSame('Down', $vat->rounding()->settings['vatDirection']);
+        $this->assertSame('Nearest', $vat->rounding($sale->contact_id)->settings['vatDirection']);
+        $this->assertSame('KSH', $vat->rounding($sale->contact_id)->settings['currencyCode']);
+        $tax = $vat->taxFor('ITM00088', $sale->contact_id);
+        $this->withSession(['currency' => ['decimal_separator' => '.', 'thousand_separator' => ',']]);
+        $input = [
+            'contact_id' => $sale->contact_id, 'tax_rate_id' => null, 'final_total' => 6, 'round_off_amount' => 0,
+            'products' => [[
+                'product_id' => $line->product_id, 'quantity' => 1, 'unit_price' => 5.382,
+                'unit_price_inc_tax' => 6, 'item_tax' => 1, 'tax_id' => $tax['taxId'],
+                'line_discount_amount' => 0, 'bc_line_total' => 6,
+            ]],
+        ];
+        $totals = $vat->validateSaleInput($business->id, $input);
+        $this->assertEquals(6, $totals['final_total']);
+        $this->assertEquals(5, $input['products'][0]['bc_line_net_amount']);
+        $this->assertEquals(1, $input['products'][0]['bc_line_vat_amount']);
+        $wrongCurrency = array_replace_recursive($input, [
+            'final_total' => 5, 'products' => [['unit_price_inc_tax' => 5, 'item_tax' => 0, 'bc_line_total' => 5]],
+        ]);
+        try {
+            $vat->validateSaleInput($business->id, $wrongCurrency);
+            $this->fail('GL rounding must not replace the explicit KSH currency rounding.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            $this->assertArrayHasKey('products', $exception->errors());
+        }
+        $line->update([
+            'unit_price_before_discount' => 5.382, 'unit_price' => 5.382, 'unit_price_inc_tax' => 6,
+            'tax_id' => $tax['taxId'], 'item_tax' => 1, 'bc_line_net_amount' => 5, 'bc_line_vat_amount' => 1,
+            'bc_line_total' => 6, 'bc_line_discount_amount' => 0,
+        ]);
+        $sale->update(['final_total' => 6]);
+        $payload = null;
+        Http::fake(function ($request) use (&$payload) {
+            $operation = substr(strrchr($request->header('SOAPAction')[0], ':'), 1);
+            $xml = simplexml_load_string($request->body());
+            $payload = json_decode((string) $xml->xpath('//*[local-name()="saleJson"]')[0], true);
+            return Http::response($this->vatSoapResponse($operation, ['id' => 'ksh-invoice', 'number' => 'BC-KSH']));
+        });
+        app(BusinessCentralSyncService::class)->syncSale($sale);
+        $this->assertSame('KSH', $payload['documentCurrencyCode']);
+        $this->assertSame('ITM00088', $payload['lines'][0]['lineObjectNumber']);
+        $this->assertEquals(5.382, $payload['lines'][0]['unitPrice']);
+        $this->assertEquals(6, $payload['expectedTotalIncludingVat']);
+        $missingCurrency = $snapshot;
+        $missingCurrency['currencies'] = [];
+        $foreignCurrency = $snapshot;
+        $foreignCurrency['customers'][0]['currencyCode'] = 'USD';
+        $legacy = $snapshot;
+        unset($legacy['currencies']);
+        foreach ([
+            [$missingCurrency, 'Synchronize BC currency rounding'],
+            [$foreignCurrency, 'only BC local currency'],
+            [$legacy, 'extension 1.12.0.0'],
+        ] as [$configuration, $error]) {
+            $settings->update(['business_central_vat_configuration' => $configuration]);
+            try {
+                (new \App\Services\BusinessCentralVatService($settings))->rounding($sale->contact_id);
+                $this->fail('Missing or foreign currency metadata must not silently use LCY defaults.');
+            } catch (\App\Exceptions\BusinessCentralConfigurationException $exception) {
+                $this->assertStringContainsString($error, $exception->getMessage());
+            }
+        }
+    }
+
+    public function test_bc_vat_rounding_uses_cumulative_vat_discounts_and_invoice_direction(): void
+    {
+        $rounding = new \App\Services\BusinessCentralRounding([
+            'amountPrecision' => 1, 'unitAmountPrecision' => 0.0001, 'vatDirection' => 'Down',
+            'invoiceEnabled' => true, 'invoicePrecision' => 5, 'invoiceDirection' => 'Up',
+        ]);
+        $line = ['unitPrice' => 5.382, 'quantity' => 1, 'discountType' => 'fixed', 'discount' => 0, 'rate' => 16, 'group' => 'VAT16'];
+        $amounts = $rounding->lines([$line, $line, array_replace($line, ['group' => 'OTHER'])]);
+        $this->assertEquals([5, 6, 5], array_column($amounts, 'gross'));
+        $this->assertEquals([0, 1, 0], array_column($amounts, 'vat'));
+        $this->assertEquals(20, $rounding->total(array_sum(array_column($amounts, 'gross'))));
+        $discounted = $rounding->lines([array_replace($line, ['unitPrice' => 538.2, 'discountType' => 'percentage', 'discount' => 10])])[0];
+        $this->assertEquals(['net' => 484, 'vat' => 77, 'gross' => 561, 'discount' => 54], $discounted);
+        $fixed = $rounding->lines([array_replace($line, ['quantity' => 10, 'discount' => 0.5])])[0];
+        $this->assertEquals(['net' => 49, 'vat' => 7, 'gross' => 56, 'discount' => 5], $fixed);
+        $halfShilling = $rounding->lines([array_replace($line, ['discount' => 0.495])])[0];
+        $this->assertEquals(0, $halfShilling['discount']);
+    }
+
+    public function test_bc_vat_invalid_import_rolls_back_tax_changes_and_preserves_previous_snapshot(): void
+    {
+        $business = $this->configureIntegration();
+        $this->importVatFixture($business);
+        $settings = AdminSetting::first();
+        $before = $settings->business_central_vat_configuration;
+        $invalid = $this->vatConfigurationFixture();
+        $invalid['setups'][0]['rate'] = 8;
+        $invalid['items'][] = $invalid['items'][0];
+        $client = \Mockery::mock(\App\Services\BusinessCentralClient::class);
+        $client->shouldReceive('vatConfiguration')->once()->andReturn($invalid);
+        try {
+            (new \App\Services\BusinessCentralVatService($settings))->import($client, $business->owner_id);
+            $this->fail('Duplicate VAT item data must fail atomically.');
+        } catch (\App\Exceptions\BusinessCentralConfigurationException $e) {
+            $this->assertStringContainsString('invalid or duplicate VAT items', $e->getMessage());
+        }
+        $this->assertSame($before, AdminSetting::first()->business_central_vat_configuration);
+        $this->assertEquals(16, \App\TaxRate::find($before['setups'][0]['taxId'])->amount);
+    }
+
+    protected function importVatFixture(Business $business): \App\Services\BusinessCentralVatService
+    {
+        AdminSetting::first()->update([
+            'business_central_vat_enabled' => true,
+            'business_central_vat_catalog_group' => 'LOCAL',
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+        ]);
+        Http::fake(function ($request) {
+            if (str_ends_with($request->header('SOAPAction')[0] ?? '', ':GetVatConfiguration')) {
+                return Http::response($this->vatSoapResponse('GetVatConfiguration', $this->vatConfigurationFixture()));
+            }
+        });
+        $settings = AdminSetting::first();
+        $vat = new \App\Services\BusinessCentralVatService($settings);
+        $vat->import(new \App\Services\BusinessCentralClient($settings), $business->owner_id);
+
+        return $vat;
+    }
+
+    protected function vatConfigurationFixture(): array
+    {
+        return [
+            'localCurrencyCode' => 'KSH',
+            'currencies' => [[
+                'code' => 'KSH',
+                'rounding' => [
+                    'currencyCode' => 'KSH', 'amountPrecision' => 1, 'unitAmountPrecision' => 0.01,
+                    'vatDirection' => 'Nearest', 'invoiceEnabled' => true, 'invoicePrecision' => 1, 'invoiceDirection' => 'Nearest',
+                ],
+            ]],
+            'rounding' => [
+                'currencyCode' => '', 'amountPrecision' => 0.01, 'unitAmountPrecision' => 0.0001, 'vatDirection' => 'Nearest',
+                'invoiceEnabled' => false, 'invoicePrecision' => 0.01, 'invoiceDirection' => 'Nearest',
+            ],
+            'items' => [
+                ['number' => 'ITM00038', 'productGroup' => 'VAT16'],
+                ['number' => 'ITM8', 'productGroup' => 'VAT8'],
+                ['number' => 'ITMZERO', 'productGroup' => 'ZERO'],
+            ],
+            'customers' => [
+                ['number' => 'CUS003018', 'businessGroup' => 'LOCAL', 'currencyCode' => ''],
+                ['number' => 'EXPORT', 'businessGroup' => 'FOREIGN', 'currencyCode' => ''],
+                ['number' => 'BLANK', 'businessGroup' => '', 'currencyCode' => ''],
+            ],
+            'setups' => [
+                ['businessGroup' => 'LOCAL', 'productGroup' => 'VAT16', 'rate' => 16, 'calculationType' => 'Normal VAT', 'vatIdentifier' => 'VAT16'],
+                ['businessGroup' => 'LOCAL', 'productGroup' => 'VAT8', 'rate' => 8, 'calculationType' => 'Normal VAT', 'vatIdentifier' => 'VAT8'],
+                ['businessGroup' => 'LOCAL', 'productGroup' => 'ZERO', 'rate' => 0, 'calculationType' => 'Normal VAT', 'vatIdentifier' => 'ZERO'],
+                ['businessGroup' => 'FOREIGN', 'productGroup' => 'VAT16', 'rate' => 0, 'calculationType' => 'Normal VAT', 'vatIdentifier' => 'VAT16'],
+                ['businessGroup' => '', 'productGroup' => 'VAT16', 'rate' => 0, 'calculationType' => 'Normal VAT', 'vatIdentifier' => 'VAT16'],
+            ],
+        ];
+    }
+
+    protected function vatSoapResponse(string $operation, array $response): string
+    {
+        return '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><'.$operation.'_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/soap"><return_value>'
+            .htmlspecialchars(json_encode(['success' => true] + $response), ENT_XML1).'</return_value></'.$operation.'_Result></soap:Body></soap:Envelope>';
     }
 
     protected function createSaleFixture(Business $business): \Closure

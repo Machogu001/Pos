@@ -55,6 +55,44 @@ For barcode sync, install the ALProject3 extension containing Item field 50190 `
 
 The sales codeunit receives the sale as JSON through the SOAP `PostSaleV4` operation, or `PostSaleV5` for customer branch routing, and atomically creates, releases, and posts a location-aware Sales Order (ship + invoice) in one call. It also exposes `GetPostedInvoicePdf` (report-selection render), `GetPostedInvoicePdfV2` (render a specific report ID), and `GetPostedInvoicePdfV3` (render one of two report IDs depending on the customer's custom boolean `Registered` flag, resolved dynamically on the Customer table). When the sales codeunit web service is configured, POS invoice printing uses these report PDFs. Operations Hub can set a registered-customer report ID (e.g. 50100) and an unregistered-customer report ID (e.g. 50101).
 
+Version **1.10.0.0** adds `GetVatConfiguration` and `PostSaleV6`. Publish before
+enabling **Sync BC VAT and item taxes** in POS; it defaults off and requires
+`2026_12_07_000003_add_bc_vat_sync.php`. Grant the updated permission set's
+read access to **VAT Posting Setup**. Configuration exports item VAT product
+groups, customer VAT business groups and the posting setup percentages.
+POS imports Tax codes and VAT-inclusive prices (net 100 at 16% becomes 116).
+The catalog defaults to LOCAL, while each sale uses its customer's group.
+`PostSaleV6` accepts net prices only, sets **Prices Including VAT = No**, and
+validates BC-derived groups, rates and total before posting. Older posting
+operations are unchanged when VAT sync is off. No new object IDs are used.
+Only Normal VAT and local currency are supported. Publish **1.12.0.0 or later**
+for correct explicit-local-currency handling; 1.10.0.1/1.11 incorrectly cleared
+that currency and could select the wrong VAT rounding policy. See
+[VAT setup and activation](../../docs/BUSINESS_CENTRAL.md#item-vat-and-customer-specific-taxes-optional).
+
+Version **1.11.0.0** adds local-currency amount/VAT/invoice rounding to the
+VAT configuration export, including VAT identifiers and tax grouping fields.
+POS matches BC's whole-shilling or cent rounding, including cumulative VAT
+and line discounts. The VAT total guard also accounts for enabled invoice
+rounding without weakening its one-cent comparison.
+Grant the updated **BreMac POS API** permission set (Sales & Receivables Setup
+read access), apply `2026_12_07_000004_add_bc_rounded_sale_line_amounts.php`,
+and refresh VAT/item configuration before opening new sales. Old snapshots
+without rounding metadata fail explicitly. No company-wide BC rounding
+settings are changed, and no new AL object IDs are used.
+
+Version **1.12.0.0** preserves the customer's explicit local Currency Code
+instead of normalizing it to blank. `GetVatConfiguration` exports customer
+document currencies (including bill-to overrides) and the local currency
+card's rounding. POS uses General Ledger Setup only for blank-currency
+documents; explicit KSH uses the KSH card, matching manual BC orders.
+VAT sales still reject foreign currencies and non-1:1 currency factors.
+Payments and cash-change refunds retain the invoice currency and validate
+retry ledger-entry currency. Publish the complete package (both codeunits
+50601/50603 and the updated permission set with Currency read access), refresh
+VAT/item configuration, then reload the POS PHP service. No new migration
+is needed after the 1.11 rounded-line migration.
+
 Version **1.9.0.0** adds `ApplyPosPayment` for cash, card, cheque, bank transfer,
 other and all seven custom POS payment modes. The existing automatic-posting
 toggle is now **Automatically post and apply POS payments**; its saved state is

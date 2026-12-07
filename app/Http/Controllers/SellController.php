@@ -1109,8 +1109,11 @@ class SellController extends Controller
                         ->get();
 
         if (! empty($sell_details)) {
+            $bcVatEnabled = \App\Services\BusinessCentralVatService::forCurrentSettings()->enabledFor((int) $business_id);
             foreach ($sell_details as $key => $value) {
-
+                if ($bcVatEnabled) {
+                    $value->bc_vat_customer_id = (int) $transaction->contact_id;
+                }
                 $variation = Variation::with('media')->find($value->variation_id);
                 $sell_details[$key]->media = $variation ? $variation->media : collect();
 
