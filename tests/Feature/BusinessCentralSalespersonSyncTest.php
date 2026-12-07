@@ -3244,6 +3244,46 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertSame([5], $amounts);
     }
 
+    public function test_company_lookup_works_before_selecting_a_company_with_entered_or_saved_secret(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update(['business_central_company_id' => null]);
+        \Illuminate\Support\Facades\Gate::define('admin', fn () => true);
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-bc-companies',
+            [\App\Http\Controllers\AdminController::class, 'getBusinessCentralCompanies']
+        );
+        Http::fake(['https://new-bc.test/api/v2.0/companies*' => Http::response([
+            'value' => [
+                ['id' => 'test-company-id', 'name' => 'TEST', 'displayName' => 'Test company'],
+                ['id' => 'main-company-id', 'name' => 'Main', 'displayName' => 'Main'],
+            ],
+        ])]);
+        $owner = User::findOrFail($business->owner_id);
+        foreach (['entered-secret', ''] as $secret) {
+            $this->actingAs($owner)->postJson('http://localhost/test-bc-companies', [
+                'business_central_enabled' => 1,
+                'business_central_company_id' => '',
+                'business_central_api_url' => 'https://new-bc.test/api/v2.0',
+                'business_central_auth_type' => 'basic',
+                'business_central_username' => 'new-user',
+                'business_central_secret' => $secret,
+            ])->assertOk()->assertJson([
+                'success' => true,
+                'companies' => [
+                    ['id' => 'main-company-id', 'label' => 'Main'],
+                    ['id' => 'test-company-id', 'label' => 'Test company (TEST)'],
+                ],
+            ]);
+            Http::assertSent(fn ($request) => $request->url() === 'https://new-bc.test/api/v2.0/companies?%24select=id%2Cname%2CdisplayName'
+                && $request->header('Authorization')[0] === 'Basic '.base64_encode('new-user:'.($secret ?: 'secret')));
+        }
+        Http::assertSentCount(2);
+        $this->assertNull(AdminSetting::first()->business_central_company_id);
+        $this->assertSame('pos-user', AdminSetting::first()->business_central_username);
+        $this->assertSame('secret', AdminSetting::first()->business_central_secret);
+    }
+
     protected function createSaleFixture(Business $business): \Closure
     {
         $invoiceLayout = InvoiceLayout::create(['name' => 'Default Layout', 'business_id' => $business->id]);

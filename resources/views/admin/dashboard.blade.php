@@ -2007,7 +2007,7 @@
                                                 <input type="hidden" name="business_central_company_name" id="businessCentralCompanyName"
                                                        value="{{ $settings?->business_central_company_name ?? '' }}">
                                                 <span class="input-group-btn">
-                                                    <button type="button" class="btn btn-outline-primary" id="loadBusinessCentralCompanies"
+                                                    <button type="button" class="btn btn-outline-primary" id="loadBusinessCentralCompaniesButton"
                                                             onclick="loadBusinessCentralCompanies(this)">
                                                         <i class="fas fa-cloud-download-alt me-1"></i>Load companies
                                                     </button>
