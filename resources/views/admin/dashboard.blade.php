@@ -1856,8 +1856,8 @@
                                         </div>
                                         <div class="bc-toggle-card mt-3">
                                             <div class="bc-toggle-copy">
-                                                <label class="fw-bold mb-1" for="businessCentralMpesaAutoPost">Automatically post and apply M-Pesa payments</label>
-                                                <small class="text-muted d-block">On: confirmed POS M-Pesa payments are posted and applied to their BC invoice. Off: BC invoices still sync, but payments are not automatically posted or applied.</small>
+                                                <label class="fw-bold mb-1" for="businessCentralMpesaAutoPost">Automatically post and apply POS payments</label>
+                                                <small class="text-muted d-block">On: POS payments use their configured BC Payment Method Codes; M-Pesa requires a confirmed receipt. Advance remains BC-managed. Requires extension 1.9.0.0 or later. Off: invoices still sync without automatic payment posting.</small>
                                                 <button type="button" class="btn btn-outline-primary btn-sm mt-2" onclick="openBusinessCentralPaymentSettings()">BC Payment Settings</button>
                                             </div>
                                             <div class="bc-toggle-control">
@@ -1865,7 +1865,7 @@
                                                        id="businessCentralMpesaAutoPost" value="1"
                                                        {{ ($settings?->business_central_mpesa_auto_post_enabled ?? false) ? 'checked' : '' }}>
                                                 <label class="bc-toggle-slider" for="businessCentralMpesaAutoPost">
-                                                    <span class="sr-only">Toggle automatic BC M-Pesa payment posting and application</span>
+                                                    <span class="sr-only">Toggle automatic BC POS payment posting and application</span>
                                                 </label>
                                                 <span class="bc-toggle-state" aria-hidden="true"></span>
                                             </div>
@@ -2212,12 +2212,18 @@
                     </button>
                 </div>
                 <div class="modal-body">
+                    @foreach ($businessCentralPaymentTypes as $paymentType => $paymentLabel)
+                        @if ($paymentType !== 'mpesa')
+                            <label class="form-label mt-3" for="bc_payment_method_{{ $paymentType }}">{{ $paymentLabel }} Payment Method Code</label>
+                            <input id="bc_payment_method_{{ $paymentType }}" form="businessCentralSettingsForm" class="form-control" maxlength="10" name="business_central_payment_methods[{{ $paymentType }}]" value="{{ $settings?->business_central_payment_methods[$paymentType] ?? '' }}">
+                        @endif
+                    @endforeach
                     <label class="form-label" for="bc_mpesa_payment_method">M-Pesa Payment Method Code</label>
                     <input id="bc_mpesa_payment_method" form="businessCentralSettingsForm" class="form-control" maxlength="10" name="business_central_mpesa_payment_method" value="{{ $settings?->business_central_mpesa_payment_method ?? '' }}" placeholder="e.g. MPESA">
                     <label class="form-label mt-3" for="bc_mpesa_change_payment_method">Cash Change Payment Method Code</label>
                     <input id="bc_mpesa_change_payment_method" form="businessCentralSettingsForm" class="form-control" maxlength="10" name="business_central_mpesa_change_payment_method" value="{{ $settings?->business_central_mpesa_change_payment_method ?? '' }}" placeholder="e.g. CASH">
-                    <p class="small text-muted">Required for M-Pesa overpayments: BC posts the full receipt and a customer refund against this method's cash balancing bank or G/L account. Requires extension 1.8.0.0 or later.</p>
-                    <p class="small text-muted mt-2">Use an existing BC payment method with its balancing bank or G/L account configured. Enable Automatically post and apply M-Pesa payments in section 1, Integration mode, to post confirmed POS payments to BC. Missing settings report an explicit error. When off, BC invoices still synchronize normally and your Payment Method Code is retained.</p>
+                    <p class="small text-muted">Required when giving cash change: BC posts the full tender and a customer refund using this cash balancing bank or G/L account. Change is allocated once, against cash first, then confirmed M-Pesa, then other tenders.</p>
+                    <p class="small text-muted mt-2">Configure an existing BC Payment Method Code and balancing bank or G/L account for every payment mode you use. Enable Automatically post and apply POS payments in section 1, Integration mode, after publishing extension 1.9.0.0 or later. Missing mappings report an explicit error. Advance uses existing customer funds and remains BC-managed; Add Sale credit invoices are excluded. When off, invoice sync and POS payments work as before and saved codes are retained.</p>
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-dismiss="modal">Close</button>

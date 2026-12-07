@@ -494,25 +494,20 @@ class BusinessCentralSyncService
 
         $mapping = $this->mapping('sale', $transaction->id);
         try {
-            if ($mapping->status === 'synced') {
-                $this->applyConfirmedMpesaPayments($transaction, $mapping);
+            $payments = $this->posPaymentPayloads($transaction);
+            if ($mapping->status === 'synced' || (! empty($mapping->bc_id) && $mapping->last_synced_at !== null)) {
+                $this->applyPosPayments($payments, $mapping);
+                if ($mapping->status !== 'synced') {
+                    $mapping->update(['status' => 'synced', 'last_error' => null]);
+                    $this->reportSalePostStatus([
+                        'state' => 'done',
+                        'step' => 'Payments applied to '.($mapping->bc_number ?? 'the Business Central invoice'),
+                        'invoice_number' => $mapping->bc_number,
+                    ]);
+                }
                 return true;
             }
             $client = $this->client();
-            if ($this->settings->business_central_mpesa_auto_post_enabled && ! $transaction->is_direct_sale
-                && $transaction->payment_lines()->where('is_return', 1)->where('amount', '>', 0)->exists()
-                && \App\MpesaPayment::where('consumed_by_transaction_id', $transaction->id)
-                    ->where('business_id', $transaction->business_id)->where('payment_type', 'sell')->where('transaction_status', 'paid')->exists()
-                && trim((string) $this->settings->business_central_mpesa_change_payment_method) === '') {
-                throw new RuntimeException('Configure the Cash Change Payment Method Code in BC Payment Settings before posting M-Pesa overpayments.');
-            }
-            if ($this->settings->business_central_mpesa_auto_post_enabled
-                && ! $transaction->is_direct_sale && \App\MpesaPayment::where('business_id', $transaction->business_id)
-                ->where('consumed_by_transaction_id', $transaction->id)->where('payment_type', 'sell')
-                ->where('transaction_status', 'paid')->exists()
-                && (! $client->hasSalesCodeunit() || trim((string) $this->settings->business_central_mpesa_payment_method) === '')) {
-                throw new RuntimeException('Configure the BC M-Pesa Payment Method Code and updated sales codeunit in BC Payment Settings.');
-            }
             $this->reportSalePostStatus([
                 'state' => 'preparing',
                 'step' => 'Checking the Business Central branch, customer, and salesperson',
@@ -604,7 +599,7 @@ class BusinessCentralSyncService
                     'last_error' => null,
                     'last_synced_at' => now(),
                 ]);
-                $this->applyConfirmedMpesaPayments($transaction, $mapping);
+                $this->applyPosPayments($payments, $mapping);
                 $this->reportSalePostStatus([
                     'state' => 'done',
                     'step' => 'Posted as '.($posted['number'] ?? 'a Business Central invoice'),
@@ -729,54 +724,130 @@ class BusinessCentralSyncService
         return null;
     }
 
-    protected function applyConfirmedMpesaPayments(Transaction $transaction, BusinessCentralMapping $mapping): void
+    protected function posPaymentPayloads(Transaction $transaction): array
     {
         if (! $this->settings->business_central_mpesa_auto_post_enabled || $transaction->is_direct_sale) {
-            return;
+            return [];
         }
-        $payments = \App\MpesaPayment::where('business_id', $transaction->business_id)
+        $lines = $transaction->payment_lines()->orderBy('id')->get();
+        $receipts = \App\MpesaPayment::where('business_id', $transaction->business_id)
             ->where('consumed_by_transaction_id', $transaction->id)
             ->where('payment_type', 'sell')
             ->where('transaction_status', 'paid')
             ->orderBy('id')
             ->get();
-        if ($payments->isEmpty()) {
-            return;
+        $payments = [];
+        $change = 0;
+        $mpesaTotal = 0;
+        $advanceTotal = 0;
+        $methods = $this->settings->business_central_payment_methods ?? [];
+        $labels = (new \App\Utils\Util())->payment_types();
+        foreach ($lines as $line) {
+            $amount = (int) round((float) $line->amount * 100);
+            if ($amount < 0) {
+                throw new RuntimeException('Negative POS payments require manual BC reconciliation.');
+            }
+            if ($amount === 0) {
+                continue;
+            }
+            if ($line->is_return) {
+                if ($line->method !== 'cash') {
+                    throw new RuntimeException('Automatic BC payment posting supports cash change only.');
+                }
+                $change += $amount;
+                continue;
+            }
+            if ($line->method === 'advance') {
+                $advanceTotal += $amount;
+                continue;
+            }
+            if ($line->method === 'mpesa') {
+                $mpesaTotal += $amount;
+                continue;
+            }
+            $method = trim((string) ($methods[$line->method] ?? ''));
+            if (! isset($labels[$line->method]) || $method === '' || strlen($method) > 10) {
+                throw new RuntimeException('Configure the '.$line->method.' Payment Method Code in BC Payment Settings.');
+            }
+            // Base-36 unsigned IDs fit BC Code[20] without truncation and remain stable on retry.
+            $reference = 'POS-'.strtoupper(base_convert((string) $transaction->business_id, 10, 36))
+                .'-'.strtoupper(base_convert((string) $line->id, 10, 36));
+            if (strlen($reference) > 20) {
+                throw new RuntimeException('The POS payment reference exceeds the BC document number length.');
+            }
+            $payments[] = [
+                'receiptNumber' => $reference,
+                'amount' => $amount / 100,
+                'paymentMethodCode' => $method,
+                'postingDate' => Carbon::parse($line->paid_on ?? $transaction->transaction_date)->format('Y-m-d'),
+                'posMethod' => $line->method,
+            ];
         }
-        $method = trim((string) $this->settings->business_central_mpesa_payment_method);
-        $client = $this->client();
-        if ($method === '' || ! $client->hasSalesCodeunit()) {
-            throw new RuntimeException('Configure the BC M-Pesa Payment Method Code and updated sales codeunit in BC Payment Settings.');
-        }
-        $change = (int) round((float) $transaction->payment_lines()->where('is_return', 1)->sum('amount') * 100);
-        $changeMethod = trim((string) $this->settings->business_central_mpesa_change_payment_method);
-        if ($change > 0 && ($changeMethod === '' || $transaction->payment_lines()->where('is_return', 1)
-            ->where('amount', '>', 0)->where('method', '!=', 'cash')->exists())) {
-            throw new RuntimeException('M-Pesa overpayments require cash change and a Cash Change Payment Method Code in BC Payment Settings.');
-        }
-        if ($change > (int) round((float) $payments->sum('amount') * 100)) {
-            throw new RuntimeException('Cash change exceeds the confirmed M-Pesa receipts. Reconcile the payment allocation before BC posting.');
-        }
-        foreach ($payments as $payment) {
-            if (empty($payment->mpesa_receipt_number) || (float) $payment->amount <= 0) {
+        $confirmedTotal = 0;
+        foreach ($receipts as $receipt) {
+            $amount = (int) round((float) $receipt->amount * 100);
+            $method = trim((string) $this->settings->business_central_mpesa_payment_method);
+            if ($method === '' || strlen($method) > 10) {
+                throw new RuntimeException('Configure the M-Pesa Payment Method Code in BC Payment Settings.');
+            }
+            if (empty($receipt->mpesa_receipt_number) || strlen($receipt->mpesa_receipt_number) > 20 || $amount <= 0) {
                 throw new RuntimeException('Confirmed M-Pesa payment is missing its receipt number or valid amount.');
             }
-            $paymentChange = min($change, (int) round((float) $payment->amount * 100));
-            $change -= $paymentChange;
-            $payload = [
-                'invoiceId' => $mapping->bc_id,
-                'receiptNumber' => $payment->mpesa_receipt_number,
-                'amount' => (float) $payment->amount,
+            $confirmedTotal += $amount;
+            $payments[] = [
+                'receiptNumber' => $receipt->mpesa_receipt_number,
+                'amount' => $amount / 100,
                 'paymentMethodCode' => $method,
-                'postingDate' => Carbon::parse($payment->paid_at ?? $transaction->transaction_date)->format('Y-m-d'),
+                'postingDate' => Carbon::parse($receipt->paid_at ?? $transaction->transaction_date)->format('Y-m-d'),
+                'posMethod' => 'mpesa',
             ];
+        }
+        if ($mpesaTotal > 0 && $mpesaTotal !== $confirmedTotal) {
+            throw new RuntimeException('POS M-Pesa payments do not match the confirmed receipts. Reconcile the payment allocation before BC posting.');
+        }
+        $total = array_sum(array_map(fn ($payment) => (int) round($payment['amount'] * 100), $payments));
+        if ($change > $total) {
+            throw new RuntimeException('Cash change exceeds the POS receipts available for BC posting.');
+        }
+        if ($total + $advanceTotal - $change > (int) round((float) $transaction->final_total * 100)) {
+            throw new RuntimeException('POS payments exceed the invoice total after cash change. Reconcile before BC posting.');
+        }
+        if ($payments === []) {
+            return [];
+        }
+        if (! $this->client()->hasSalesCodeunit()) {
+            throw new RuntimeException('Configure the updated sales codeunit in BC Payment Settings before posting POS payments.');
+        }
+        $changeMethod = trim((string) $this->settings->business_central_mpesa_change_payment_method);
+        if ($change > 0 && ($changeMethod === '' || strlen($changeMethod) > 10)) {
+            throw new RuntimeException('Configure the Cash Change Payment Method Code in BC Payment Settings before posting overpayments.');
+        }
+        $priority = fn ($method) => $method === 'cash' ? 0 : ($method === 'mpesa' ? 1 : 2);
+        usort($payments, fn ($a, $b) => $priority($a['posMethod']) <=> $priority($b['posMethod']));
+        foreach ($payments as &$payment) {
+            $paymentChange = min($change, (int) round($payment['amount'] * 100));
+            $change -= $paymentChange;
             if ($paymentChange > 0) {
-                $payload['changeAmount'] = $paymentChange / 100;
-                $payload['changePaymentMethodCode'] = $changeMethod;
+                $payment['changeAmount'] = $paymentChange / 100;
+                $payment['changePaymentMethodCode'] = $changeMethod;
             }
-            $result = $client->applyConfirmedMpesaPayment($payload);
+        }
+        unset($payment);
+
+        return $payments;
+    }
+
+    protected function applyPosPayments(array $payments, BusinessCentralMapping $mapping): void
+    {
+        foreach ($payments as $payment) {
+            $method = $payment['posMethod'];
+            unset($payment['posMethod']);
+            $payment['invoiceId'] = $mapping->bc_id;
+            $result = $method === 'mpesa'
+                ? $this->client()->applyConfirmedMpesaPayment($payment)
+                : $this->client()->applyPosPayment($payment);
             if (($result['success'] ?? false) !== true) {
-                throw new RuntimeException('Business Central did not confirm application of the M-Pesa payment.');
+                throw new RuntimeException('Business Central did not confirm application of the '.$method.' payment.');
             }
         }
     }

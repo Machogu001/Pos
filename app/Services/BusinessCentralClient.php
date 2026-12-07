@@ -383,6 +383,16 @@ class BusinessCentralClient
         );
     }
 
+    public function applyPosPayment(array $payload): array
+    {
+        return $this->callSalesCodeunit(
+            'ApplyPosPayment',
+            ['paymentJson' => json_encode($payload, JSON_THROW_ON_ERROR)],
+            'apply POS payment to BC invoice',
+            120
+        );
+    }
+
     /**
      * Asks BC to authorize a reprint without rendering the report. The report
      * render registers the print and increments "No. Printed" exactly once.

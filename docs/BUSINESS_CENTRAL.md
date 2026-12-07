@@ -150,27 +150,68 @@ Closed invoices are checked again so an unapplied payment can reopen the invoice
 
 This requires extension **1.5.1.0+**, the `posCustomerInvoiceLedgers` API, its ledger read permissions, and the invoice-payment snapshot migration. Settlements update only payment status and balance snapshots: no POS cash-register receipt, local payment line, or bank-account posting is invented. Existing local payment history is retained and is not authoritative for BC invoice settlement.
 
+### Automatic POS payments
+
+Publish extension **1.9.0.0+** and apply migration
+`2026_12_07_000002_add_bc_pos_payment_methods.php` before activating this update.
+In **BC Payment Settings**, configure **Cash Payment Method Code** and codes
+for card, cheque, bank transfer, other and each custom payment mode used by the
+business. Custom labels come from the selected BC business's payment labels.
+Each BC method must have the correct balancing bank or G/L account and posting
+permissions. An unmapped used mode fails explicitly before a new invoice posts;
+unused modes may remain blank.
+
+The existing toggle is now labelled **Automatically post and apply POS payments**.
+Its saved on/off state and existing M-Pesa/Cash Change codes are preserved.
+When enabled alongside BC, persisted counter-sale payment lines post and apply
+using their configured codes. M-Pesa still uses confirmed, consumed receipts
+only, never the prompt or an unconfirmed tender amount.
+**Advance remains BC-managed**: it spends existing funds, so POS does not create
+a second receipt. Apply the existing customer credit in BC. Add Sale credit
+invoices and subscription payments remain excluded.
+
+Ordinary tender document numbers are `POS-{business ID in base 36}-{payment ID
+in base 36}` (uppercase, no truncation); M-Pesa keeps its Safaricom receipt number.
+Retries reuse these identifiers and verify the customer, invoice, amount and
+payment method. Multiple POS databases sharing a BC company must not reuse these
+ID combinations. Changing posted tenders, codes or allocations requires manual
+BC reconciliation, not automatic replacement accounting entries.
+
+Cash change requires the **Cash Change Payment Method Code**. POS allocates
+change once against cash first, confirmed M-Pesa second, then other tender
+lines in ID order. Each affected tender posts its full amount plus the cash
+refund atomically; its net amount is applied to the invoice. Partial payments
+are allowed, but negative tenders, noncash returns, excess change and net
+overpayment are rejected. A later tender failure retains the posted invoice;
+retries verify previously posted tenders without duplicating them.
+
+Turning the toggle off preserves normal invoice synchronization and local POS
+payments without payment-mapping checks. It does not reverse prior BC entries.
+Do not enable until the extension, codes and balancing accounts are ready.
+Validate cash-only, mixed tenders, refunds and retries in a BC test company.
+Automated tests mock BC; they do not send real financial postings.
+
 ### Confirmed POS M-Pesa payments
 
 In Operations Hub's BC integration settings, open **BC Payment Settings** and
 enter the existing BC **M-Pesa Payment Method Code**. Its balancing account must
 be a configured bank or G/L account. In **section 1: Integration mode**, enable
-**Automatically post and apply M-Pesa payments**, directly below the required BC
+**Automatically post and apply POS payments**, directly below the required BC
 posting switch, then save the integration settings. The **BC Payment Settings**
 button beside the toggle opens the payment-method configuration. Closing or saving
 that dialog returns to the BC setup without losing unsaved selections. This separate toggle
 defaults to **off**, including existing installations. Publish
-extension **1.7.0.0+** before enabling this flow, and apply migration
+extension **1.9.0.0+** for the current all-tender flow, and apply migration
 `2026_12_06_000005_add_bc_mpesa_payment_method.php`. The BC integration user also
 needs normal customer-payment posting permissions and access to the balancing
 account; the extension does not grant unrestricted accounting access.
 
 Apply migration `2026_12_06_000006_add_bc_mpesa_auto_post_enabled.php` for the toggle.
 Turning it off retains the Payment Method Code and normal BC invoice sync, but
-skips automatic M-Pesa posting/application and its configuration checks.
+skips automatic payment posting/application and its configuration checks.
 It does not reverse payments already posted in BC.
 
-With both BC and automatic M-Pesa posting enabled, a completed counter sale posts its invoice first, then posts
+With both BC and automatic POS payment posting enabled, a completed counter sale posts its invoice first, then posts
 and applies each confirmed, sale-linked M-Pesa receipt to that invoice. Sending
 an STK prompt alone never posts a payment. Subscription payments, unconfirmed
 payments and Add Sale's BC-managed credit invoices are excluded. Disabled BC
@@ -216,10 +257,10 @@ change to equal the sale total exactly to the cent. Receipt consumption is
 locked inside the sale transaction and rolled back if the sale fails. A receipt
 cannot be split across different sales or reused after successful finalization.
 
-For automatic BC posting of cash change, publish extension **1.8.0.0+** and set
+For automatic BC posting of cash change with all tenders, publish extension **1.9.0.0+** and set
 the **Cash Change Payment Method Code** in **BC Payment Settings**. Its balancing
 account must represent the cash drawer/bank or G/L cash account. BC posts the
-full M-Pesa customer payment to the M-Pesa balancing account, applies the net
+full customer payment to its configured balancing account, applies the net
 amount to the invoice, then posts a customer refund for the returned cash and
 applies it to the remaining payment credit. Payment and refund share the receipt
 number but have different document types. Retries verify both amounts and

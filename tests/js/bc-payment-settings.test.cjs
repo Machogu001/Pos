@@ -6,7 +6,14 @@ const puppeteer = require('puppeteer');
 
 const root = path.resolve(__dirname, '../..');
 const template = fs.readFileSync(path.join(root, 'resources/views/admin/dashboard.blade.php'), 'utf8');
-const withoutBladeValues = text => text.replace(/\{\{[\s\S]*?\}\}/g, '');
+const withoutBladeValues = text => text
+    .replace(/@foreach \(\$businessCentralPaymentTypes as \$paymentType => \$paymentLabel\)([\s\S]*?)@endforeach/g, (_, fields) =>
+        ['cash', 'card', 'cheque', 'bank_transfer', 'other', ...Array.from({ length: 7 }, (_, i) => `custom_pay_${i + 1}`)]
+            .map(method => fields.replace(/@if .*|@endif/g, '')
+                .replace(/\{\{ \$paymentType \}\}/g, method)
+                .replace(/\{\{ \$paymentLabel \}\}/g, method))
+            .join(''))
+    .replace(/\{\{[\s\S]*?\}\}/g, '');
 const functionSource = name => {
     const start = template.indexOf(`        function ${name}(`);
     const end = template.indexOf('\n        function ', start + 1);
@@ -40,6 +47,9 @@ test('BC payment settings opens from either setup section and saves through the 
                     method: options.body.get('business_central_mpesa_payment_method'),
                     toggle: options.body.getAll('business_central_mpesa_auto_post_enabled').at(-1),
                     changeMethod: options.body.get('business_central_mpesa_change_payment_method'),
+                    cashMethod: options.body.get('business_central_payment_methods[cash]'),
+                    cardMethod: options.body.get('business_central_payment_methods[card]'),
+                    customMethod: options.body.get('business_central_payment_methods[custom_pay_7]'),
                 };
                 return { json: async () => ({ success: true }) };
             };
@@ -54,6 +64,9 @@ test('BC payment settings opens from either setup section and saves through the 
         await page.waitForFunction(() => $('#bcPaymentSettingsModal').is(':visible') && !$('#businessCentralModal').is(':visible'));
         await page.type('#bc_mpesa_payment_method', 'MPESA');
         await page.type('#bc_mpesa_change_payment_method', 'CASH');
+        await page.type('#bc_payment_method_cash', 'CASH');
+        await page.type('#bc_payment_method_card', 'CARD');
+        await page.type('#bc_payment_method_custom_pay_7', 'CUSTOM7');
         await page.click('#bcPaymentSettingsModal .modal-footer [data-dismiss="modal"]');
         await page.waitForFunction(() => $('#businessCentralModal').is(':visible') && !$('#bcPaymentSettingsModal').is(':visible'));
         assert.equal(await page.$eval('#businessCentralMpesaAutoPost', input => input.checked), true);
@@ -67,7 +80,10 @@ test('BC payment settings opens from either setup section and saves through the 
         await page.waitForFunction(() => $('#bcPaymentSettingsModal').is(':visible') && !$('#businessCentralModal').is(':visible'));
         await page.click('#bcPaymentSettingsModal button[type="submit"]');
         await page.waitForFunction(() => window.savedSettings && $('#businessCentralModal').is(':visible') && !$('#bcPaymentSettingsModal').is(':visible'));
-        assert.deepEqual(await page.evaluate(() => window.savedSettings), { method: 'MPESA', toggle: '1', changeMethod: 'CASH' });
+        assert.deepEqual(await page.evaluate(() => window.savedSettings), {
+            method: 'MPESA', toggle: '1', changeMethod: 'CASH',
+            cashMethod: 'CASH', cardMethod: 'CARD', customMethod: 'CUSTOM7',
+        });
         assert.equal(await page.$$('.modal-backdrop').then(backdrops => backdrops.length), 1);
     } finally {
         await browser.close();
