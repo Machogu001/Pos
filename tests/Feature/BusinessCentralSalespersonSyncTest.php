@@ -2299,6 +2299,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'business_central_sales_codeunit_url' => 'https://bc.test/soap',
             'business_central_company_id' => $settings->business_central_company_id,
             'business_central_mpesa_payment_method' => 'MPESA',
+            'business_central_payment_methods' => ['cash' => 'CASH', 'card' => 'CARD', 'custom_pay_1' => 'MOBILE'],
             'business_central_mpesa_auto_post_enabled' => 1,
             'business_central_auth_type' => $settings->business_central_auth_type,
             'business_central_username' => $settings->business_central_username,
@@ -2310,12 +2311,38 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $input)
             ->assertOk()->assertJson(['success' => true]);
         $this->assertSame('MPESA', AdminSetting::first()->business_central_mpesa_payment_method);
+        $this->assertSame(['cash' => 'CASH', 'card' => 'CARD', 'custom_pay_1' => 'MOBILE'], AdminSetting::first()->business_central_payment_methods);
+        $business->update(['custom_labels' => json_encode(['payments' => ['custom_pay_1' => 'Mobile wallet']])]);
+        $template = file_get_contents(resource_path('views/admin/dashboard.blade.php'));
+        $this->assertSame(1, preg_match('/@foreach \(\$businessCentralPaymentTypes.*?@endforeach/s', $template, $fields));
+        $html = \Illuminate\Support\Facades\Blade::render($fields[0], [
+            'settings' => AdminSetting::first(),
+            'businessCentralPaymentTypes' => (new \App\Utils\Util())->payment_types(null, false, $business->id),
+        ], true);
+        $this->assertStringContainsString('Cash Payment Method Code', $html);
+        $this->assertStringContainsString('Mobile wallet Payment Method Code', $html);
+        $this->assertStringContainsString('name="business_central_payment_methods[cash]" value="CASH"', $html);
+        $this->assertStringContainsString('name="business_central_payment_methods[custom_pay_1]" value="MOBILE"', $html);
+        $this->assertStringNotContainsString('business_central_payment_methods[advance]', $html);
+        $this->assertStringNotContainsString('business_central_payment_methods[mpesa]', $html);
         $this->assertTrue(AdminSetting::first()->business_central_mpesa_auto_post_enabled);
         $input['business_central_mpesa_auto_post_enabled'] = 0;
         $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $input)
             ->assertOk()->assertJson(['success' => true]);
         $this->assertFalse(AdminSetting::first()->business_central_mpesa_auto_post_enabled);
         $this->assertSame('MPESA', AdminSetting::first()->business_central_mpesa_payment_method);
+        $this->assertSame('CASH', AdminSetting::first()->business_central_payment_methods['cash']);
+        foreach ([
+            ['cash' => 'TOO-LONG-CODE'],
+            ['cash' => ['invalid']],
+            ['advance' => 'CASH'],
+            ['unknown' => 'CASH'],
+        ] as $invalidMethods) {
+            $invalid = array_replace($input, ['business_central_payment_methods' => $invalidMethods]);
+            $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $invalid)
+                ->assertUnprocessable();
+        }
+        $this->assertSame('CASH', AdminSetting::first()->business_central_payment_methods['cash']);
         $invalidPaymentInput = $input;
         $invalidPaymentInput['business_central_mpesa_payment_method'] = 'TOO-LONG-CODE';
         $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $invalidPaymentInput)
@@ -2985,6 +3012,236 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             return $payload['amount'] === 20 && $payload['changeAmount'] === 5
                 && $payload['changePaymentMethodCode'] === 'CASH';
         });
+    }
+
+    public function test_all_pos_payment_modes_use_their_codes_and_allocate_mixed_change_once_on_retry(): void
+    {
+        $business = $this->configureIntegration();
+        $methods = array_diff_key((new \App\Utils\Util())->payment_types(), ['mpesa' => true]);
+        $codes = [];
+        foreach (array_keys($methods) as $index => $method) {
+            $codes[$method] = 'PAY'.$index;
+        }
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_mpesa_payment_method' => 'MPESA',
+            'business_central_mpesa_change_payment_method' => 'CASH',
+            'business_central_payment_methods' => $codes,
+        ]);
+        $sale = ($this->createSaleFixture($business))('ALL-POS-METHODS');
+        DB::statement('PRAGMA ignore_check_constraints = ON');
+        try {
+            foreach (array_keys($methods) as $method) {
+                $sale->payment_lines()->create([
+                    'business_id' => $business->id, 'method' => $method, 'amount' => 1,
+                    'paid_on' => '2026-12-07 12:00:00', 'created_by' => $business->owner_id,
+                ]);
+            }
+            $sale->payment_lines()->create([
+                'business_id' => $business->id, 'method' => 'mpesa', 'amount' => 8,
+                'paid_on' => now(), 'created_by' => $business->owner_id,
+            ]);
+        } finally {
+            DB::statement('PRAGMA ignore_check_constraints = OFF');
+        }
+        $sale->payment_lines()->create([
+            'business_id' => $business->id, 'method' => 'cash', 'amount' => 5,
+            'is_return' => 1, 'paid_on' => now(), 'created_by' => $business->owner_id,
+        ]);
+        \App\MpesaPayment::create([
+            'business_id' => $business->id, 'phone_number' => '254712345678', 'amount' => 8,
+            'payment_type' => 'sell', 'transaction_status' => 'paid',
+            'mpesa_receipt_number' => 'MIXEDRECEIPT1', 'account_reference' => $sale->invoice_no,
+            'consumed_by_transaction_id' => $sale->id,
+        ]);
+        $operations = [];
+        $payloads = [];
+        $failCard = true;
+        Http::fake(function ($request) use (&$operations, &$payloads, &$failCard, $codes) {
+            $operation = substr(strrchr($request->header('SOAPAction')[0], ':'), 1);
+            $operations[] = $operation;
+            if ($operation !== 'PostSaleV4') {
+                $xml = simplexml_load_string($request->body());
+                $payload = json_decode((string) $xml->xpath('//*[local-name()="paymentJson"]')[0], true);
+                $payloads[] = $payload;
+                if ($payload['paymentMethodCode'] === $codes['card'] && $failCard) {
+                    return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><soap:Fault><faultstring>Card payment unavailable</faultstring></soap:Fault></soap:Body></soap:Envelope>', 500);
+                }
+            }
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><'.$operation.'_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/soap"><return_value>{"success":true,"id":"all-methods-id","number":"BC-ALL"}</return_value></'.$operation.'_Result></soap:Body></soap:Envelope>', 200);
+        });
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('The card posting error must be reported.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Card payment unavailable', $e->getMessage());
+        }
+        $this->assertSame(['PostSaleV4', 'ApplyPosPayment', 'ApplyConfirmedMpesaPaymentV2', 'ApplyPosPayment'], $operations);
+        $this->assertDatabaseHas('business_central_mappings', [
+            'entity_type' => 'sale', 'local_id' => $sale->id, 'status' => 'failed', 'bc_id' => 'all-methods-id',
+        ]);
+        $firstAttempt = $payloads;
+        $payloads = [];
+        $failCard = false;
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        $this->assertCount(count($methods) + 1, $payloads);
+        $this->assertSame(1, count(array_filter($operations, fn ($operation) => $operation === 'PostSaleV4')));
+        $this->assertSame($firstAttempt, array_slice($payloads, 0, count($firstAttempt)));
+        $this->assertEquals(5, array_sum(array_column($payloads, 'changeAmount')));
+        $this->assertSame($codes['cash'], $payloads[0]['paymentMethodCode']);
+        $this->assertSame(1, $payloads[0]['changeAmount']);
+        $this->assertSame('MPESA', $payloads[1]['paymentMethodCode']);
+        $this->assertSame(4, $payloads[1]['changeAmount']);
+        $this->assertSame('MIXEDRECEIPT1', $payloads[1]['receiptNumber']);
+        foreach ($sale->payment_lines()->where('is_return', 0)->where('method', '!=', 'mpesa')->get() as $line) {
+            $matching = array_values(array_filter($payloads, fn ($payload) => $payload['paymentMethodCode'] === $codes[$line->method]));
+            $this->assertCount(1, $matching);
+            $this->assertSame('POS-'.strtoupper(base_convert((string) $business->id, 10, 36)).'-'.strtoupper(base_convert((string) $line->id, 10, 36)), $matching[0]['receiptNumber']);
+            $this->assertSame('2026-12-07', $matching[0]['postingDate']);
+            $this->assertSame('all-methods-id', $matching[0]['invoiceId']);
+            $this->assertLessThanOrEqual(20, strlen($matching[0]['receiptNumber']));
+        }
+        Http::assertNotSent(fn ($request) => $request->method() === 'DELETE');
+    }
+
+    public function test_cash_payments_post_with_and_without_change_and_turning_off_preserves_local_flow(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_payment_methods' => ['cash' => 'CASH'],
+            'business_central_mpesa_change_payment_method' => 'CHANGE',
+        ]);
+        $makeSale = $this->createSaleFixture($business);
+        $payloads = [];
+        Http::fake(function ($request) use (&$payloads) {
+            $operation = substr(strrchr($request->header('SOAPAction')[0], ':'), 1);
+            if ($operation === 'ApplyPosPayment') {
+                $xml = simplexml_load_string($request->body());
+                $payloads[] = json_decode((string) $xml->xpath('//*[local-name()="paymentJson"]')[0], true);
+            }
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><'.$operation.'_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/soap"><return_value>{"success":true,"id":"cash-invoice-id","number":"BC-CASH"}</return_value></'.$operation.'_Result></soap:Body></soap:Envelope>', 200);
+        });
+        foreach ([[15, 0], [20, 5], [10, 0], [5, 5]] as $index => [$amount, $change]) {
+            $sale = $makeSale('CASH-'.$index);
+            $sale->payment_lines()->create([
+                'business_id' => $business->id, 'method' => 'cash', 'amount' => $amount,
+                'paid_on' => now(), 'created_by' => $business->owner_id,
+            ]);
+            if ($change > 0) {
+                $sale->payment_lines()->create([
+                    'business_id' => $business->id, 'method' => 'cash', 'amount' => $change,
+                    'is_return' => 1, 'paid_on' => now(), 'created_by' => $business->owner_id,
+                ]);
+            }
+            $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+            $payload = end($payloads);
+            $this->assertSame($amount, $payload['amount']);
+            $this->assertSame('CASH', $payload['paymentMethodCode']);
+            $this->assertSame($change, $payload['changeAmount'] ?? 0);
+            if ($change > 0) {
+                $this->assertSame('CHANGE', $payload['changePaymentMethodCode']);
+            }
+        }
+        $before = count($payloads);
+        AdminSetting::first()->update([
+            'business_central_mpesa_auto_post_enabled' => false,
+            'business_central_payment_methods' => null,
+        ]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        $this->assertCount($before, $payloads);
+        AdminSetting::first()->update(['business_central_mpesa_auto_post_enabled' => true]);
+        $sale->update(['is_direct_sale' => true]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        $this->assertCount($before, $payloads);
+    }
+
+    public function test_invalid_pos_payment_allocations_block_new_bc_invoice_posting(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_mpesa_auto_post_enabled' => true,
+        ]);
+        $sale = ($this->createSaleFixture($business))('CASH-PRECHECK');
+        $line = $sale->payment_lines()->create([
+            'business_id' => $business->id, 'method' => 'cash', 'amount' => 15,
+            'paid_on' => now(), 'created_by' => $business->owner_id,
+        ]);
+        Http::fake();
+        $checkError = function ($message) use ($sale) {
+            try {
+                app(BusinessCentralSyncService::class)->syncSale($sale);
+                $this->fail('Invalid payment configuration must block posting.');
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString($message, $e->getMessage());
+            }
+            Http::assertNothingSent();
+        };
+        $checkError('cash Payment Method Code');
+        AdminSetting::first()->update(['business_central_payment_methods' => ['cash' => 'CASH']]);
+        $line->update(['amount' => -1]);
+        $checkError('Negative POS payments');
+        $line->update(['amount' => 16]);
+        $checkError('exceed the invoice total');
+        $line->update(['amount' => 15]);
+        $change = $sale->payment_lines()->create([
+            'business_id' => $business->id, 'method' => 'card', 'amount' => 5,
+            'is_return' => 1, 'paid_on' => now(), 'created_by' => $business->owner_id,
+        ]);
+        $checkError('cash change only');
+        $change->update(['method' => 'cash']);
+        $checkError('Cash Change Payment Method Code');
+        $change->update(['amount' => 16]);
+        $checkError('Cash change exceeds');
+        $change->delete();
+        AdminSetting::first()->update(['business_central_sales_codeunit_url' => null]);
+        $checkError('updated sales codeunit');
+        AdminSetting::first()->update(['business_central_sales_codeunit_url' => 'https://bc.test/soap']);
+        DB::statement('PRAGMA ignore_check_constraints = ON');
+        try {
+            $line->update(['method' => 'mpesa']);
+        } finally {
+            DB::statement('PRAGMA ignore_check_constraints = OFF');
+        }
+        $checkError('do not match the confirmed receipts');
+    }
+
+    public function test_advance_remains_bc_managed_without_creating_new_money(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_payment_methods' => ['cash' => 'CASH'],
+        ]);
+        $sale = ($this->createSaleFixture($business))('ADVANCE-AND-CASH');
+        DB::statement('PRAGMA ignore_check_constraints = ON');
+        try {
+            $sale->payment_lines()->create([
+                'business_id' => $business->id, 'method' => 'advance', 'amount' => 10,
+                'paid_on' => now(), 'created_by' => $business->owner_id,
+            ]);
+        } finally {
+            DB::statement('PRAGMA ignore_check_constraints = OFF');
+        }
+        $sale->payment_lines()->create([
+            'business_id' => $business->id, 'method' => 'cash', 'amount' => 5,
+            'paid_on' => now(), 'created_by' => $business->owner_id,
+        ]);
+        $amounts = [];
+        Http::fake(function ($request) use (&$amounts) {
+            $operation = substr(strrchr($request->header('SOAPAction')[0], ':'), 1);
+            if ($operation === 'ApplyPosPayment') {
+                $xml = simplexml_load_string($request->body());
+                $amounts[] = json_decode((string) $xml->xpath('//*[local-name()="paymentJson"]')[0], true)['amount'];
+            }
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><'.$operation.'_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/soap"><return_value>{"success":true,"id":"advance-invoice-id","number":"BC-ADVANCE"}</return_value></'.$operation.'_Result></soap:Body></soap:Envelope>', 200);
+        });
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        $this->assertSame([5], $amounts);
     }
 
     protected function createSaleFixture(Business $business): \Closure

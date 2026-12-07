@@ -71,6 +71,11 @@ codeunit 50603 "BreMac POS Sales Integration"
     end;
 
     procedure ApplyConfirmedMpesaPayment(PaymentJson: Text): Text
+    begin
+        exit(ApplyPosPayment(PaymentJson));
+    end;
+
+    procedure ApplyPosPayment(PaymentJson: Text): Text
     var
         Payload: JsonObject;
         Result: JsonObject;
@@ -93,17 +98,21 @@ codeunit 50603 "BreMac POS Sales Integration"
         FindPostedInvoiceById(GetRequiredText(Payload, 'invoiceId'), Invoice);
         Invoice.TestField("Currency Code", '');
         if StrLen(GetRequiredText(Payload, 'receiptNumber')) > MaxStrLen(Receipt) then
-            Error('The M-Pesa receipt number exceeds the BC document number length.');
+            Error('The POS receipt number exceeds the BC document number length.');
         Receipt := GetRequiredText(Payload, 'receiptNumber');
-        MethodCode := CopyStr(GetRequiredText(Payload, 'paymentMethodCode'), 1, MaxStrLen(MethodCode));
+        if StrLen(GetRequiredText(Payload, 'paymentMethodCode')) > MaxStrLen(MethodCode) then
+            Error('The POS Payment Method Code exceeds the BC code length.');
+        MethodCode := GetRequiredText(Payload, 'paymentMethodCode');
         Amount := GetRequiredDecimal(Payload, 'amount');
         if Amount <= 0 then
-            Error('The confirmed M-Pesa payment amount must be positive.');
+            Error('The POS payment amount must be positive.');
         ChangeAmount := GetOptionalDecimal(Payload, 'changeAmount');
         if (ChangeAmount < 0) or (ChangeAmount > Amount) then
-            Error('Cash change must be between zero and the confirmed M-Pesa receipt amount.');
+            Error('Cash change must be between zero and the POS receipt amount.');
         if ChangeAmount > 0 then begin
-            ChangeMethodCode := CopyStr(GetRequiredText(Payload, 'changePaymentMethodCode'), 1, MaxStrLen(ChangeMethodCode));
+            if StrLen(GetRequiredText(Payload, 'changePaymentMethodCode')) > MaxStrLen(ChangeMethodCode) then
+                Error('The Cash Change Payment Method Code exceeds the BC code length.');
+            ChangeMethodCode := GetRequiredText(Payload, 'changePaymentMethodCode');
             PaymentMethod.Get(ChangeMethodCode);
             PaymentMethod.TestField("Bal. Account No.");
         end;
@@ -114,15 +123,16 @@ codeunit 50603 "BreMac POS Sales Integration"
         if PaymentEntry.FindFirst() then begin
             AlreadyPosted := true;
             if PaymentEntry.Count() <> 1 then
-                Error('M-Pesa receipt %1 has multiple BC payment entries. Reconcile it in BC before retrying.', Receipt);
+                Error('POS receipt %1 has multiple BC payment entries. Reconcile it in BC before retrying.', Receipt);
             PaymentEntry.TestField("Customer No.", Invoice."Bill-to Customer No.");
             PaymentEntry.TestField("External Document No.", Invoice."No.");
+            PaymentEntry.TestField("Payment Method Code", MethodCode);
             PaymentEntry.TestField(Reversed, false);
             PaymentEntry.CalcFields(Amount, "Remaining Amount");
             if Round(PaymentEntry.Amount + Amount, 0.01) <> 0 then
-                Error('M-Pesa receipt %1 already exists with a different amount.', Receipt);
+                Error('POS receipt %1 already exists with a different amount.', Receipt);
             if Round(PaymentEntry."Remaining Amount", 0.01) <> 0 then
-                Error('M-Pesa receipt %1 is not fully applied. Reconcile it in BC before retrying.', Receipt);
+                Error('POS receipt %1 is not fully applied. Reconcile it in BC before retrying.', Receipt);
         end else begin
             InvoiceEntry.SetRange("Customer No.", Invoice."Bill-to Customer No.");
             InvoiceEntry.SetRange("Document Type", InvoiceEntry."Document Type"::Invoice);
@@ -131,7 +141,7 @@ codeunit 50603 "BreMac POS Sales Integration"
             InvoiceEntry.CalcFields("Remaining Amount");
             if (Amount - ChangeAmount > 0) and
                 (not InvoiceEntry.Open or (Amount - ChangeAmount > Round(InvoiceEntry."Remaining Amount", 0.01))) then
-                Error('M-Pesa payment exceeds the remaining balance of invoice %1.', Invoice."No.");
+                Error('POS payment exceeds the remaining balance of invoice %1.', Invoice."No.");
             PaymentMethod.Get(MethodCode);
             PaymentMethod.TestField("Bal. Account No.");
             SourceCodeSetup.Get();
@@ -150,7 +160,7 @@ codeunit 50603 "BreMac POS Sales Integration"
                 PaymentMethod."Bal. Account Type"::"G/L Account":
                     JournalLine.Validate("Bal. Account Type", JournalLine."Bal. Account Type"::"G/L Account");
                 else
-                    Error('The M-Pesa payment method must balance to a bank or G/L account.');
+                    Error('The POS payment method must balance to a bank or G/L account.');
             end;
             JournalLine.Validate("Bal. Account No.", PaymentMethod."Bal. Account No.");
             JournalLine.Validate(Amount, -Amount);
@@ -168,10 +178,10 @@ codeunit 50603 "BreMac POS Sales Integration"
             JournalLine.Validate("Shortcut Dimension 2 Code", Invoice."Shortcut Dimension 2 Code");
             JournalLine."Dimension Set ID" := Invoice."Dimension Set ID";
             JournalLine."Source Code" := SourceCodeSetup."General Journal";
-            JournalLine.Description := CopyStr('POS M-Pesa ' + Receipt, 1, MaxStrLen(JournalLine.Description));
+            JournalLine.Description := CopyStr('POS payment ' + Receipt, 1, MaxStrLen(JournalLine.Description));
             JournalPost.RunWithCheck(JournalLine);
         end;
-        VerifyOrPostMpesaCashRefund(Invoice, Receipt, ChangeAmount, ChangeMethodCode,
+        VerifyOrPostPosCashRefund(Invoice, Receipt, ChangeAmount, ChangeMethodCode,
             GetRequiredDate(Payload, 'postingDate'), AlreadyPosted);
         Result.Add('success', true);
         Result.Add('receiptNumber', Receipt);
@@ -180,7 +190,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         exit(Response);
     end;
 
-    local procedure VerifyOrPostMpesaCashRefund(Invoice: Record "Sales Invoice Header"; Receipt: Code[20]; ChangeAmount: Decimal; MethodCode: Code[10]; PostingDate: Date; AlreadyPosted: Boolean)
+    local procedure VerifyOrPostPosCashRefund(Invoice: Record "Sales Invoice Header"; Receipt: Code[20]; ChangeAmount: Decimal; MethodCode: Code[10]; PostingDate: Date; AlreadyPosted: Boolean)
     var
         RefundEntry: Record "Cust. Ledger Entry";
         PaymentEntry: Record "Cust. Ledger Entry";
@@ -193,26 +203,27 @@ codeunit 50603 "BreMac POS Sales Integration"
         RefundEntry.SetRange("Document No.", Receipt);
         if RefundEntry.FindFirst() then begin
             if RefundEntry.Count() <> 1 then
-                Error('M-Pesa receipt %1 has multiple cash refunds. Reconcile it in BC.', Receipt);
+                Error('POS receipt %1 has multiple cash refunds. Reconcile it in BC.', Receipt);
             RefundEntry.TestField("Customer No.", Invoice."Bill-to Customer No.");
             RefundEntry.TestField("External Document No.", Invoice."No.");
+            RefundEntry.TestField("Payment Method Code", MethodCode);
             RefundEntry.TestField(Reversed, false);
             RefundEntry.CalcFields(Amount, "Remaining Amount");
             if (Round(RefundEntry.Amount - ChangeAmount, 0.01) <> 0) or (Round(RefundEntry."Remaining Amount", 0.01) <> 0) then
-                Error('The existing cash refund for M-Pesa receipt %1 does not match the applied change.', Receipt);
+                Error('The existing cash refund for POS receipt %1 does not match the applied change.', Receipt);
             exit;
         end;
         if ChangeAmount = 0 then
             exit;
         if AlreadyPosted then
-            Error('M-Pesa receipt %1 is already posted without its expected cash refund. Reconcile it in BC.', Receipt);
+            Error('POS receipt %1 is already posted without its expected cash refund. Reconcile it in BC.', Receipt);
         PaymentEntry.SetRange("Document Type", PaymentEntry."Document Type"::Payment);
         PaymentEntry.SetRange("Document No.", Receipt);
         PaymentEntry.SetRange("Customer No.", Invoice."Bill-to Customer No.");
         PaymentEntry.FindFirst();
         PaymentEntry.CalcFields("Remaining Amount");
         if Round(PaymentEntry."Remaining Amount" + ChangeAmount, 0.01) <> 0 then
-            Error('The unapplied M-Pesa receipt balance does not match the cash change. No refund was posted.');
+            Error('The unapplied POS receipt balance does not match the cash change. No refund was posted.');
         PaymentMethod.Get(MethodCode);
         PaymentMethod.TestField("Bal. Account No.");
         SourceCodeSetup.Get();
@@ -240,11 +251,11 @@ codeunit 50603 "BreMac POS Sales Integration"
         JournalLine.Validate("Shortcut Dimension 2 Code", Invoice."Shortcut Dimension 2 Code");
         JournalLine."Dimension Set ID" := Invoice."Dimension Set ID";
         JournalLine."Source Code" := SourceCodeSetup."General Journal";
-        JournalLine.Description := CopyStr('POS M-Pesa cash change ' + Receipt, 1, MaxStrLen(JournalLine.Description));
+        JournalLine.Description := CopyStr('POS cash change ' + Receipt, 1, MaxStrLen(JournalLine.Description));
         JournalPost.RunWithCheck(JournalLine);
         PaymentEntry.CalcFields("Remaining Amount");
         if Round(PaymentEntry."Remaining Amount", 0.01) <> 0 then
-            Error('The M-Pesa cash refund was not fully applied.');
+            Error('The POS cash refund was not fully applied.');
     end;
 
     procedure GetPostedInvoicePdf(InvoiceId: Text): Text

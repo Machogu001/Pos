@@ -55,10 +55,26 @@ For barcode sync, install the ALProject3 extension containing Item field 50190 `
 
 The sales codeunit receives the sale as JSON through the SOAP `PostSaleV4` operation, or `PostSaleV5` for customer branch routing, and atomically creates, releases, and posts a location-aware Sales Order (ship + invoice) in one call. It also exposes `GetPostedInvoicePdf` (report-selection render), `GetPostedInvoicePdfV2` (render a specific report ID), and `GetPostedInvoicePdfV3` (render one of two report IDs depending on the customer's custom boolean `Registered` flag, resolved dynamically on the Customer table). When the sales codeunit web service is configured, POS invoice printing uses these report PDFs. Operations Hub can set a registered-customer report ID (e.g. 50100) and an unregistered-customer report ID (e.g. 50101).
 
+Version **1.9.0.0** adds `ApplyPosPayment` for cash, card, cheque, bank transfer,
+other and all seven custom POS payment modes. The existing automatic-posting
+toggle is now **Automatically post and apply POS payments**; its saved state is
+preserved. Publish this extension and apply
+`2026_12_07_000002_add_bc_pos_payment_methods.php` before activating the POS update.
+Configure a BC Payment Method Code and balancing account for every used mode,
+including **Cash Payment Method Code**. Unmapped modes fail explicitly.
+Advance remains BC-managed and never creates a second receipt of existing funds.
+Change is allocated once against cash, then M-Pesa, then other tender lines.
+The shared journal routine posts/applies the full tender and any cash refund
+atomically, while the original M-Pesa SOAP operations remain compatible.
+Retries reuse the posted invoice and stable payment identifiers and check
+payment/refund methods as well as amounts. Validate the journal entries and
+balances in a BC test company before enabling.
+See [automatic payment setup](../../docs/BUSINESS_CENTRAL.md#automatic-pos-payments).
+
 Version **1.7.0.0** adds `ApplyConfirmedMpesaPayment`. Publish this version before
 activating the matching POS update. In **BC Payment Settings**, enter an existing
 Payment Method Code with its balancing bank or G/L account configured. In
-**section 1: Integration mode**, enable **Automatically post and apply M-Pesa payments**
+**section 1: Integration mode**, enable **Automatically post and apply POS payments**
 (off by default; requires the
 POS auto-post toggle migration). When off, invoices still sync and the saved
 method is retained, but payment posting/application is skipped. Confirmed

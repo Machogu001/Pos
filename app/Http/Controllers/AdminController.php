@@ -40,6 +40,7 @@ class AdminController extends Controller
         ? BusinessCentralLocationMapping::all()->keyBy('pos_location_id')
         : collect();
     $businessCentralBusinessId = (int) ($settings->business_central_business_id ?? 0);
+    $businessCentralPaymentTypes = (new \App\Utils\Util())->payment_types(null, false, $businessCentralBusinessId ?: null);
     $businessCentralSalespeople = Schema::hasTable('business_central_salespeople')
         ? BusinessCentralSalesperson::where('business_id', $businessCentralBusinessId)
             ->where('available_in_bc', true)
@@ -120,7 +121,7 @@ class AdminController extends Controller
             'activeSubscriptions', 'pendingSubscriptions', 'monthlyRevenue',
             'sellPostingAuditSummary', 'accountingBackfillStatus', 'stockCostingBackfillStatus', 'topSellingLowStockAlertStatus',
             'schedulerBusinesses', 'schedulerLocations'
-            , 'businessCentralLocationMappings', 'businessCentralSalespeople', 'businessCentralUsers'
+            , 'businessCentralLocationMappings', 'businessCentralSalespeople', 'businessCentralUsers', 'businessCentralPaymentTypes'
         ));
     }
 
@@ -183,7 +184,7 @@ class AdminController extends Controller
         'activeSubscriptions', 'pendingSubscriptions', 'monthlyRevenue',
         'sellPostingAuditSummary', 'accountingBackfillStatus', 'stockCostingBackfillStatus', 'topSellingLowStockAlertStatus',
         'schedulerBusinesses', 'schedulerLocations'
-        , 'businessCentralLocationMappings', 'businessCentralSalespeople', 'businessCentralUsers'
+        , 'businessCentralLocationMappings', 'businessCentralSalespeople', 'businessCentralUsers', 'businessCentralPaymentTypes'
     ));
 }
 
@@ -977,6 +978,8 @@ class AdminController extends Controller
             'business_central_mpesa_payment_method' => 'nullable|string|max:10',
             'business_central_mpesa_change_payment_method' => 'nullable|string|max:10',
             'business_central_mpesa_auto_post_enabled' => 'nullable|boolean',
+            'business_central_payment_methods' => 'nullable|array:cash,card,cheque,bank_transfer,other,custom_pay_1,custom_pay_2,custom_pay_3,custom_pay_4,custom_pay_5,custom_pay_6,custom_pay_7',
+            'business_central_payment_methods.*' => 'nullable|string|max:10',
             'business_central_invoice_report_id' => 'nullable|integer|min:1|max:2000000000',
             'business_central_unregistered_invoice_report_id' => 'nullable|integer|min:1|max:2000000000',
             'business_central_company_id' => 'nullable|required_if:business_central_enabled,1|string|max:100',
@@ -1133,6 +1136,7 @@ class AdminController extends Controller
             'business_central_mpesa_payment_method',
             'business_central_mpesa_change_payment_method',
             'business_central_mpesa_auto_post_enabled',
+            'business_central_payment_methods',
             'business_central_company_id',
             'business_central_company_name',
             'business_central_location_code',
