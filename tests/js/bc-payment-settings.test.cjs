@@ -54,6 +54,7 @@ test('BC payment settings opens from either setup section and saves through the 
                 return { json: async () => ({ success: true }) };
             };
         });
+
         for (const name of ['openBusinessCentralPaymentSettings', 'openModal', 'navigateBusinessCentralSetup', 'handleModalFormSubmit']) {
             await page.addScriptTag({ content: functionSource(name) });
         }
@@ -85,6 +86,78 @@ test('BC payment settings opens from either setup section and saves through the 
             cashMethod: 'CASH', cardMethod: 'CARD', customMethod: 'CUSTOM7',
         });
         assert.equal(await page.$$('.modal-backdrop').then(backdrops => backdrops.length), 1);
+    } finally {
+        await browser.close();
+    }
+});
+
+test('Load companies works on new setup with entered credentials and preserves selection on errors', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await browser.newPage();
+        const start = template.indexOf('    <div class="modal fade" id="businessCentralModal"');
+        const end = template.indexOf('    <!-- Subscription Enforcement Modal -->', start);
+        await page.setContent(`<html><head><meta name="csrf-token" content="test"></head><body>${withoutBladeValues(template.slice(start, end))}</body></html>`);
+        await page.addStyleTag({ content: '.modal { display: block; }' });
+        const loaderStart = template.indexOf('        async function loadBusinessCentralCompanies(');
+        const loaderEnd = template.indexOf('        function syncBusinessCentralCompanyName(', loaderStart);
+        assert.ok(loaderStart >= 0 && loaderEnd > loaderStart);
+        await page.addScriptTag({ content: withoutBladeValues(template.slice(loaderStart, loaderEnd)) });
+        await page.addScriptTag({ content: functionSource('syncBusinessCentralCompanyName') });
+        await page.evaluate(() => {
+            window.companyRequests = [];
+            window.companyErrors = [];
+            window.addEventListener('error', event => window.companyErrors.push(event.message));
+            window.companyResponse = {
+                success: true,
+                companies: [{ id: 'company-1', label: 'TEST' }, { id: 'company-2', label: 'Main company' }],
+                message: '2 Business Central companies loaded',
+            };
+            window.showToast = () => {};
+            window.fetch = async (url, options) => {
+                window.companyRequests.push({
+                    method: options.method,
+                    apiUrl: options.body.get('business_central_api_url'),
+                    username: options.body.get('business_central_username'),
+                    secret: options.body.get('business_central_secret'),
+                    company: options.body.get('business_central_company_id'),
+                });
+                return { ok: window.companyResponse.success, json: async () => window.companyResponse };
+            };
+            const form = document.getElementById('businessCentralSettingsForm');
+            form.elements.business_central_enabled.checked = true;
+            form.elements.business_central_api_url.value = 'https://bc.test/api/v2.0';
+            form.elements.business_central_auth_type.value = 'basic';
+            form.elements.business_central_username.value = 'new-bc-user';
+            form.elements.business_central_secret.value = 'test-password';
+        });
+        const button = '#bc-setup-services button[onclick="loadBusinessCentralCompanies(this)"]';
+        await page.click(button);
+        await page.waitForFunction(() => window.companyRequests.length > 0 || window.companyErrors.length > 0);
+        assert.deepEqual(await page.evaluate(() => window.companyErrors), []);
+        await page.waitForFunction(() => document.getElementById('businessCentralCompany').options.length === 3);
+        assert.deepEqual(await page.evaluate(() => window.companyRequests[0]), {
+            method: 'POST', apiUrl: 'https://bc.test/api/v2.0',
+            username: 'new-bc-user', secret: 'test-password', company: '',
+        });
+        await page.select('#businessCentralCompany', 'company-1');
+        assert.equal(await page.$eval('#businessCentralCompanyName', input => input.value), 'TEST');
+        await page.click(button);
+        await page.waitForFunction(() => window.companyRequests.length === 2);
+        assert.equal(await page.$eval('#businessCentralCompany', select => select.value), 'company-1');
+        await page.evaluate(() => {
+            window.companyResponse = { success: false, errors: { business_central_secret: ['Enter valid BC credentials.'] } };
+        });
+        await page.click(button);
+        await page.waitForFunction(() => document.getElementById('businessCentralCompanyStatus').textContent === 'Enter valid BC credentials.');
+        assert.equal(await page.$eval('#businessCentralCompany', select => select.value), 'company-1');
+        assert.equal(await page.$eval(button, element => element.disabled), false);
+        await page.evaluate(() => {
+            window.companyResponse = { success: true, companies: [{ id: 'company-3', label: 'Only company' }], message: 'One company loaded' };
+        });
+        await page.click(button);
+        await page.waitForFunction(() => document.getElementById('businessCentralCompany').value === 'company-3');
+        assert.equal(await page.$eval('#businessCentralCompanyName', input => input.value), 'Only company');
     } finally {
         await browser.close();
     }

@@ -20,7 +20,12 @@ The current integration supports one BC company with multiple mapped BC location
 3. Select the standalone **Dynamics 365 Business Central** card.
 4. Enable **Business Central as inventory system of record**.
 5. Select the POS business.
-6. Enter the standard BC API URL and company GUID.
+6. Enter the standard BC API URL and authentication details in **Connection**.
+   In **BC services**, click **Load companies** and select the company by name.
+   You can load companies before saving a new setup; entered credentials are
+   used, or the saved secret if the secret field is blank. A single returned
+   company is selected automatically. An enabled integration cannot be saved
+   until a company is selected.
 7. Enter the BreMac inventory API URL.
 8. Configure authentication.
 9. Enable each POS branch that should synchronize and enter its exact BC location code.
