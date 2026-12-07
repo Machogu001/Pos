@@ -16,6 +16,7 @@
 		$is_rp_enabled = session('business.enable_rp') == 1 ? true : false;
 	@endphp
 	{!! Form::open(['url' => action([\App\Http\Controllers\SellPosController::class, 'update'], [$transaction->id]), 'method' => 'post', 'id' => 'edit_pos_sell_form' ]) !!}
+	@include('sale_pos.partials.supervisor_approval')
 	{{ method_field('PUT') }}
 	<div class="row mb-12">
 		<div class="col-md-12 tw-pt-0 tw-mb-14">
@@ -89,6 +90,7 @@
 @stop
 
 @section('javascript')
+	@include('sale_pos.partials.supervisor_approval_scripts')
 	<script src="{{ asset('js/pos.js?v=' . filemtime(public_path('js/pos.js'))) }}"></script>
 	<script src="{{ asset('js/printer.js?v=' . $asset_v) }}"></script>
 	<script src="{{ asset('js/product.js?v=' . $asset_v) }}"></script>

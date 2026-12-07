@@ -87,6 +87,7 @@
 	{!! Form::hidden("payment[$row_index][checkout_request_id]", $payment_line['checkout_request_id'] ?? '', ['class' => 'checkout_request_id']) !!}
 	{!! Form::hidden("payment[$row_index][mpesa_receipt_number]", $payment_line['mpesa_receipt_number'] ?? '', ['class' => 'mpesa_receipt_number']) !!}
 	{!! Form::hidden("payment[$row_index][mpesa_status]", $payment_line['mpesa_status'] ?? '', ['class' => 'mpesa_status']) !!}
+	{!! Form::hidden("payment[$row_index][mpesa_payment_id]", '', ['class' => 'mpesa_payment_id']) !!}
 	<div class="col-md-12">
 		<div class="form-group">
 			<button type="button" class="btn btn-primary send-mpesa-stk">
@@ -94,6 +95,14 @@
 				@lang('payment.send_stk')
 			</button>
 					<button type="button" class="btn btn-default check-mpesa-status">@lang('payment.check_status')</button>
+					<button type="button" class="btn btn-default find-mpesa-receipt">@lang('payment.c2b_find_receipt')</button>
+					<div class="mpesa-receipt-picker hide" data-url="{{ route('pos.mpesa.receipts') }}">
+						<div class="input-group" style="margin-top:10px;">
+							<input type="text" class="form-control mpesa-receipt-search" placeholder="@lang('payment.c2b_search_placeholder')">
+							<span class="input-group-btn"><button type="button" class="btn btn-default search-mpesa-receipts">@lang('lang_v1.search')</button></span>
+						</div>
+						<div class="mpesa-receipt-results" role="status" aria-live="polite"></div>
+					</div>
 					<button type="button" class="btn btn-info btn-sm mpesa-view-log ml-2">@lang('payment.view_log')</button>
 					<span class="mpesa-status-badge text-muted ml-2"></span>
 		</div>

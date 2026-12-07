@@ -22,6 +22,7 @@ The `BreMacPOS` AL project contains:
 
 - `BreMac POS Inventory Entries` API page (`posInventoryEntries`)
 - `BreMac POS Item Units` API page (`posItemUnits`)
+- `BreMac POS Item Barcodes` API page (`posItemBarcodes`, optional Item field 50190 `Bar Code No`)
 - `BreMac POS Customer Locations` API page (`posCustomerLocations`)
 - `BreMac POS Locations` API page (`posLocations`, including the location's default Global Dimension 1)
 - `BreMac POS Invoice Ledger` API page (`posCustomerInvoiceLedgers`, invoice Customer Ledger Entries with Amount, Remaining Amount, and Open)
@@ -50,7 +51,36 @@ The API pages register automatically when the extension is installed, so they su
 
 The inventory API exposes open Item Ledger Entries with item number, location code, and remaining quantity. POS aggregates those entries by item and mapped location.
 
+For barcode sync, install the ALProject3 extension containing Item field 50190 `Bar Code No` (`Code[100]`) and publish the updated BreMac POS extension before enabling **Sync BC item barcodes** in Operations Hub. The API reads the field dynamically without a hard ALProject3 dependency and reports a configuration error if the field is missing or has the wrong name or type. POS reads the complete barcode collection each sync, separately from standard item deltas; the BC item number remains the POS SKU. The integration account needs the updated `BreMac POS API` permission set. Leave the option off on BC environments that do not have this custom field.
+
 The sales codeunit receives the sale as JSON through the SOAP `PostSaleV4` operation, or `PostSaleV5` for customer branch routing, and atomically creates, releases, and posts a location-aware Sales Order (ship + invoice) in one call. It also exposes `GetPostedInvoicePdf` (report-selection render), `GetPostedInvoicePdfV2` (render a specific report ID), and `GetPostedInvoicePdfV3` (render one of two report IDs depending on the customer's custom boolean `Registered` flag, resolved dynamically on the Customer table). When the sales codeunit web service is configured, POS invoice printing uses these report PDFs. Operations Hub can set a registered-customer report ID (e.g. 50100) and an unregistered-customer report ID (e.g. 50101).
+
+Version **1.7.0.0** adds `ApplyConfirmedMpesaPayment`. Publish this version before
+activating the matching POS update. In **BC Payment Settings**, enter an existing
+Payment Method Code with its balancing bank or G/L account configured. In
+**section 1: Integration mode**, enable **Automatically post and apply M-Pesa payments**
+(off by default; requires the
+POS auto-post toggle migration). When off, invoices still sync and the saved
+method is retained, but payment posting/application is skipped. Confirmed
+POS M-Pesa receipts are posted and applied to their posted sales invoices only
+when BC and this toggle are enabled; prompts, subscriptions and Add Sale credit invoices are not
+payments. The integration user needs standard customer-payment posting rights
+in addition to the updated extension permission set. Only local-currency
+invoices are supported; unsupported overpayment and configuration failures are explicit
+errors. Payment retries verify the receipt/customer/invoice/amount and retain
+the posted invoice. See [the payment configuration guide](../../docs/BUSINESS_CENTRAL.md#confirmed-pos-m-pesa-payments).
+
+Version **1.8.0.0** adds `ApplyConfirmedMpesaPaymentV2` for M-Pesa receipts with
+cash change. Configure the **Cash Change Payment Method Code** with its cash
+balancing account before using overpayments. The codeunit posts the full payment,
+applies the net amount to the invoice, and posts/applies the cash refund in the
+same SOAP operation. Duplicate or reversed entries require reconciliation;
+they never cause replacement payments. Publish this version before the POS
+update, and verify posting/account permissions in a test company.
+For new direct customer receipts, register branch C2B callbacks in POS Business
+Settings. See [receipt and cash-change setup](../../docs/BUSINESS_CENTRAL.md#direct-customer-m-pesa-receipts-and-cash-change).
+
+Version 1.6.1.0 adds the selected `reportId` to PDF responses. Publish it before the matching POS update when report 50163 is configured: POS uses that ID to print only that report on an 80 mm roll, preserving its original scale and refusing to cut off content beyond the roll width. With two configured report IDs, an older extension does not identify which report was selected and POS reports that an extension update is needed. Receipt conversion requires `pdftoppm` and PHP's GD extension. Configure the printer for 80 mm paper, actual size, and no headers or footers. The selected paper length controls pagination; use a continuous-roll or suitably long paper setting to avoid splitting a receipt across pages.
 
 When the Operations Hub toggle **Allocate BC item tracking before posting sales** is enabled, the sale payload carries `allocateItemTracking: true` and the codeunit allocates item tracking for every tracked sales line before posting: open positive item ledger entries at the sale location are consumed first-expiry-first (FEFO), then undated stock in entry order, writing surplus `Reservation Entry` records with the lot, serial, and package numbers of the consumed layers. Items without an Item Tracking Code are skipped, and when the toggle is off (or an older POS omits the property) posting behaves exactly as before. If tracked stock is insufficient, the codeunit raises a clear error and nothing posts.
 

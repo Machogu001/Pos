@@ -32,7 +32,6 @@ class BusinessCentralSalespersonSyncTest extends TestCase
     public function test_it_imports_salespeople_without_creating_pos_users(): void
     {
         $business = $this->configureIntegration();
-
         Http::fake([
             'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)/posSalespeople*' => Http::response('Not Found', 404),
             'https://bc.test/BC240/api/v2.0/companies(company-id)/salespeoplePurchasers*' => Http::response([
@@ -149,6 +148,379 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertFalse(
             app(BusinessCentralSyncService::class)->requiresSuccessfulSaleSyncFor($business->id)
         );
+    }
+
+    public function test_suspended_sales_are_not_posted_or_retried_until_completed(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration',
+        ]);
+        $sale = ($this->createSaleFixture($business))('SUSPENDED-1');
+        $sale->update(['is_suspend' => 1]);
+        $this->assertSame(1, (int) $sale->is_suspend);
+        BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $sale->id)->delete();
+        $this->assertDatabaseMissing('business_central_mappings', [
+            'entity_type' => 'sale', 'local_id' => $sale->id,
+        ]);
+        $service = app(BusinessCentralSyncService::class);
+        Http::fake([
+            'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration' => Http::response(
+                '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<PostSaleV4_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration">'
+                .'<return_value>{"success":true,"id":"posted-id","number":"INV-1"}</return_value>'
+                .'</PostSaleV4_Result></soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']
+            ),
+        ]);
+
+        $this->assertFalse($service->syncSale($sale));
+        $service->queueSale($sale);
+        $this->assertDatabaseMissing('business_central_mappings', [
+            'entity_type' => 'sale', 'local_id' => $sale->id,
+        ]);
+        BusinessCentralMapping::create([
+            'business_id' => $business->id, 'entity_type' => 'sale',
+            'local_id' => $sale->id, 'status' => 'pending',
+        ]);
+        $this->assertSame(0, $service->syncPendingSales());
+        $result = app(\App\Listeners\SyncSaleToBusinessCentral::class)
+            ->handle(new \App\Events\SellCreatedOrModified($sale));
+        $this->assertNull($result['success']);
+        Http::assertNothingSent();
+
+        $sale->update(['is_suspend' => 0]);
+        $this->assertTrue($service->syncSale($sale));
+    }
+
+    public function test_suspended_sale_access_is_limited_to_its_cashier_and_supervisors_at_the_location(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('SUSPENDED-ACCESS');
+        $sale->update(['is_suspend' => 1]);
+        $cashier = User::findOrFail($business->owner_id);
+        $other = User::factory()->create(['business_id' => $business->id]);
+        foreach ([$cashier, $other] as $user) {
+            $user->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('sell.create'));
+            $user->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('location.'.$sale->location_id));
+        }
+        $this->assertTrue($cashier->canAccessSuspendedSale($sale));
+        $this->assertFalse($other->canAccessSuspendedSale($sale));
+        $other->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('pos.approve_removal'));
+        $this->assertTrue($other->canAccessSuspendedSale($sale));
+        $other->revokePermissionTo('pos.approve_removal');
+        $other->update(['is_pos_supervisor' => true]);
+        $this->assertTrue($other->canAccessSuspendedSale($sale));
+        $other->revokePermissionTo('location.'.$sale->location_id);
+        $this->assertFalse($other->fresh()->canAccessSuspendedSale($sale));
+    }
+
+    public function test_supervisor_approval_checks_credentials_permissions_and_location(): void
+    {
+        $business = $this->configureIntegration();
+        $business->update(['pos_settings' => json_encode(['require_pos_supervisor' => 1])]);
+        $sale = ($this->createSaleFixture($business))('SUPERVISOR-APPROVAL');
+        $sale->update(['is_suspend' => 1, 'is_direct_sale' => 0]);
+        $cashier = User::findOrFail($business->owner_id);
+        $supervisor = User::factory()->create([
+            'business_id' => $business->id, 'username' => 'supervisor-test',
+            'password' => bcrypt('test-password'), 'status' => 'active', 'allow_login' => 1,
+        ]);
+        foreach ([$cashier, $supervisor] as $user) {
+            $user->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('location.'.$sale->location_id));
+        }
+
+        $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('sell.create'));
+        $supervisor->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('pos.approve_removal'));
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-pos-supervisor-approval', [\App\Http\Controllers\PosSupervisorApprovalController::class, 'store']
+        );
+        $session = ['user.business_id' => $business->id, 'user.id' => $cashier->id];
+        $input = [
+            'password' => 'wrong-password', 'action' => 'remove_line',
+            'transaction_id' => $sale->id, 'line_id' => $sale->sell_lines->first()->id,
+            'location_id' => $sale->location_id,
+        ];
+        $this->actingAs($cashier)->withSession($session)->postJson('http://localhost/test-pos-supervisor-approval', $input)
+            ->assertUnprocessable();
+        $input['password'] = 'test-password';
+        $supervisor->revokePermissionTo('pos.approve_removal');
+        $this->actingAs($cashier)->withSession($session)->postJson('http://localhost/test-pos-supervisor-approval', $input)
+            ->assertUnprocessable();
+        $supervisor->givePermissionTo('pos.approve_removal');
+        $supervisor->revokePermissionTo('location.'.$sale->location_id);
+        $this->actingAs($cashier)->withSession($session)->postJson('http://localhost/test-pos-supervisor-approval', $input)
+            ->assertUnprocessable();
+        $supervisor->givePermissionTo('location.'.$sale->location_id);
+        $response = $this->actingAs($cashier)->withSession($session)->postJson('http://localhost/test-pos-supervisor-approval', $input)
+            ->assertOk()->assertJsonPath('success', true);
+        $token = $response->json('token');
+        $this->assertIsString($token);
+        $this->assertSame($sale->id, session('pos_line_approvals.'.$token.'.sale_id'));
+        $this->assertSame($cashier->id, session('pos_line_approvals.'.$token.'.cashier_id'));
+        $supervisor->revokePermissionTo('pos.approve_removal');
+        $supervisor->update(['is_pos_supervisor' => true, 'pos_supervisor_pin' => bcrypt('123456')]);
+        $input['password'] = '123456';
+        $this->actingAs($cashier)->withSession($session)
+            ->postJson('http://localhost/test-pos-supervisor-approval', $input)->assertOk();
+        $supervisor->update(['is_pos_supervisor' => false]);
+        $this->actingAs($cashier)->withSession($session)
+            ->postJson('http://localhost/test-pos-supervisor-approval', $input)->assertUnprocessable();
+        $supervisor->update(['is_pos_supervisor' => true]);
+        $duplicate = User::factory()->create([
+            'business_id' => $business->id, 'status' => 'active', 'allow_login' => 1,
+            'is_pos_supervisor' => true, 'pos_supervisor_pin' => bcrypt('123456'),
+        ]);
+        $duplicate->givePermissionTo('location.'.$sale->location_id);
+        $this->actingAs($cashier)->withSession($session)
+            ->postJson('http://localhost/test-pos-supervisor-approval', $input)
+            ->assertUnprocessable()->assertJson(['message' => __('lang_v1.pos_supervisor_ambiguous')]);
+        $duplicate->update(['is_pos_supervisor' => false]);
+
+        $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('sell.delete'));
+        $util = \Mockery::mock(\App\Utils\TransactionUtil::class)->makePartial();
+        $util->shouldReceive('deleteSale')->twice()->andReturn(['success' => true]);
+        $this->app->instance(\App\Utils\TransactionUtil::class, $util);
+        \Illuminate\Support\Facades\Route::middleware('web')->delete(
+            '/test-pos-approved-delete/{id}', [\App\Http\Controllers\SellPosController::class, 'destroy']
+        );
+        $deleteUrl = 'http://localhost/test-pos-approved-delete/'.$sale->id;
+        $headers = ['X-Requested-With' => 'XMLHttpRequest'];
+        $this->actingAs($cashier)->withSession($session)
+            ->deleteJson($deleteUrl, ['supervisor_approval' => $token], $headers)->assertForbidden();
+        $business->update(['pos_settings' => json_encode(['require_pos_supervisor' => 0])]);
+        $this->actingAs($cashier)->withSession($session)
+            ->deleteJson($deleteUrl, [], $headers)->assertOk()->assertJson(['success' => true]);
+        $business->update(['pos_settings' => json_encode(['require_pos_supervisor' => 1])]);
+        $input['action'] = 'cancel';
+        $input['line_id'] = null;
+        $cancelToken = $this->actingAs($cashier)->withSession($session)
+            ->postJson('http://localhost/test-pos-supervisor-approval', $input)->assertOk()->json('token');
+        $this->actingAs($cashier)->withSession($session)
+            ->deleteJson($deleteUrl, ['supervisor_approval' => $cancelToken], $headers)
+            ->assertOk()->assertJson(['success' => true]);
+        $this->assertNull(session('pos_line_approvals.'.$cancelToken));
+        BusinessCentralMapping::updateOrCreate([
+            'business_id' => $business->id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+        ], ['status' => 'synced']);
+        \Illuminate\Support\Facades\Route::middleware('web')->put(
+            '/test-pos-posted-update/{id}', [\App\Http\Controllers\SellPosController::class, 'update']
+        );
+        $this->actingAs($cashier)->withSession($session)
+            ->putJson('http://localhost/test-pos-posted-update/'.$sale->id, [])
+            ->assertOk()->assertJson(['success' => 0, 'msg' => __('lang_v1.pos_suspended_already_in_bc')]);
+        $this->actingAs($cashier)->withSession($session)
+            ->deleteJson($deleteUrl, [], $headers)->assertStatus(409)
+            ->assertJson(['msg' => __('lang_v1.pos_suspended_already_in_bc')]);
+    }
+
+    public function test_failed_supervisor_credentials_are_rate_limited(): void
+    {
+        $business = $this->configureIntegration();
+        $this->assertFalse($business->requiresPosSupervisor());
+        $sale = ($this->createSaleFixture($business))('SUPERVISOR-RATE');
+        $cashier = User::findOrFail($business->owner_id);
+        foreach (['sell.create', 'location.'.$sale->location_id] as $permission) {
+            $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($permission));
+        }
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-pos-supervisor-rate', [\App\Http\Controllers\PosSupervisorApprovalController::class, 'store']
+        );
+        $this->actingAs($cashier)->withSession(['user.business_id' => $business->id, 'user.id' => $cashier->id]);
+        $input = ['password' => 'invalid', 'action' => 'cancel', 'location_id' => $sale->location_id];
+        for ($i = 0; $i < 5; $i++) {
+            $this->postJson('http://localhost/test-pos-supervisor-rate', $input)->assertUnprocessable();
+        }
+        $this->postJson('http://localhost/test-pos-supervisor-rate', $input)
+            ->assertStatus(429)->assertJson(['message' => __('lang_v1.pos_supervisor_rate_limited')]);
+        \Illuminate\Support\Facades\RateLimiter::clear('pos-supervisor:'.$business->id.':'.$cashier->id);
+    }
+
+    public function test_suspended_sales_list_shows_own_sales_or_all_for_supervisors(): void
+    {
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $own = $makeSale('OWN-SUSPENDED');
+        $other = $makeSale('OTHER-SUSPENDED');
+        $completed = $makeSale('OTHER-COMPLETED');
+        $cashier = User::findOrFail($business->owner_id);
+        $otherUser = User::factory()->create(['business_id' => $business->id]);
+        $own->update(['is_suspend' => 1, 'is_direct_sale' => 0]);
+        $other->update(['is_suspend' => 1, 'is_direct_sale' => 0, 'created_by' => $otherUser->id]);
+        $completed->update(['is_suspend' => 0, 'created_by' => $otherUser->id]);
+        foreach (['sell.create', 'sell.delete', 'direct_sell.view', 'location.'.$own->location_id] as $permission) {
+            $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($permission));
+        }
+        $util = \Mockery::mock(\App\Utils\TransactionUtil::class)->makePartial();
+        $util->shouldReceive('isModuleEnabled')->andReturn(false);
+        $util->shouldReceive('getListSells')->andReturnUsing(function ($businessId) {
+            return Transaction::leftJoin('contacts', 'transactions.contact_id', '=', 'contacts.id')
+                ->where('transactions.business_id', $businessId)->where('transactions.type', 'sell')
+                ->select('transactions.id', 'transactions.invoice_no', 'transactions.invoice_no as invoice_no_text', 'transactions.transaction_date',
+                    'transactions.final_total', 'transactions.type', 'contacts.name');
+        });
+        $this->app->instance(\App\Utils\TransactionUtil::class, $util);
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class)->makePartial();
+        $module->shouldReceive('isModuleInstalled')->andReturn(false);
+        $module->shouldReceive('isModuleEnabled')->andReturn(false);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-pos-suspended-list', [\App\Http\Controllers\SellController::class, 'index']
+        );
+        $session = ['user.business_id' => $business->id, 'user.id' => $cashier->id];
+        $url = 'http://localhost/test-pos-suspended-list?suspended=1';
+        $headers = ['X-Requested-With' => 'XMLHttpRequest'];
+        $this->actingAs($cashier)->withSession($session)->get($url, $headers)
+            ->assertOk()->assertSee('OWN-SUSPENDED')->assertDontSee('OTHER-SUSPENDED')
+            ->assertSee(__('sale.edit_sale'));
+        $this->actingAs($cashier)->withSession($session)->get('http://localhost/test-pos-suspended-list', $headers)
+            ->assertOk()->assertSee('OWN-SUSPENDED')->assertDontSee('OTHER-SUSPENDED')->assertSee('OTHER-COMPLETED');
+        $business->update(['pos_settings' => json_encode(['require_pos_supervisor' => 1])]);
+        $response = $this->actingAs($cashier)->withSession($session)->get('http://localhost/test-pos-suspended-list', $headers)->assertOk();
+        $actions = collect($response->json('data'))->firstWhere('invoice_no_text', 'OWN-SUSPENDED')['action'];
+        $this->assertStringContainsString('class="delete-sale is_suspended"', $actions);
+        $this->assertStringContainsString('data-supervisor-required="1"', $actions);
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-pos-suspended-show/{id}', [\App\Http\Controllers\SellController::class, 'show']
+        );
+        $this->actingAs($cashier)->withSession($session)
+            ->get('http://localhost/test-pos-suspended-show/'.$other->id)->assertForbidden();
+        $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('pos.approve_removal'));
+        $this->actingAs($cashier)->withSession($session)->get($url, $headers)
+            ->assertOk()->assertSee('OWN-SUSPENDED')->assertSee('OTHER-SUSPENDED');
+        $this->actingAs($cashier)->withSession($session)->get('http://localhost/test-pos-suspended-list', $headers)
+            ->assertOk()->assertSee('OTHER-SUSPENDED')->assertSee('OTHER-COMPLETED');
+        $cashier->revokePermissionTo('pos.approve_removal');
+        $cashier->update(['is_pos_supervisor' => true]);
+        $this->actingAs($cashier->fresh())->withSession($session)->get($url, $headers)
+            ->assertOk()->assertSee('OTHER-SUSPENDED');
+    }
+
+    public function test_saved_pos_line_cannot_be_removed_without_a_matching_supervisor_approval(): void
+    {
+        $business = $this->configureIntegration();
+        $business->update(['pos_settings' => json_encode(['require_pos_supervisor' => 1])]);
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $sale = ($this->createSaleFixture($business))('SUPERVISOR-REMOVAL');
+        $sale->update(['is_suspend' => 1, 'is_direct_sale' => 0]);
+        $firstLine = $sale->sell_lines->first();
+        $firstLine->product->update(['enable_stock' => false]);
+        $secondLine = $firstLine->replicate();
+        $secondLine->save();
+        $cashier = User::findOrFail($business->owner_id);
+        foreach (['sell.create', 'location.'.$sale->location_id] as $permission) {
+            $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($permission));
+        }
+        \App\CashRegister::create([
+            'business_id' => $business->id, 'user_id' => $cashier->id,
+            'location_id' => $sale->location_id, 'status' => 'open',
+        ]);
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class)->makePartial();
+        $module->shouldReceive('isModuleEnabled')->andReturn(false);
+        $module->shouldReceive('getModuleData')->andReturn([]);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+        \Illuminate\Support\Facades\Route::middleware('web')->put(
+            '/test-pos-approved-update/{id}', [\App\Http\Controllers\SellPosController::class, 'update']
+        );
+        $input = [
+            'status' => 'final', 'is_suspend' => 1, 'contact_id' => $sale->contact_id,
+            'location_id' => $sale->location_id, 'discount_type' => 'fixed', 'discount_amount' => 0,
+            'tax_rate_id' => null, 'final_total' => 15,
+            'products' => [[
+                'transaction_sell_lines_id' => $firstLine->id, 'product_id' => $firstLine->product_id,
+                'variation_id' => $firstLine->variation_id, 'quantity' => 1, 'unit_price' => 15,
+                'unit_price_inc_tax' => 15, 'line_discount_type' => 'fixed', 'line_discount_amount' => 0,
+                'item_tax' => 0, 'tax_id' => null, 'enable_stock' => 0, 'product_type' => 'single',
+                'product_unit_id' => $firstLine->product->unit_id,
+            ]],
+        ];
+        $session = [
+            'user.business_id' => $business->id, 'user.id' => $cashier->id,
+            'business.accounting_method' => 'fifo',
+            'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
+        ];
+        $url = 'http://localhost/test-pos-approved-update/'.$sale->id;
+        $this->actingAs($cashier)->withSession($session)->putJson($url, $input)
+            ->assertOk()->assertJson(['success' => 0, 'msg' => __('lang_v1.pos_supervisor_required')]);
+        $this->assertDatabaseHas('transaction_sell_lines', ['id' => $secondLine->id]);
+        $input['pos_line_approvals'] = [$secondLine->id => 'approval-token'];
+        $session['pos_line_approvals'] = ['approval-token' => [
+            'cashier_id' => $cashier->id, 'sale_id' => $sale->id,
+            'line_id' => $firstLine->id, 'action' => 'remove_line',
+            'expires_at' => now()->addMinutes(15)->timestamp,
+        ]];
+        $this->actingAs($cashier)->withSession($session)->putJson($url, $input)
+            ->assertOk()->assertJson(['success' => 0, 'msg' => __('lang_v1.pos_supervisor_required')]);
+        $this->assertDatabaseHas('transaction_sell_lines', ['id' => $secondLine->id]);
+
+        $notification = \Mockery::mock(\App\Utils\NotificationUtil::class);
+        $notification->shouldReceive('autoSendNotification')->andReturn(null);
+        $this->app->instance(\App\Utils\NotificationUtil::class, $notification);
+        $audit = \Mockery::mock(\App\Services\SellPostingAuditService::class);
+        $audit->shouldReceive('reconcileTransaction')->andReturn([]);
+        $this->app->instance(\App\Services\SellPostingAuditService::class, $audit);
+        $session['pos_line_approvals']['approval-token']['line_id'] = $secondLine->id;
+        $this->actingAs($cashier)->withSession($session)->putJson($url, $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $this->assertDatabaseMissing('transaction_sell_lines', ['id' => $secondLine->id]);
+        $this->assertNull(session('pos_line_approvals.approval-token'));
+        $thirdLine = $firstLine->replicate();
+        $thirdLine->save();
+        $business->update(['pos_settings' => json_encode(['require_pos_supervisor' => 0])]);
+        unset($input['pos_line_approvals']);
+        $this->actingAs($cashier)->withSession($session)->putJson($url, $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $this->assertDatabaseMissing('transaction_sell_lines', ['id' => $thirdLine->id]);
+
+        \App\MpesaPayment::create([
+            'business_id' => $business->id, 'user_id' => $cashier->id, 'phone_number' => '254712345678',
+            'amount' => 15, 'account_reference' => 'BRANCH-PAYMENT', 'checkout_request_id' => 'BRANCH-CHECKOUT',
+            'payment_type' => 'sell', 'transaction_status' => 'paid', 'pos_location_id' => $sale->location_id + 100,
+        ]);
+        $input['is_suspend'] = 0;
+        $input['payment'] = [[
+            'method' => 'mpesa', 'amount' => 15, 'mpesa_phone' => '0712345678',
+            'checkout_request_id' => 'BRANCH-CHECKOUT',
+        ]];
+        // Production uses VARCHAR and MySQL's IF function for register totals.
+        DB::statement('PRAGMA ignore_check_constraints = ON');
+        DB::connection()->getPdo()->sqliteCreateFunction('IF', fn ($condition, $yes, $no) => $condition ? $yes : $no, 3);
+        try {
+            $this->actingAs($cashier)->withSession($session)->putJson($url, $input)
+                ->assertOk()->assertJson(['success' => 0, 'msg' => __('payment.pos_mpesa_wrong_branch')]);
+            $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('sell.payments'));
+            $sale->update(['is_direct_sale' => 1]);
+            $this->actingAs($cashier->fresh())->withSession($session)->from('http://localhost/sells')
+                ->put($url, $input)->assertRedirect('http://localhost/sells')
+                ->assertSessionHas('status', ['success' => 0, 'msg' => __('payment.pos_mpesa_wrong_branch')]);
+            $sale->update(['is_direct_sale' => 0]);
+        } finally {
+            DB::statement('PRAGMA ignore_check_constraints = OFF');
+        }
+        $this->assertTrue((bool) $sale->fresh()->is_suspend);
+        $this->assertNull(\App\MpesaPayment::where('checkout_request_id', 'BRANCH-CHECKOUT')->first()->consumed_by_transaction_id);
+        unset($input['payment']);
+
+        AdminSetting::first()->update([
+            'business_central_enabled' => true,
+            'business_central_require_sale_sync' => true,
+            'business_central_sales_codeunit_url' => 'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration',
+        ]);
+        BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $sale->id)->delete();
+        Http::fake([
+            'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration' => Http::response(
+                '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<soap:Fault><faultstring>BC rejected completion</faultstring></soap:Fault>'
+                .'</soap:Body></soap:Envelope>', 500, ['Content-Type' => 'text/xml']
+            ),
+        ]);
+        unset($input['pos_line_approvals']);
+        $input['is_suspend'] = 0;
+        $input['is_credit_sale'] = 1;
+        $response = $this->actingAs($cashier)->withSession($session)->putJson($url, $input)
+            ->assertOk()->assertJson(['success' => 0, 'integration' => 'business_central']);
+        $this->assertStringContainsString('BC rejected completion', $response->json('msg'));
+        $this->assertTrue((bool) $sale->fresh()->is_suspend);
+        Http::assertSentCount(1);
     }
 
     public function test_customer_sync_never_overwrites_the_default_walk_in_customer(): void
@@ -349,6 +721,37 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $line->refresh();
         $this->assertSame(12.0, $line->quantity);
         $this->assertSame(8.0, $line->quantity_remaining);
+    }
+
+    public function test_inventory_sync_preserves_suspended_sale_reservations(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('STOCK-SUSPEND');
+        $sale->update(['is_suspend' => 1]);
+        $line = $sale->sell_lines->first();
+        $line->update(['quantity' => 3, 'bonus_quantity' => 1]);
+        BusinessCentralMapping::create([
+            'business_id' => $business->id, 'entity_type' => 'product', 'local_id' => $line->product_id,
+            'bc_number' => 'ITM00038', 'status' => 'synced',
+        ]);
+        BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $sale->id)->delete();
+        AdminSetting::first()->update(['business_central_inventory_url' => 'https://bc.test/odata/inventory']);
+        Http::fake(['https://bc.test/odata/inventory*' => Http::response([
+            'value' => [['itemNumber' => 'ITM00038', 'locationCode' => 'HQ', 'remainingQuantity' => 10]],
+        ])]);
+        $service = app(BusinessCentralSyncService::class);
+        $service->syncInventory();
+        $this->assertDatabaseHas('variation_location_details', [
+            'variation_id' => $line->variation_id, 'location_id' => $sale->location_id, 'qty_available' => 6,
+        ]);
+        BusinessCentralMapping::create([
+            'business_id' => $business->id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+            'status' => 'synced', 'bc_id' => 'previously-posted',
+        ]);
+        $service->syncInventory();
+        $this->assertDatabaseHas('variation_location_details', [
+            'variation_id' => $line->variation_id, 'location_id' => $sale->location_id, 'qty_available' => 10,
+        ]);
     }
 
     public function test_it_imports_bc_vendors_as_pos_suppliers(): void
@@ -657,6 +1060,150 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertSame(100.0, $subUnits[$wholesaleUnit->id]['multiplier']);
     }
 
+    public function test_barcode_sync_reconciles_changes_and_rejects_bad_bc_data(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('BARCODE-FIXTURE');
+        $product = $sale->sell_lines()->firstOrFail()->product;
+        BusinessCentralMapping::create([
+            'business_id' => $business->id,
+            'entity_type' => 'product',
+            'local_id' => $product->id,
+            'bc_number' => 'ITM00038',
+            'status' => 'synced',
+        ]);
+        AdminSetting::first()->update(['business_central_item_barcodes_enabled' => true]);
+        $rows = [['id' => 'item-id', 'number' => 'ITM00038', 'barCodeNo' => '000123']];
+        Http::fake([
+            'https://bc.test/BC240/api/v2.0/companies(company-id)/items*' => Http::response(['value' => []]),
+            'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)/posItemBarcodes*' => function () use (&$rows) {
+                return Http::response(['value' => $rows]);
+            },
+        ]);
+        $service = app(BusinessCentralSyncService::class);
+        $this->assertSame(0, $service->syncItems());
+        $this->assertSame('000123', $product->fresh()->bc_barcode);
+        $this->assertSame('ITM00038', $product->fresh()->sku);
+        $this->assertSame('ITM00038', $product->variations()->first()->sub_sku);
+
+        $rows[0]['barCodeNo'] = '000456';
+        $service->syncItems();
+        $this->assertSame('000456', $product->fresh()->bc_barcode);
+        $rows[0]['barCodeNo'] = '';
+        $service->syncItems();
+        $this->assertNull($product->fresh()->bc_barcode);
+
+        $rows = [
+            ['number' => 'ITM00038', 'barCodeNo' => 'DUPLICATE'],
+            ['number' => 'ITM00039', 'barCodeNo' => 'duplicate'],
+        ];
+        try {
+            $service->syncItems();
+            $this->fail('Duplicate BC barcodes must fail synchronization.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('Duplicate Business Central barcode', $exception->getMessage());
+        }
+        $this->assertNull($product->fresh()->bc_barcode);
+        $rows = [['number' => 'ITM00038']];
+        try {
+            $service->syncItems();
+            $this->fail('Missing barcode field must fail synchronization.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('invalid item barcode', $exception->getMessage());
+        }
+    }
+
+    public function test_new_bc_items_receive_barcode_and_an_unavailable_endpoint_fails_without_erasing_it(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update(['business_central_item_barcodes_enabled' => true]);
+        $endpointAvailable = true;
+        Http::fake([
+            'https://bc.test/BC240/api/v2.0/companies(company-id)/items*' => Http::response([
+                'value' => [[
+                    'id' => 'bc-item-id', 'number' => 'ITEM1', 'displayName' => 'Item 1',
+                    'baseUnitOfMeasureCode' => 'PCS', 'unitPrice' => 10, 'unitCost' => 5, 'blocked' => false,
+                ]],
+            ]),
+            'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)/posItemUnits*' => Http::response(['value' => []]),
+            'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)/posItemBarcodes*' => function () use (&$endpointAvailable) {
+                return $endpointAvailable
+                    ? Http::response(['value' => [['id' => 'bc-item-id', 'number' => 'ITEM1', 'barCodeNo' => '000123']]])
+                    : Http::response('Not Found', 404);
+            },
+        ]);
+        $service = app(BusinessCentralSyncService::class);
+        $this->assertSame(1, $service->syncItems());
+        $product = Product::where('business_id', $business->id)->where('sku', 'ITEM1')->firstOrFail();
+        $this->assertSame('000123', $product->bc_barcode);
+        $this->assertSame('ITEM1', $product->variations()->first()->sub_sku);
+
+        $endpointAvailable = false;
+        try {
+            $service->syncItems();
+            $this->fail('A missing barcode endpoint must fail synchronization.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('posItemBarcodes', $exception->getMessage());
+        }
+        $this->assertSame('000123', $product->fresh()->bc_barcode);
+    }
+
+    public function test_scanned_bc_barcode_respects_conflicts_business_location_and_opt_in(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('SCAN-FIXTURE');
+        $line = $sale->sell_lines()->firstOrFail();
+        $product = $line->product;
+        $product->update(['bc_barcode' => '000123']);
+        $product->product_locations()->attach($sale->location_id);
+        $owner = User::findOrFail($business->owner_id);
+        AdminSetting::first()->update(['business_central_item_barcodes_enabled' => true]);
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-bc-barcode-search',
+            [\App\Http\Controllers\ProductController::class, 'getProducts']
+        );
+        $this->actingAs($owner)->withSession([
+            'user.business_id' => $business->id,
+            'business' => ['quantity_precision' => 2],
+            'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
+        ])->withHeaders(['X-Requested-With' => 'XMLHttpRequest']);
+        $url = 'http://localhost/test-bc-barcode-search?bc_barcode_lookup=1&term=000123&location_id='.$sale->location_id;
+        $this->getJson($url)->assertStatus(403);
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('access_all_locations'));
+        $this->getJson($url)->assertOk()->assertJsonPath('found', true)
+            ->assertJsonPath('item.variation_id', $line->variation_id);
+        $this->getJson(str_replace('000123', '123', $url))->assertOk()->assertJsonPath('found', false);
+        $searchUrl = 'http://localhost/test-bc-barcode-search?term=000123&location_id='.$sale->location_id.'&search_fields[]=name&search_fields[]=sku&not_for_selling=0';
+        $this->getJson($searchUrl)->assertOk()->assertJsonPath('0.variation_id', $line->variation_id);
+
+        $conflict = Product::create([
+            'business_id' => $business->id, 'unit_id' => $product->unit_id,
+            'name' => 'Conflicting SKU', 'sku' => '000123', 'type' => 'single',
+            'tax_type' => 'exclusive', 'barcode_type' => 'C128', 'created_by' => $business->owner_id,
+        ]);
+        $this->getJson($url)->assertStatus(409);
+        $conflict->update(['sku' => 'OTHER', 'bc_barcode' => '000123']);
+        $this->getJson($url)->assertStatus(409);
+        $conflict->update(['bc_barcode' => null]);
+        $conflictVariation = ProductVariation::create([
+            'product_id' => $conflict->id, 'name' => 'DUMMY', 'is_dummy' => true,
+        ]);
+        Variation::create([
+            'product_id' => $conflict->id, 'product_variation_id' => $conflictVariation->id,
+            'name' => 'DUMMY', 'sub_sku' => '000123',
+            'default_purchase_price' => 1, 'dpp_inc_tax' => 1,
+            'default_sell_price' => 1, 'sell_price_inc_tax' => 1,
+        ]);
+        $this->getJson($url)->assertStatus(409);
+        $conflict->variations()->update(['sub_sku' => 'OTHER']);
+        $product->product_locations()->detach($sale->location_id);
+        $this->getJson($url)->assertStatus(422);
+        AdminSetting::first()->update(['business_central_item_barcodes_enabled' => false]);
+        $this->getJson($url)->assertOk()->assertJsonPath('found', false);
+        $product->product_locations()->attach($sale->location_id);
+        $this->getJson($searchUrl)->assertOk()->assertExactJson([]);
+    }
+
     public function test_sale_pages_prefer_available_units_and_keep_the_base_price(): void
     {
         $business = $this->configureIntegration();
@@ -768,6 +1315,83 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertStringContainsString('value="'.$baseUnit->id.'"', $fallback);
     }
 
+    public function test_pos_product_row_reports_zero_stock_without_masking_missing_products(): void
+    {
+        DB::connection()->getPdo()->sqliteCreateFunction('IF', fn ($condition, $yes, $no) => $condition ? $yes : $no, 3);
+        DB::connection()->getPdo()->sqliteCreateFunction('CONCAT', fn (...$parts) => implode('', $parts));
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('STOCK-FIXTURE');
+        $line = $sale->sell_lines()->firstOrFail();
+        $owner = User::findOrFail($business->owner_id);
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('access_all_locations'));
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-pos-stock-row/{variation_id}/{location_id}',
+            [\App\Http\Controllers\SellPosController::class, 'getProductRow']
+        );
+        $this->actingAs($owner)->withSession([
+            'user.business_id' => $business->id,
+            'business' => ['common_settings' => [], 'quantity_precision' => 2],
+            'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
+        ]);
+        $url = 'http://localhost/test-pos-stock-row/'.$line->variation_id.'/'.$sale->location_id;
+        $message = __('lang_v1.item_out_of_stock').'. '
+            .__('validation.custom-messages.quantity_not_available', ['qty' => '0.00', 'unit' => 'PCS']);
+
+        $this->getJson($url.'?product_row=0')
+            ->assertOk()->assertJson(['success' => false, 'msg' => $message]);
+
+        $stock = \App\VariationLocationDetails::create([
+            'product_id' => $line->product_id,
+            'product_variation_id' => $line->variations->product_variation_id,
+            'variation_id' => $line->variation_id,
+            'location_id' => $sale->location_id,
+            'qty_available' => 0,
+        ]);
+        $this->getJson($url.'?product_row=0')
+            ->assertOk()->assertJson(['success' => false, 'msg' => $message]);
+
+        $main = DB::table('business_locations')->where('id', $sale->location_id)->first();
+        $otherId = DB::table('business_locations')->insertGetId([
+            'business_id' => $business->id, 'name' => 'Other branch', 'country' => 'Kenya',
+            'state' => 'Nairobi', 'city' => 'Nairobi', 'zip_code' => '00100',
+            'invoice_scheme_id' => $main->invoice_scheme_id, 'invoice_layout_id' => $main->invoice_layout_id,
+            'is_active' => true,
+        ]);
+        \App\VariationLocationDetails::create([
+            'product_id' => $line->product_id,
+            'product_variation_id' => $line->variations->product_variation_id,
+            'variation_id' => $line->variation_id,
+            'location_id' => $otherId,
+            'qty_available' => 5,
+        ]);
+        $this->getJson($url.'?product_row=0')
+            ->assertOk()->assertJson(['success' => false, 'msg' => $message]);
+        $this->getJson('http://localhost/test-pos-stock-row/'.$line->variation_id.'/'.$otherId.'?product_row=0')
+            ->assertOk()->assertJson(['success' => true]);
+
+        $stock->update(['qty_available' => -2]);
+        $this->getJson($url.'?product_row=0')->assertOk()->assertJson([
+            'success' => false,
+            'msg' => __('lang_v1.item_out_of_stock').'. '
+                .__('validation.custom-messages.quantity_not_available', ['qty' => '-2.00', 'unit' => 'PCS']),
+        ]);
+        $stock->update(['qty_available' => 0]);
+
+        $this->getJson('http://localhost/test-pos-stock-row/999999/'.$sale->location_id.'?product_row=0')
+            ->assertOk()->assertJson(['success' => false, 'msg' => __('lang_v1.some_error_in_input_field')]);
+        $this->getJson('http://localhost/test-pos-stock-row/'.$line->variation_id.'/999999?product_row=0')
+            ->assertOk()->assertJson(['success' => false, 'msg' => __('lang_v1.some_error_in_input_field')]);
+
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $this->getJson($url.'?product_row=0')
+            ->assertOk()->assertJson(['success' => false, 'msg' => $message]);
+        $this->getJson($url.'?product_row=0&is_draft=true')
+            ->assertOk()->assertJson(['success' => true]);
+        $business->update(['pos_settings' => json_encode(['allow_overselling' => 1])]);
+        $this->getJson($url.'?product_row=0')
+            ->assertOk()->assertJson(['success' => true]);
+    }
+
     public function test_unit_settings_save_page_defaults_and_reject_units_from_another_business(): void
     {
         $business = $this->configureIntegration();
@@ -824,10 +1448,19 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->post('http://localhost/test-business-settings', [
             'on_product_expiry' => 'stop_selling',
             'stop_selling_before' => 0,
+            'pos_settings' => ['require_pos_supervisor' => 1],
+            'custom_labels' => [],
+            'common_settings' => ['enable_product_warranty' => 1],
+        ])->assertSessionHas('status.success', 1);
+        $this->assertTrue($business->fresh()->requiresPosSupervisor());
+        $this->post('http://localhost/test-business-settings', [
+            'on_product_expiry' => 'stop_selling',
+            'stop_selling_before' => 0,
             'pos_settings' => [],
             'custom_labels' => [],
             'common_settings' => ['enable_product_warranty' => 1],
         ])->assertSessionHas('status.success', 1);
+        $this->assertFalse($business->fresh()->requiresPosSupervisor());
         $settings = $business->fresh()->common_settings;
         $this->assertSame($wholesaleUnit->id, $settings['default_direct_sale_unit_id']);
         $this->assertSame($baseUnit->id, $settings['default_pos_sale_unit_id']);
@@ -940,6 +1573,147 @@ class BusinessCentralSalespersonSyncTest extends TestCase
                 && str_contains($request->body(), '<unregisteredReportId>50101</unregisteredReportId>')
                 && $request->header('SOAPAction')[0] === 'urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration:GetPostedInvoicePdfV3';
         });
+    }
+
+    public function test_thermal_receipt_keeps_80mm_width_and_rejects_content_outside_the_roll(): void
+    {
+        $controller = app(\App\Http\Controllers\SellPosController::class);
+        $render = new \ReflectionMethod($controller, 'businessCentralThermalReceiptHtml');
+        $render->setAccessible(true);
+        $page = tempnam(sys_get_temp_dir(), 'bc-receipt-test');
+        try {
+            $image = imagecreatetruecolor(1241, 1754);
+            $white = imagecolorallocate($image, 255, 255, 255);
+            $black = imagecolorallocate($image, 0, 0, 0);
+            imagefill($image, 0, 0, $white);
+            imagefilledrectangle($image, 24, 120, 400, 699, $black);
+            imagepng($image, $page);
+            imagedestroy($image);
+
+            $html = $render->invoke($controller, [$page]);
+            $this->assertStringContainsString('@page { size: auto; margin: 0; }', $html);
+            $this->assertStringNotContainsString('@page bc-thermal-receipt', $html);
+            preg_match_all('/data:image\\/png;base64,([^"]+)/', $html, $matches);
+            $height = 0;
+            foreach ($matches[1] as $encoded) {
+                $strip = imagecreatefromstring(base64_decode($encoded));
+                $this->assertSame(471, imagesx($strip));
+                $this->assertLessThanOrEqual(59, imagesy($strip));
+                $height += imagesy($strip);
+                imagedestroy($strip);
+            }
+            $this->assertGreaterThan(1, count($matches[1]));
+            $this->assertSame(712, $height);
+
+            $image = imagecreatetruecolor(1241, 1754);
+            $white = imagecolorallocate($image, 255, 255, 255);
+            $black = imagecolorallocate($image, 0, 0, 0);
+            imagefill($image, 0, 0, $white);
+            imagesetpixel($image, 471, 100, $black);
+            imagepng($image, $page);
+            imagedestroy($image);
+            $this->expectException(\DomainException::class);
+            $this->expectExceptionMessage('content outside 80 mm');
+            $render->invoke($controller, [$page]);
+        } finally {
+            unlink($page);
+        }
+    }
+
+    public function test_bc_identifies_the_report_used_for_receipt_printing(): void
+    {
+        $this->configureIntegration();
+        $settings = AdminSetting::first();
+        $settings->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration',
+            'business_central_invoice_report_id' => 50100,
+            'business_central_unregistered_invoice_report_id' => 50163,
+        ]);
+        $reportId = 50163;
+        Http::fake(function () use (&$reportId) {
+            $result = json_encode([
+                'success' => true, 'reportId' => $reportId,
+                'pdfBase64' => base64_encode('%PDF-1.7 fake-bc-report'),
+            ]);
+
+            return Http::response(
+                '<Soap:Envelope xmlns:Soap="http://schemas.xmlsoap.org/soap/envelope/"><Soap:Body>'
+                .'<GetPostedInvoicePdfV3_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration">'
+                .'<return_value>'.htmlspecialchars($result, ENT_XML1).'</return_value>'
+                .'</GetPostedInvoicePdfV3_Result></Soap:Body></Soap:Envelope>',
+                200, ['Content-Type' => 'text/xml']
+            );
+        });
+        $client = new \App\Services\BusinessCentralClient($settings->fresh());
+        $selected = null;
+        $client->salesInvoiceReportPdf('invoice-id', $selected);
+        $this->assertSame(50163, $selected);
+        $reportId = 50100;
+        $client->salesInvoiceReportPdf('invoice-id', $selected);
+        $this->assertSame(50100, $selected);
+        $reportId = 12345;
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('invalid invoice report ID');
+        $client->salesInvoiceReportPdf('invoice-id', $selected);
+    }
+
+    public function test_bc_print_applies_receipt_sizing_only_to_report_50163(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('RECEIPT-TEST');
+        BusinessCentralMapping::updateOrCreate(
+            ['business_id' => $business->id, 'entity_type' => 'sale', 'local_id' => $sale->id],
+            ['bc_id' => 'posted-invoice-id', 'bc_number' => 'INV-1', 'status' => 'synced']
+        );
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration',
+            'business_central_invoice_report_id' => 50100,
+            'business_central_unregistered_invoice_report_id' => 50163,
+        ]);
+        $document = new \Dompdf\Dompdf();
+        $document->setPaper('A4');
+        $document->loadHtml('<html><body><p>Receipt test</p></body></html>');
+        $document->render();
+        $pdf = $document->output();
+        $selectedReport = 50163;
+        Http::fake(function ($request) use (&$selectedReport, $pdf) {
+            $authorize = str_contains($request->body(), ':AuthorizePostedInvoiceReprint');
+            $operation = $authorize ? 'AuthorizePostedInvoiceReprint' : 'GetPostedInvoicePdfV3';
+            $result = ['success' => true];
+            if (! $authorize) {
+                $result['pdfBase64'] = base64_encode($pdf);
+                if ($selectedReport !== null) {
+                    $result['reportId'] = $selectedReport;
+                }
+            }
+
+            return Http::response(
+                '<Soap:Envelope xmlns:Soap="http://schemas.xmlsoap.org/soap/envelope/"><Soap:Body>'
+                .'<'.$operation.'_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration">'
+                .'<return_value>'.htmlspecialchars(json_encode($result), ENT_XML1).'</return_value>'
+                .'</'.$operation.'_Result></Soap:Body></Soap:Envelope>',
+                200, ['Content-Type' => 'text/xml']
+            );
+        });
+        $owner = User::findOrFail($business->owner_id);
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('print_invoice'));
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-bc-receipt/{transaction_id}',
+            [\App\Http\Controllers\SellPosController::class, 'printBusinessCentralInvoice']
+        );
+        $this->actingAs($owner)->withSession(['user.business_id' => $business->id]);
+        $url = 'http://localhost/test-bc-receipt/'.$sale->id.'?format=html';
+
+        $receipt = $this->getJson($url)->assertOk()->assertJsonPath('success', 1)
+            ->assertJsonPath('thermal_receipt', true)->json('html');
+        $this->assertStringContainsString('@page { size: auto; margin: 0; }', $receipt);
+        $selectedReport = 50100;
+        $invoice = $this->getJson($url)->assertOk()->assertJsonPath('success', 1)
+            ->assertJsonPath('thermal_receipt', false)->json('html');
+        $this->assertStringNotContainsString('bc-thermal-receipt', $invoice);
+        $selectedReport = null;
+        $this->getJson($url)->assertOk()->assertJsonPath('success', 0)
+            ->assertJsonPath('msg', 'Update the BreMac POS BC extension before printing: BC did not identify the selected invoice report.');
     }
 
     public function test_invoice_reprint_is_authorized_before_a_fresh_report_is_rendered(): void
@@ -1209,13 +1983,231 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $count = Transaction::count();
         $this->actingAs($owner)->withSession($session)
             ->postJson('http://localhost/test-branch-sale', $input)
-            ->assertOk()->assertJson(['success' => 0])
+            ->assertOk()->assertJson(['success' => 0, 'integration' => 'business_central'])
             ->assertJsonFragment(['msg' => 'The customer’s mapped sale location changed. Reload the sale and select the customer again before adding items.']);
         $input['is_direct_sale'] = 1;
         $this->actingAs($owner)->withSession($session)
             ->post('http://localhost/test-branch-sale', $input)
             ->assertRedirect()->assertSessionHas('status.success', 0);
         $this->assertSame($count, Transaction::count());
+    }
+
+    public function test_duplicate_bc_location_setup_shows_a_useful_error_on_both_sale_pages(): void
+    {
+        DB::connection()->getPdo()->sqliteCreateFunction('IF', fn ($condition, $yes, $no) => $condition ? $yes : $no, 3);
+        DB::connection()->getPdo()->sqliteCreateFunction('CONCAT', fn (...$parts) => implode('', $parts));
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('BAD-SETUP');
+        $main = DB::table('business_locations')->where('id', $sale->location_id)->first();
+        $otherId = DB::table('business_locations')->insertGetId([
+            'business_id' => $business->id, 'name' => 'Other branch', 'country' => 'Kenya',
+            'state' => 'Nairobi', 'city' => 'Nairobi', 'zip_code' => '00100',
+            'invoice_scheme_id' => $main->invoice_scheme_id, 'invoice_layout_id' => $main->invoice_layout_id,
+            'is_active' => true,
+        ]);
+        BusinessCentralLocationMapping::create([
+            'business_id' => $business->id, 'pos_location_id' => $otherId,
+            'bc_location_code' => 'hq', 'enabled' => true,
+        ]);
+        AdminSetting::first()->update(['business_central_branch_routing_enabled' => true]);
+        $owner = User::findOrFail($business->owner_id);
+        foreach (['sell.create', 'direct_sell.access', 'access_all_locations'] as $name) {
+            $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($name));
+        }
+        \App\CashRegister::create([
+            'business_id' => $business->id, 'user_id' => $owner->id,
+            'location_id' => $sale->location_id, 'status' => 'open',
+        ]);
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class)->makePartial();
+        $module->shouldReceive('isSubscribed', 'isQuotaAvailable')->andReturn(true);
+        $module->shouldReceive('hasThePermissionInSubscription')->andReturn(false);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-bc-setup-pos', [\App\Http\Controllers\SellPosController::class, 'create']
+        )->name('pos.test-bc-setup');
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-bc-setup-sale', [\App\Http\Controllers\SellController::class, 'create']
+        );
+        $session = ['user.business_id' => $business->id, 'user.id' => $owner->id];
+        foreach (['test-bc-setup-pos', 'test-bc-setup-sale'] as $path) {
+            $this->actingAs($owner)->withSession($session)->get('http://localhost/'.$path)
+                ->assertStatus(422)->assertViewIs('business_central.setup_error')
+                ->assertSee('Business Central location HQ is mapped to more than one POS branch.');
+        }
+    }
+
+    public function test_bc_missing_branch_dimension_is_reported_and_strict_sales_are_rolled_back(): void
+    {
+        Http::fake([
+            'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration' => Http::response(
+                '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<soap:Fault><faultstring>Customer C001 and location BUNGOMA do not have a default branch dimension.</faultstring></soap:Fault>'
+                .'</soap:Body></soap:Envelope>', 500, ['Content-Type' => 'text/xml']
+            ),
+        ]);
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $fixture = $makeSale('BRANCH-FIXTURE');
+        $line = $fixture->sell_lines->first();
+        $line->product->update(['enable_stock' => false]);
+        AdminSetting::first()->update([
+            'business_central_require_sale_sync' => true,
+            'business_central_branch_routing_enabled' => true,
+            'business_central_sales_codeunit_url' => 'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration',
+        ]);
+        $owner = User::findOrFail($business->owner_id);
+        foreach (['sell.create', 'direct_sell.access', 'access_all_locations'] as $name) {
+            $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($name));
+        }
+        \App\CashRegister::create([
+            'business_id' => $business->id, 'user_id' => $owner->id,
+            'location_id' => $fixture->location_id, 'status' => 'open',
+        ]);
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class)->makePartial();
+        $module->shouldReceive('isSubscribed', 'isQuotaAvailable')->andReturn(true);
+        $module->shouldReceive('isModuleEnabled')->andReturn(false);
+        $module->shouldReceive('getModuleData')->andReturn([]);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+        $notification = \Mockery::mock(\App\Utils\NotificationUtil::class);
+        $notification->shouldReceive('autoSendNotification')->andReturn(null);
+        $this->app->instance(\App\Utils\NotificationUtil::class, $notification);
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-bc-branch-error', [\App\Http\Controllers\SellPosController::class, 'store']
+        );
+        $session = [
+            'user.business_id' => $business->id, 'user.id' => $owner->id,
+            'business.accounting_method' => 'fifo',
+            'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
+        ];
+        $input = [
+            'status' => 'final', 'invoice_no' => 'BRANCH-ERROR',
+            'contact_id' => $fixture->contact_id, 'location_id' => $fixture->location_id,
+            'bc_routing_location_code' => 'HQ',
+            'discount_type' => 'fixed', 'discount_amount' => 0, 'tax_rate_id' => null,
+            'final_total' => 15, 'payment' => [['amount' => 15, 'method' => 'cash']],
+            'products' => [[
+                'product_id' => $line->product_id, 'variation_id' => $line->variation_id,
+                'quantity' => 1, 'unit_price' => 15, 'unit_price_inc_tax' => 15,
+                'line_discount_type' => 'fixed', 'line_discount_amount' => 0,
+                'item_tax' => 0, 'tax_id' => null, 'enable_stock' => 0,
+                'product_type' => 'single', 'product_unit_id' => $line->product->unit_id,
+            ]],
+        ];
+        $message = 'Customer C001 and location BUNGOMA do not have a default branch dimension.';
+        $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-bc-branch-error', $input)
+            ->assertOk()->assertJson(['success' => 0, 'integration' => 'business_central'])
+            ->assertJsonFragment(['msg' => 'Sale was not saved in POS because Business Central rejected it: Business Central could not post POS sale: '.$message]);
+        $input['is_direct_sale'] = 1;
+        $input['is_save_and_print'] = 1;
+        $this->actingAs($owner)->withSession($session)->post('http://localhost/test-bc-branch-error', $input)
+            ->assertRedirect()->assertSessionHas('status.integration', 'business_central')
+            ->assertSessionHas('status.success', 0)
+            ->assertSessionHas('status.msg', 'Sale was not saved in POS because Business Central rejected it: Business Central could not post POS sale: '.$message);
+        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'BRANCH-ERROR']);
+        Http::assertSentCount(2);
+
+        AdminSetting::first()->update(['business_central_require_sale_sync' => false]);
+        $audit = \Mockery::mock(\App\Services\SellPostingAuditService::class);
+        $audit->shouldReceive('reconcileTransaction')->andReturn([]);
+        $this->app->instance(\App\Services\SellPostingAuditService::class, $audit);
+        $input['invoice_no'] = 'BRANCH-RETRY';
+        $this->actingAs($owner)->withSession($session)->post('http://localhost/test-bc-branch-error', $input)
+            ->assertRedirect(action([\App\Http\Controllers\SellController::class, 'index']))
+            ->assertSessionHas('status.integration', 'business_central')
+            ->assertSessionHas('status.toast_type', 'warning')
+            ->assertSessionHas('status.msg', function ($value) use ($message) {
+                return str_contains($value, $message) && str_contains($value, 'Sale saved in POS');
+            });
+        $this->assertDatabaseHas('transactions', ['invoice_no' => 'BRANCH-RETRY']);
+
+        $bcRequests = Http::recorded(fn ($request) => str_contains($request->url(), 'bc.test'))->count();
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $input['invoice_no'] = 'NO-BC-PRINT';
+        $response = $this->actingAs($owner)->withSession($session)
+            ->post('http://localhost/test-bc-branch-error', $input);
+        $response->assertRedirect();
+        $this->assertStringContainsString('print_on_load=true', $response->headers->get('Location'));
+        $this->assertDatabaseHas('transactions', ['invoice_no' => 'NO-BC-PRINT']);
+        $this->assertSame($bcRequests, Http::recorded(fn ($request) => str_contains($request->url(), 'bc.test'))->count());
+    }
+
+    public function test_pos_and_add_sale_reject_locations_not_assigned_to_the_user(): void
+    {
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('ACCESS-1');
+        $main = DB::table('business_locations')->where('id', $sale->location_id)->first();
+        $otherId = DB::table('business_locations')->insertGetId([
+            'business_id' => $business->id, 'name' => 'Other branch', 'country' => 'Kenya',
+            'state' => 'Nairobi', 'city' => 'Nairobi', 'zip_code' => '00100',
+            'invoice_scheme_id' => $main->invoice_scheme_id, 'invoice_layout_id' => $main->invoice_layout_id,
+            'is_active' => true,
+        ]);
+        $owner = User::findOrFail($business->owner_id);
+        foreach (['sell.create', 'direct_sell.access', 'location.'.$sale->location_id] as $name) {
+            $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($name));
+        }
+        $owner->update(['location_access_restricted' => true]);
+        \App\CashRegister::create([
+            'business_id' => $business->id, 'user_id' => $owner->id,
+            'location_id' => $sale->location_id, 'status' => 'open',
+        ]);
+        $transactionUtil = \Mockery::mock(\App\Utils\TransactionUtil::class);
+        $transactionUtil->shouldReceive('isCustomerCreditLimitExeeded')->andReturn(false);
+        $this->app->instance(\App\Utils\TransactionUtil::class, $transactionUtil);
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class);
+        $module->shouldReceive('isSubscribed')->andReturn(true);
+        $module->shouldReceive('isQuotaAvailable')->andReturn(true);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-location-sale',
+            [\App\Http\Controllers\SellPosController::class, 'store']
+        );
+        $input = [
+            'status' => 'final', 'contact_id' => $sale->contact_id, 'location_id' => $otherId,
+            'products' => [['variation_id' => $sale->sell_lines->first()->variation_id]],
+        ];
+        $session = ['user.business_id' => $business->id, 'user.id' => $owner->id];
+        $count = Transaction::count();
+        $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-location-sale', $input)
+            ->assertOk()->assertJson(['success' => 0, 'msg' => __('lang_v1.no_location_access_found')]);
+        $input['is_direct_sale'] = 1;
+        $this->actingAs($owner)->withSession($session)->post('http://localhost/test-location-sale', $input)
+            ->assertRedirect()->assertSessionHas('status.success', 0);
+        $this->assertSame($count, Transaction::count());
+    }
+
+    public function test_pos_offers_to_close_a_register_at_a_revoked_location(): void
+    {
+        DB::connection()->getPdo()->sqliteCreateFunction('IF', fn ($condition, $yes, $no) => $condition ? $yes : $no, 3);
+        DB::connection()->getPdo()->sqliteCreateFunction('CONCAT', fn (...$parts) => implode('', $parts));
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('ACCESS-2');
+        $owner = User::findOrFail($business->owner_id);
+        foreach (['sell.create', 'close_cash_register'] as $name) {
+            $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($name));
+        }
+        $owner->update(['location_access_restricted' => true]);
+        \App\CashRegister::create([
+            'business_id' => $business->id, 'user_id' => $owner->id,
+            'location_id' => $sale->location_id, 'status' => 'open',
+        ]);
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class)->makePartial();
+        $module->shouldReceive('isSubscribed')->andReturn(true);
+        $module->shouldReceive('isQuotaAvailable')->andReturn(true);
+        $module->shouldReceive('hasThePermissionInSubscription')->andReturn(false);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-location-pos',
+            [\App\Http\Controllers\SellPosController::class, 'create']
+        )->name('pos.test-location');
+
+        $this->actingAs($owner)->withSession(['user.business_id' => $business->id, 'user.id' => $owner->id])
+            ->get('http://localhost/test-location-pos')
+            ->assertStatus(403)->assertViewIs('cash_register.location_access')
+            ->assertSee(__('cash_register.close_register'));
     }
 
     public function test_bc_location_creation_reuses_the_pos_branch_form_and_rejects_duplicates(): void
@@ -1306,6 +2298,8 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'business_central_inventory_url' => 'https://bc.test/inventory',
             'business_central_sales_codeunit_url' => 'https://bc.test/soap',
             'business_central_company_id' => $settings->business_central_company_id,
+            'business_central_mpesa_payment_method' => 'MPESA',
+            'business_central_mpesa_auto_post_enabled' => 1,
             'business_central_auth_type' => $settings->business_central_auth_type,
             'business_central_username' => $settings->business_central_username,
             'business_central_location_mappings' => [
@@ -1315,6 +2309,17 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $owner = User::findOrFail($business->owner_id);
         $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $input)
             ->assertOk()->assertJson(['success' => true]);
+        $this->assertSame('MPESA', AdminSetting::first()->business_central_mpesa_payment_method);
+        $this->assertTrue(AdminSetting::first()->business_central_mpesa_auto_post_enabled);
+        $input['business_central_mpesa_auto_post_enabled'] = 0;
+        $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $input)
+            ->assertOk()->assertJson(['success' => true]);
+        $this->assertFalse(AdminSetting::first()->business_central_mpesa_auto_post_enabled);
+        $this->assertSame('MPESA', AdminSetting::first()->business_central_mpesa_payment_method);
+        $invalidPaymentInput = $input;
+        $invalidPaymentInput['business_central_mpesa_payment_method'] = 'TOO-LONG-CODE';
+        $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $invalidPaymentInput)
+            ->assertUnprocessable()->assertJsonValidationErrors('business_central_mpesa_payment_method');
         $this->assertDatabaseHas('business_central_location_mappings', [
             'pos_location_id' => $otherId, 'bc_location_code' => 'STORE',
         ]);
@@ -1712,6 +2717,274 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         Http::fake();
         $this->assertSame(0, app(BusinessCentralSyncService::class)->syncInvoicePayments());
         Http::assertNothingSent();
+    }
+
+    public function test_confirmed_mpesa_is_applied_after_invoice_posting_and_retried_without_deleting_invoice(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_mpesa_payment_method' => 'MPESA',
+            'business_central_mpesa_auto_post_enabled' => true,
+        ]);
+        $sale = ($this->createSaleFixture($business))('MPESA-BC');
+        $sale->update(['is_direct_sale' => false]);
+        $payment = \App\MpesaPayment::create([
+            'business_id' => $business->id, 'phone_number' => '254712345678',
+            'amount' => 15, 'payment_type' => 'sell', 'transaction_status' => 'paid',
+            'mpesa_receipt_number' => 'TESTRECEIPT1', 'checkout_request_id' => 'TESTCHECKOUT1',
+            'account_reference' => 'MPESA-BC', 'consumed_by_transaction_id' => $sale->id,
+        ]);
+        $operations = [];
+        $failPayment = true;
+        Http::fake(function ($request) use (&$operations, &$failPayment) {
+            $operation = substr(strrchr($request->header('SOAPAction')[0], ':'), 1);
+            $operations[] = $operation;
+            if ($operation === 'ApplyConfirmedMpesaPayment' && $failPayment) {
+                return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><soap:Fault><faultstring>Payment posting unavailable</faultstring></soap:Fault></soap:Body></soap:Envelope>', 500);
+            }
+            return Http::response(
+                '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><'.$operation.'_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration"><return_value>{"success":true,"id":"posted-mpesa-id","number":"BC-MPESA"}</return_value></'.$operation.'_Result></soap:Body></soap:Envelope>',
+                200, ['Content-Type' => 'text/xml']
+            );
+        });
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('The BC payment error must be surfaced.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Payment posting unavailable', $e->getMessage());
+        }
+        $this->assertSame(['PostSaleV4', 'ApplyConfirmedMpesaPayment'], $operations);
+        $this->assertDatabaseHas('business_central_mappings', [
+            'entity_type' => 'sale', 'local_id' => $sale->id, 'status' => 'failed', 'bc_id' => 'posted-mpesa-id',
+        ]);
+        $failPayment = false;
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        Http::assertSent(function ($request) {
+            if (! str_contains($request->header('SOAPAction')[0], ':ApplyConfirmedMpesaPayment')) {
+                return false;
+            }
+            $xml = simplexml_load_string($request->body());
+            $payload = json_decode((string) $xml->xpath('//*[local-name()="paymentJson"]')[0], true);
+            return $payload['invoiceId'] === 'posted-mpesa-id'
+                && $payload['receiptNumber'] === 'TESTRECEIPT1'
+                && $payload['amount'] === 15
+                && $payload['paymentMethodCode'] === 'MPESA';
+        });
+        $before = count($operations);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        $this->assertSame(['ApplyConfirmedMpesaPayment'], array_slice($operations, $before));
+        AdminSetting::first()->update(['business_central_mpesa_auto_post_enabled' => false]);
+        $before = count($operations);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        $this->assertCount($before, $operations);
+        $this->assertSame('MPESA', AdminSetting::first()->business_central_mpesa_payment_method);
+        AdminSetting::first()->update(['business_central_mpesa_auto_post_enabled' => true]);
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $before = count($operations);
+        $this->assertFalse(app(BusinessCentralSyncService::class)->syncSale($sale));
+        $this->assertCount($before, $operations);
+        $this->assertSame('paid', $payment->fresh()->transaction_status);
+    }
+
+    public function test_pending_mpesa_is_not_applied_and_confirmed_payment_requires_bc_settings(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_mpesa_auto_post_enabled' => true,
+        ]);
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('PENDING-MPESA-BC');
+        $sale->update(['is_direct_sale' => false]);
+        $payment = \App\MpesaPayment::create([
+            'business_id' => $business->id, 'phone_number' => '254712345678', 'amount' => 15,
+            'payment_type' => 'sell', 'transaction_status' => 'pending',
+            'mpesa_receipt_number' => 'TESTRECEIPT2', 'account_reference' => 'PENDING-MPESA-BC',
+            'consumed_by_transaction_id' => $sale->id,
+        ]);
+        Http::fake(['https://bc.test/soap' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><PostSaleV4_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration"><return_value>{"success":true,"id":"pending-invoice-id","number":"BC-PENDING"}</return_value></PostSaleV4_Result></soap:Body></soap:Envelope>',
+            200, ['Content-Type' => 'text/xml']
+        ), '*' => Http::response(['value' => []])]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        Http::assertSentCount(1);
+        $payment->update(['transaction_status' => 'paid']);
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('Confirmed payments must not silently skip missing BC settings.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('BC Payment Settings', $e->getMessage());
+        }
+        Http::assertSentCount(1);
+        $sale->update(['is_direct_sale' => true]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        Http::assertNotSent(fn ($request) => str_contains($request->header('SOAPAction')[0] ?? '', ':ApplyConfirmedMpesaPayment'));
+
+        $newSale = $makeSale('MISSING-BC-PAYMENT');
+        $newSale->update(['is_direct_sale' => false]);
+        $payment->update(['consumed_by_transaction_id' => $newSale->id]);
+        BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $newSale->id)->delete();
+        $requestCount = Http::recorded()->count();
+        foreach (['method', 'codeunit'] as $missingSetting) {
+            if ($missingSetting === 'codeunit') {
+                AdminSetting::first()->update([
+                    'business_central_mpesa_payment_method' => 'MPESA',
+                    'business_central_sales_codeunit_url' => null,
+                ]);
+            }
+            try {
+                app(BusinessCentralSyncService::class)->syncSale($newSale);
+                $this->fail('Missing BC payment configuration must block invoice posting.');
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString('BC Payment Settings', $e->getMessage());
+            }
+        }
+        Http::assertSentCount($requestCount);
+        Http::assertNotSent(fn ($request) => $request->method() === 'DELETE');
+    }
+
+    public function test_mpesa_auto_post_defaults_off_without_blocking_bc_invoice_posting(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update(['business_central_sales_codeunit_url' => 'https://bc.test/soap']);
+        Http::fake(['*' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><PostSaleV4_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/soap"><return_value>{"success":true,"id":"toggle-off-id","number":"BC-TOGGLE-OFF"}</return_value></PostSaleV4_Result></soap:Body></soap:Envelope>',
+            200, ['Content-Type' => 'text/xml']
+        )]);
+        $sale = ($this->createSaleFixture($business))('MPESA-TOGGLE-OFF');
+        $sale->update(['is_direct_sale' => false]);
+        \App\MpesaPayment::create([
+            'business_id' => $business->id, 'phone_number' => '254712345678',
+            'amount' => 15, 'payment_type' => 'sell', 'transaction_status' => 'paid',
+            'mpesa_receipt_number' => 'TOGGLEOFF1', 'account_reference' => 'MPESA-TOGGLE-OFF',
+            'consumed_by_transaction_id' => $sale->id,
+        ]);
+        BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $sale->id)->delete();
+        $this->assertFalse(AdminSetting::first()->business_central_mpesa_auto_post_enabled);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        Http::assertSent(fn ($request) => str_contains($request->header('SOAPAction')[0] ?? '', ':PostSaleV4'));
+        Http::assertNotSent(fn ($request) => str_contains($request->header('SOAPAction')[0] ?? '', ':ApplyConfirmedMpesaPayment'));
+        $before = Http::recorded()->count();
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        Http::assertSentCount($before);
+    }
+
+    public function test_direct_receipts_use_trusted_amounts_and_are_consumed_once_with_split_payments_and_change(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('C2B-SINGLE-USE');
+        $receipt = \App\MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $sale->location_id,
+            'phone_number' => '254712345678', 'amount' => 20, 'payment_type' => 'sell',
+            'transaction_status' => 'paid', 'mpesa_receipt_number' => 'DIRECT0001',
+            'c2b_receipt_id' => 'DIRECT0001', 'account_reference' => 'DIRECT0001',
+        ]);
+        $line = [
+            'method' => 'mpesa', 'amount' => 20, 'mpesa_payment_id' => $receipt->id,
+            'mpesa_receipt_number' => 'DIRECT0001', 'mpesa_phone' => $receipt->phone_number,
+        ];
+        $service = app(\App\Services\PosMpesaReceiptService::class);
+        $validate = fn ($transaction, $lines) => DB::transaction(fn () => $service->validateAndConsume($transaction, $lines, false));
+        foreach ([
+            [$line],
+            [array_replace($line, ['amount' => 15])],
+            [$line, $line, ['method' => 'cash', 'amount' => 25, 'is_return' => 1]],
+            [$line, ['method' => 'mpesa', 'amount' => 5, 'is_return' => 1]],
+            [array_replace($line, ['amount' => 10]), ['method' => 'cash', 'amount' => -5, 'is_return' => 1]],
+        ] as $invalid) {
+            try {
+                $validate($sale, $invalid);
+                $this->fail('Invalid direct receipt allocation must be rejected.');
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                $this->assertNotEmpty($e->errors()['payment']);
+            }
+        }
+        $this->assertNull($receipt->fresh()->consumed_by_transaction_id);
+        $wrongBranchSale = $makeSale('C2B-WRONG-BRANCH');
+        $wrongBranchSale->location_id += 100;
+        try {
+            $validate($wrongBranchSale, [$line, ['method' => 'cash', 'amount' => 5, 'is_return' => 1]]);
+            $this->fail('Receipt finalization must reject the wrong branch.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString(__('payment.pos_mpesa_wrong_branch'), $e->getMessage());
+        }
+        DB::statement('PRAGMA ignore_check_constraints = ON');
+        try {
+            DB::transaction(fn () => app(\App\Utils\TransactionUtil::class)->createOrUpdatePaymentLines(
+                $sale, [$line, ['method' => 'cash', 'amount' => 5, 'is_return' => 1]],
+                $business->id, $business->owner_id, false
+            ));
+        } finally {
+            DB::statement('PRAGMA ignore_check_constraints = OFF');
+        }
+        $this->assertEquals($sale->id, $receipt->fresh()->consumed_by_transaction_id);
+        $this->assertDatabaseHas('transaction_payments', [
+            'transaction_id' => $sale->id, 'transaction_no' => 'DIRECT0001', 'amount' => 20, 'method' => 'mpesa',
+        ]);
+        try {
+            $validate($makeSale('C2B-REUSE'), [$line, ['method' => 'cash', 'amount' => 5, 'is_return' => 1]]);
+            $this->fail('A receipt cannot be used on another sale.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString(__('payment.mpesa_already_used'), $e->getMessage());
+        }
+        $partial = $receipt->replicate();
+        $partial->fill([
+            'amount' => 10, 'c2b_receipt_id' => 'DIRECT0002', 'mpesa_receipt_number' => 'DIRECT0002',
+            'account_reference' => 'DIRECT0002', 'consumed_by_transaction_id' => null, 'consumed_at' => null,
+        ])->save();
+        $splitSale = $makeSale('C2B-SPLIT');
+        $splitLine = array_replace($line, ['amount' => 10, 'mpesa_payment_id' => $partial->id, 'mpesa_receipt_number' => 'DIRECT0002']);
+        $validate($splitSale, [$splitLine, ['method' => 'cash', 'amount' => 5]]);
+        $this->assertEquals($splitSale->id, $partial->fresh()->consumed_by_transaction_id);
+    }
+
+    public function test_bc_mpesa_overpayment_uses_versioned_cash_refund_payload(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_mpesa_payment_method' => 'MPESA',
+            'business_central_mpesa_change_payment_method' => 'CASH',
+            'business_central_mpesa_auto_post_enabled' => true,
+        ]);
+        Http::fake(function ($request) {
+            $operation = substr(strrchr($request->header('SOAPAction')[0], ':'), 1);
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><'.$operation.'_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/soap"><return_value>{"success":true,"id":"change-invoice-id","number":"BC-CHANGE"}</return_value></'.$operation.'_Result></soap:Body></soap:Envelope>', 200);
+        });
+        $sale = ($this->createSaleFixture($business))('C2B-CHANGE');
+        $sale->payment_lines()->create([
+            'business_id' => $business->id, 'method' => 'cash', 'amount' => 5,
+            'is_return' => 1, 'paid_on' => now(), 'created_by' => $business->owner_id,
+        ]);
+        \App\MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $sale->location_id,
+            'phone_number' => '254712345678', 'amount' => 20, 'payment_type' => 'sell',
+            'transaction_status' => 'paid', 'mpesa_receipt_number' => 'REFUND0001',
+            'c2b_receipt_id' => 'REFUND0001', 'account_reference' => 'REFUND0001',
+            'consumed_by_transaction_id' => $sale->id,
+        ]);
+        BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $sale->id)->delete();
+        AdminSetting::first()->update(['business_central_mpesa_change_payment_method' => null]);
+        $before = Http::recorded()->count();
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('Missing cash change configuration must block invoice posting.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Cash Change Payment Method Code', $e->getMessage());
+        }
+        Http::assertSentCount($before);
+        AdminSetting::first()->update(['business_central_mpesa_change_payment_method' => 'CASH']);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        Http::assertSent(function ($request) {
+            if (! str_contains($request->header('SOAPAction')[0], ':ApplyConfirmedMpesaPaymentV2')) return false;
+            $xml = simplexml_load_string($request->body());
+            $payload = json_decode((string) $xml->xpath('//*[local-name()="paymentJson"]')[0], true);
+            return $payload['amount'] === 20 && $payload['changeAmount'] === 5
+                && $payload['changePaymentMethodCode'] === 'CASH';
+        });
     }
 
     protected function createSaleFixture(Business $business): \Closure

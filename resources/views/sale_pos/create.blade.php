@@ -22,6 +22,7 @@
             'method' => 'post',
             'id' => 'add_pos_sell_form',
         ]) !!}
+        @include('sale_pos.partials.supervisor_approval')
         @if(!empty($bc_branch_routing))
             <input type="hidden" name="bc_routing_location_code" id="bc_routing_location_code">
         @endif
@@ -113,6 +114,7 @@
     @endif
 @stop
 @section('javascript')
+    @include('sale_pos.partials.supervisor_approval_scripts')
     <script src="{{ asset('js/pos.js?v=' . filemtime(public_path('js/pos.js'))) }}"></script>
     <script src="{{ asset('js/printer.js?v=' . $asset_v) }}"></script>
     <script src="{{ asset('js/product.js?v=' . $asset_v) }}"></script>

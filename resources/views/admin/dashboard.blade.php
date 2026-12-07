@@ -1659,8 +1659,8 @@
                         <span aria-hidden="true">&times;</span>
                     </button>
                 </div>
-                <form action="{{ route('admin.settings.update') }}" method="POST" class="settings-form"
-                      onsubmit="return handleModalFormSubmit(event, this, 'businessCentralModal');">
+                <form id="businessCentralSettingsForm" action="{{ route('admin.settings.update') }}" method="POST" class="settings-form"
+                      onsubmit="return handleModalFormSubmit(event, this, $('#bcPaymentSettingsModal').is(':visible') ? 'bcPaymentSettingsModal' : 'businessCentralModal');">
                     @csrf
                     <input type="hidden" name="monthly_price" value="{{ $settings?->monthly_price ?? 0 }}">
                     <input type="hidden" name="quarterly_price" value="{{ $settings?->quarterly_price ?? 0 }}">
@@ -1670,7 +1670,9 @@
                     <input type="hidden" name="business_central_enabled" value="0">
                     <input type="hidden" name="business_central_require_sale_sync" value="0">
                     <input type="hidden" name="business_central_item_tracking_enabled" value="0">
+                    <input type="hidden" name="business_central_item_barcodes_enabled" value="0">
                     <input type="hidden" name="business_central_branch_routing_enabled" value="0">
+                    <input type="hidden" name="business_central_mpesa_auto_post_enabled" value="0">
 
                     <div class="modal-body bc-modal-body">
                         <div id="bcSyncPanel" class="bc-sync-panel mb-3 d-none">
@@ -1854,6 +1856,22 @@
                                         </div>
                                         <div class="bc-toggle-card mt-3">
                                             <div class="bc-toggle-copy">
+                                                <label class="fw-bold mb-1" for="businessCentralMpesaAutoPost">Automatically post and apply M-Pesa payments</label>
+                                                <small class="text-muted d-block">On: confirmed POS M-Pesa payments are posted and applied to their BC invoice. Off: BC invoices still sync, but payments are not automatically posted or applied.</small>
+                                                <button type="button" class="btn btn-outline-primary btn-sm mt-2" onclick="openBusinessCentralPaymentSettings()">BC Payment Settings</button>
+                                            </div>
+                                            <div class="bc-toggle-control">
+                                                <input class="bc-toggle-input" type="checkbox" name="business_central_mpesa_auto_post_enabled"
+                                                       id="businessCentralMpesaAutoPost" value="1"
+                                                       {{ ($settings?->business_central_mpesa_auto_post_enabled ?? false) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralMpesaAutoPost">
+                                                    <span class="sr-only">Toggle automatic BC M-Pesa payment posting and application</span>
+                                                </label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
+                                        <div class="bc-toggle-card mt-3">
+                                            <div class="bc-toggle-copy">
                                                 <label class="fw-bold mb-1" for="businessCentralBranchRouting">Route sales to the customer’s mapped BC branch</label>
                                                 <small class="text-muted d-block">Requires the updated BreMac POS BC extension and sales codeunit. Customers without an enabled location mapping use the selected POS branch. BC uses the customer’s Dimension 1, or the location’s default Dimension 1.</small>
                                             </div>
@@ -1863,6 +1881,21 @@
                                                        {{ ($settings?->business_central_branch_routing_enabled ?? false) ? 'checked' : '' }}>
                                                 <label class="bc-toggle-slider" for="businessCentralBranchRouting">
                                                     <span class="sr-only">Toggle BC branch routing</span>
+                                                </label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
+                                        <div class="bc-toggle-card mt-3">
+                                            <div class="bc-toggle-copy">
+                                                <label class="fw-bold mb-1" for="businessCentralItemBarcodes">Sync BC item barcodes</label>
+                                                <small class="text-muted d-block">Enable after installing the updated BreMac POS extension and ALProject3. Imports Item Bar Code No (field 50190) without changing the POS SKU. Scanners must send Enter after the barcode.</small>
+                                            </div>
+                                            <div class="bc-toggle-control">
+                                                <input class="bc-toggle-input" type="checkbox" name="business_central_item_barcodes_enabled"
+                                                       id="businessCentralItemBarcodes" value="1"
+                                                       {{ ($settings?->business_central_item_barcodes_enabled ?? false) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralItemBarcodes">
+                                                    <span class="sr-only">Toggle BC item barcode sync</span>
                                                 </label>
                                                 <span class="bc-toggle-state" aria-hidden="true"></span>
                                             </div>
@@ -2002,6 +2035,9 @@
                                                    value="{{ $settings?->business_central_sales_codeunit_url ?? '' }}"
                                                    placeholder="https://bc-server:7047/{instance}/WS/COMPANY/Codeunit/BreMacPOSSalesIntegration">
                                             <small class="text-muted">Required for location-aware Business Central sale posting and configured BC invoice reports.</small>
+                                            <div class="mt-2">
+                                                <button type="button" class="btn btn-outline-primary btn-sm" onclick="openBusinessCentralPaymentSettings()">BC Payment Settings</button>
+                                            </div>
                                         </div>
                                     </div>
                                 </div>
@@ -2162,6 +2198,34 @@
                         </button>
                     </div>
                 </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="bcPaymentSettingsModal" tabindex="-1" aria-labelledby="bcPaymentSettingsTitle" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="bcPaymentSettingsTitle">BC Payment Settings</h5>
+                    <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+                        <span aria-hidden="true">&times;</span>
+                    </button>
+                </div>
+                <div class="modal-body">
+                    <label class="form-label" for="bc_mpesa_payment_method">M-Pesa Payment Method Code</label>
+                    <input id="bc_mpesa_payment_method" form="businessCentralSettingsForm" class="form-control" maxlength="10" name="business_central_mpesa_payment_method" value="{{ $settings?->business_central_mpesa_payment_method ?? '' }}" placeholder="e.g. MPESA">
+                    <label class="form-label mt-3" for="bc_mpesa_change_payment_method">Cash Change Payment Method Code</label>
+                    <input id="bc_mpesa_change_payment_method" form="businessCentralSettingsForm" class="form-control" maxlength="10" name="business_central_mpesa_change_payment_method" value="{{ $settings?->business_central_mpesa_change_payment_method ?? '' }}" placeholder="e.g. CASH">
+                    <p class="small text-muted">Required for M-Pesa overpayments: BC posts the full receipt and a customer refund against this method's cash balancing bank or G/L account. Requires extension 1.8.0.0 or later.</p>
+                    <p class="small text-muted mt-2">Use an existing BC payment method with its balancing bank or G/L account configured. Enable Automatically post and apply M-Pesa payments in section 1, Integration mode, to post confirmed POS payments to BC. Missing settings report an explicit error. When off, BC invoices still synchronize normally and your Payment Method Code is retained.</p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-dismiss="modal">Close</button>
+                    <button type="submit" form="businessCentralSettingsForm" class="btn btn-primary">
+                        <span class="btn-text">Save settings</span>
+                        <span class="btn-loading d-none"><span class="spinner-border spinner-border-sm"></span></span>
+                    </button>
+                </div>
             </div>
         </div>
     </div>
@@ -3802,6 +3866,14 @@
         /**
          * Open modal using jQuery (since Bootstrap may not be loaded)
          */
+        function openBusinessCentralPaymentSettings() {
+            $('#businessCentralModal').one('hidden.bs.modal', function() {
+                $('#bcPaymentSettingsModal').one('hidden.bs.modal', function() {
+                    openModal('businessCentralModal');
+                }).modal('show');
+            }).modal('hide');
+        }
+
         function openModal(modalId) {
             $('#' + modalId).modal('show');
 
@@ -3911,7 +3983,9 @@
             const submitBtn = event.submitter instanceof HTMLButtonElement
                 ? event.submitter
                 : form.querySelector('button[type="submit"]');
-            const submitButtons = Array.from(form.querySelectorAll('button[type="submit"]'));
+            const submitButtons = Array.from(form.elements).filter(element =>
+                element instanceof HTMLButtonElement && element.type === 'submit'
+            );
             const submitButtonStates = submitButtons.map(button => button.disabled);
             const btnText = submitBtn?.querySelector('.btn-text');
             const btnLoading = submitBtn?.querySelector('.btn-loading');

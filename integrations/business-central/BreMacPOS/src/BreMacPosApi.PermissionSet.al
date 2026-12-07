@@ -6,6 +6,10 @@ permissionset 50600 "BreMac POS API"
     Permissions =
         tabledata Customer = R,
         tabledata "Cust. Ledger Entry" = R,
+        tabledata "Payment Method" = R,
+        tabledata "Source Code Setup" = R,
+        tabledata "Gen. Journal Line" = RIMD,
+        codeunit "Gen. Jnl.-Post Line" = X,
         tabledata "Detailed Cust. Ledg. Entry" = R,
         tabledata "Custom Report Selection" = R,
         tabledata "Default Dimension" = R,
@@ -23,6 +27,7 @@ permissionset 50600 "BreMac POS API"
         page "BreMac POS Customer Locations" = X,
         page "BreMac POS Inventory Entries" = X,
         page "BreMac POS Item Units" = X,
+        page "BreMac POS Item Barcodes" = X,
         page "BreMac POS Locations" = X,
         page "BreMac POS Invoice Ledger" = X,
         page "BreMac POS Salespeople" = X,

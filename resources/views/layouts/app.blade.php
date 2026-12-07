@@ -10,6 +10,9 @@
         $pos_layout = ($request->segment(1) == 'pos' &&
             ($request->segment(2) == 'create' || $request->segment(3) == 'edit' || $request->segment(2) == 'payment'));
     }
+    if (!empty($force_standard_layout)) {
+        $pos_layout = false;
+    }
 @endphp
 
 @php

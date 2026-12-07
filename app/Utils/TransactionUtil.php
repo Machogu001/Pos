@@ -740,6 +740,7 @@ class TransactionUtil extends Util
                 'payment' => 'Add Sale invoice payments are managed in Business Central. Use POS for over-the-counter payments.',
             ]);
         }
+        app(\App\Services\PosMpesaReceiptService::class)->validateAndConsume($transaction, $payments, $uf_data);
         $c = 0;
         $prefix_type = 'sell_payment';
         if ($transaction->type == 'purchase') {

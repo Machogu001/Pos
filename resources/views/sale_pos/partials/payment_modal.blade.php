@@ -1,4 +1,10 @@
-<div class="modal fade" tabindex="-1" role="dialog" id="modal_payment">
+<div class="modal fade" tabindex="-1" role="dialog" id="modal_payment"
+    data-receipt-messages="{{ json_encode([
+        'loading' => __('messages.loading'), 'failed' => __('payment.c2b_lookup_failed'),
+        'used' => __('payment.mpesa_already_used'), 'confirmed' => __('payment.payment_confirmed'),
+        'partial' => __('payment.c2b_partial'), 'empty' => __('payment.c2b_no_receipts'),
+        'removeExtra' => __('payment.c2b_remove_extra'),
+    ]) }}">
     <div class="modal-dialog modal-lg" role="document" style="margin-top:20px;margin-bottom:20px;">
         <div class="modal-content" style="max-height:calc(100vh - 40px);display:flex;flex-direction:column;">
             <div class="modal-header" style="flex-shrink:0;padding:10px 15px;">
@@ -47,6 +53,7 @@
                         </div>
                         <div class="row">
                             <div class="col-md-12">
+                                <label><input type="checkbox" id="mpesa_multipay"> @lang('payment.c2b_multipay')</label>
                                 <button type="button" class="tw-dw-btn tw-dw-btn-primary tw-text-white tw-dw-btn-sm tw-w-full"
                                     id="add-payment-row">@lang('sale.add_payment_row')</button>
                             </div>
@@ -472,6 +479,16 @@ document.addEventListener('DOMContentLoaded', function() {
         const statusBadge = row.querySelector('.mpesa-status-badge');
         const sendBtn = row.querySelector('.send-mpesa-stk');
         const phoneInput = row.querySelector('.mpesa-phone');
+        const paymentIdInput = row.querySelector('.mpesa_payment_id');
+        if (paymentIdInput) {
+            paymentIdInput.value = '';
+        }
+        row.querySelector('.mpesa-receipt-picker')?.classList.add('hide');
+        row.querySelector('.payment-amount')?.removeAttribute('readonly');
+        const checkStatusButton = row.querySelector('.check-mpesa-status');
+        if (checkStatusButton) {
+            checkStatusButton.disabled = false;
+        }
 
         if (checkoutInput) {
             checkoutInput.value = '';
@@ -663,7 +680,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         'Content-Type': 'application/json'
                     },
                     // Explicitly mark this initiation as a sell so server records it correctly
-                    body: JSON.stringify({ phone: normalizedPhone, amount: amount, payment_type: 'sell' })
+                    body: JSON.stringify({ phone: normalizedPhone, amount: amount, payment_type: 'sell', location_id: document.getElementById('location_id')?.value || '' })
                 });
                 const data = await readMpesaJsonResponse(res, 'mpesa.initiate sell');
                 if (data && data.checkout_request_id) {
@@ -960,6 +977,7 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 });
 </script>
+<script src="{{ asset('js/pos-mpesa-receipts.js') }}?v={{ filemtime(public_path('js/pos-mpesa-receipts.js')) }}"></script>
 @endpush
 
 <!-- Used for express checkout card transaction -->

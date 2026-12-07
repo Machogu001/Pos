@@ -966,6 +966,7 @@ class AdminController extends Controller
             'business_central_enabled' => 'nullable|boolean',
             'business_central_require_sale_sync' => 'nullable|boolean',
             'business_central_item_tracking_enabled' => 'nullable|boolean',
+            'business_central_item_barcodes_enabled' => 'nullable|boolean',
             'business_central_branch_routing_enabled' => 'nullable|boolean',
             'business_central_business_id' => 'nullable|required_if:business_central_enabled,1|integer|exists:business,id',
             'business_central_location_id' => 'nullable|integer|exists:business_locations,id',
@@ -973,6 +974,9 @@ class AdminController extends Controller
             'business_central_inventory_url' => 'nullable|required_if:business_central_enabled,1|url|max:500',
             'business_central_salespeople_url' => 'nullable|url|max:500',
             'business_central_sales_codeunit_url' => 'nullable|required_if:business_central_branch_routing_enabled,1|url|max:500',
+            'business_central_mpesa_payment_method' => 'nullable|string|max:10',
+            'business_central_mpesa_change_payment_method' => 'nullable|string|max:10',
+            'business_central_mpesa_auto_post_enabled' => 'nullable|boolean',
             'business_central_invoice_report_id' => 'nullable|integer|min:1|max:2000000000',
             'business_central_unregistered_invoice_report_id' => 'nullable|integer|min:1|max:2000000000',
             'business_central_company_id' => 'nullable|required_if:business_central_enabled,1|string|max:100',
@@ -1010,6 +1014,13 @@ class AdminController extends Controller
         }
 
         $settings = AdminSetting::firstOrCreate([]);
+
+        if ($request->boolean('business_central_item_barcodes_enabled')
+            && ! $request->boolean('business_central_enabled')) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'business_central_item_barcodes_enabled' => 'Enable Business Central before enabling item barcode sync.',
+            ]);
+        }
 
         if ($request->boolean('business_central_branch_routing_enabled')
             && ! $request->boolean('business_central_enabled')) {
@@ -1111,6 +1122,7 @@ class AdminController extends Controller
             'business_central_enabled',
             'business_central_require_sale_sync',
             'business_central_item_tracking_enabled',
+            'business_central_item_barcodes_enabled',
             'business_central_branch_routing_enabled',
             'business_central_business_id',
             'business_central_location_id',
@@ -1118,6 +1130,9 @@ class AdminController extends Controller
             'business_central_inventory_url',
             'business_central_salespeople_url',
             'business_central_sales_codeunit_url',
+            'business_central_mpesa_payment_method',
+            'business_central_mpesa_change_payment_method',
+            'business_central_mpesa_auto_post_enabled',
             'business_central_company_id',
             'business_central_company_name',
             'business_central_location_code',

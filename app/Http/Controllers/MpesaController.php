@@ -97,6 +97,13 @@ class MpesaController extends Controller
         $this->storeNumber    = $storeNumber ?: $shortCode;
     }
 
+    private function hasStkConfiguration(): bool
+    {
+        return ! empty($this->consumerKey) && ! empty($this->consumerSecret)
+            && ! empty($this->shortCode) && ! empty($this->passkey)
+            && ! empty($this->callbackUrl);
+    }
+
     public function showPaymentForm()
     {
         return view('business.payment');
@@ -140,6 +147,7 @@ class MpesaController extends Controller
             'payment_type' => 'nullable|string|in:registration,purchase,sell,subscription',
             'account_reference' => 'nullable|string|max:255',
             'registration_payment_id' => 'nullable|integer',
+            'location_id' => 'nullable|integer',
         ]);
 
         // Determine payment type early so we can pick the correct credential source.
@@ -197,15 +205,50 @@ class MpesaController extends Controller
             : 5;
     }
 
+        $posCredentials = null;
+        $posLocationId = null;
+        if ($paymentType === MpesaPayment::TYPE_SELL && $request->user() && $request->user()->business_id) {
+            $businessId = (int) $request->user()->business_id;
+            $posSetting = \App\BusinessPosMpesaSetting::where('business_id', $businessId)->first();
+            if ($posSetting && $posSetting->enabled) {
+                $posLocationId = $request->integer('location_id');
+                $location = \App\BusinessLocation::where('business_id', $businessId)->find($posLocationId);
+                $permitted = $request->user()->permitted_locations($businessId);
+                if (! $location || ($permitted !== 'all' && ! in_array($posLocationId, $permitted))) {
+                    return response()->json(['transaction_status' => 'error', 'message' => __('payment.pos_mpesa_location_required')], 422);
+                }
+                if ($posSetting->shortcode_type === 'till' && empty($location->pos_mpesa_store_number)) {
+                    return response()->json(['transaction_status' => 'error', 'message' => __('payment.pos_mpesa_store_required')], 422);
+                }
+                $posCredentials = [
+                    'consumer_key' => $posSetting->consumer_key,
+                    'consumer_secret' => $posSetting->consumer_secret,
+                    'shortcode' => $posSetting->shortcode,
+                    'passkey' => $posSetting->passkey,
+                    'callback_url' => $posSetting->callback_url,
+                    'shortcode_type' => $posSetting->shortcode_type,
+                    'store_number' => $posSetting->shortcode_type === 'till' ? $location->pos_mpesa_store_number : $posSetting->shortcode,
+                ];
+                if (empty($posCredentials['consumer_key']) || empty($posCredentials['consumer_secret'])
+                    || empty($posCredentials['shortcode']) || empty($posCredentials['passkey'])
+                    || empty($posCredentials['callback_url']) || ! in_array($posCredentials['shortcode_type'], ['paybill', 'till'], true)) {
+                    Log::error('POS M-Pesa credentials are incomplete.', ['business_id' => $businessId]);
+                    return response()->json(['transaction_status' => 'error', 'message' => __('payment.pos_mpesa_incomplete')], 503);
+                }
+                $this->setCustomCredentials(
+                    $posCredentials['consumer_key'], $posCredentials['consumer_secret'], $posCredentials['shortcode'],
+                    $posCredentials['passkey'], $posCredentials['callback_url'], $posCredentials['shortcode_type'], $posCredentials['store_number']
+                );
+            }
+        }
+
     // Use subscription-specific M-Pesa credentials for subscription AND new business registration payments.
         // Falls back to .env credentials when no subscription credentials are configured.
         if (in_array($paymentType, [MpesaPayment::TYPE_SUBSCRIPTION, MpesaPayment::TYPE_REGISTRATION], true)) {
             $this->applySubscriptionCredentials();
         }
 
-        // After credential source is resolved, validate that credentials are actually present.
-        // For sell/purchase payments these come from .env; if not set, fail early with a user-facing message.
-        if (empty($this->consumerKey) || empty($this->consumerSecret) || empty($this->shortCode) || empty($this->passkey)) {
+        if (! $this->hasStkConfiguration()) {
             Log::error('MpesaController initiatePayment: M-Pesa credentials missing.', [
                 'user_id'      => auth()->id(),
                 'payment_type' => $paymentType,
@@ -213,10 +256,11 @@ class MpesaController extends Controller
                 'has_secret'   => ! empty($this->consumerSecret),
                 'has_shortcode'=> ! empty($this->shortCode),
                 'has_passkey'  => ! empty($this->passkey),
+                'has_callback' => ! empty($this->callbackUrl),
             ]);
             return response()->json([
                 'transaction_status' => 'error',
-                'message' => 'M-Pesa is not configured for this business. Please contact the administrator.',
+                'message' => __('payment.mpesa_configuration_missing'),
             ], 503);
         }
 
@@ -257,17 +301,20 @@ class MpesaController extends Controller
                 ->first();
         }
 
-        if (! $payment && ! empty($requestedAccountRef)) {
+        if (! $payment && ! $posCredentials && ! empty($requestedAccountRef)) {
             $payment = MpesaPayment::where('account_reference', $requestedAccountRef)
                 ->where(function ($query) use ($paymentType) {
                     $query->whereNull('payment_type')
                         ->orWhere('payment_type', $paymentType);
                 })
+                ->when($paymentType === MpesaPayment::TYPE_SELL, function ($query) {
+                    $query->whereNull('pos_credentials');
+                })
                 ->latest()
                 ->first();
         }
 
-        if (! $payment) {
+        if (! $payment && ! $posCredentials) {
             $payment = MpesaPayment::where('phone_number', $phone)
                 ->whereIn('transaction_status', ['pending', 'failed'])
                 ->where(function ($query) use ($paymentType) {
@@ -276,6 +323,9 @@ class MpesaController extends Controller
                 })
                 ->when(in_array($paymentType, [MpesaPayment::TYPE_SELL, MpesaPayment::TYPE_PURCHASE], true), function ($query) {
                     $query->whereNull('consumed_by_transaction_id');
+                })
+                ->when($paymentType === MpesaPayment::TYPE_SELL, function ($query) {
+                    $query->whereNull('pos_credentials');
                 })
                 ->latest()
                 ->first();
@@ -287,7 +337,7 @@ class MpesaController extends Controller
             $accountRef = $payment->account_reference;
         }
 
-        $businessId = auth()->user()->business_id ?? null;
+        $businessId = $request->user()->business_id ?? null;
         if ($paymentType === MpesaPayment::TYPE_REGISTRATION) {
             $businessId = null;
         }
@@ -301,7 +351,7 @@ class MpesaController extends Controller
             $checkoutRequestID = $responseBody['CheckoutRequestID'] ?? null;
 
                 if (!$payment) {
-                    $payment = MpesaPayment::create([
+                    $payment = MpesaPayment::create(array_merge([
                         'user_id' => auth()->id(), // ✅ Use auth()->id() instead of $userId
                         'business_id' => $businessId,
                         'phone_number' => $phone,
@@ -314,7 +364,7 @@ class MpesaController extends Controller
                         'first_name' => $request->first_name,
                         'middle_name' => $request->middle_name,
                         'last_name' => $request->last_name,
-                    ]);
+                    ], $posCredentials ? ['pos_location_id' => $posLocationId, 'pos_credentials' => $posCredentials] : []));
                 } else {
                     $payment->update([
                         'user_id' => auth()->id(), // ✅ Fixed: Use auth()->id()
@@ -385,6 +435,27 @@ class MpesaController extends Controller
             'shortcode'   => $this->shortCode,
         ]);
         return null;
+    }
+
+    public function registerC2bUrls(string $number, string $validationUrl, string $confirmationUrl): void
+    {
+        if (empty($this->consumerKey) || empty($this->consumerSecret)) {
+            throw new \RuntimeException(__('payment.mpesa_configuration_missing'));
+        }
+        $token = $this->generateAccessToken();
+        if (empty($token)) {
+            throw new \RuntimeException('Unable to authenticate the M-Pesa C2B registration.');
+        }
+        $result = Http::withToken($token)->timeout(30)
+            ->post('https://api.safaricom.co.ke/mpesa/c2b/v2/registerurl', [
+                'ShortCode' => $number,
+                'ResponseType' => 'Completed',
+                'ValidationURL' => $validationUrl,
+                'ConfirmationURL' => $confirmationUrl,
+            ])->throw()->json();
+        if (! is_array($result) || (string) ($result['ResponseCode'] ?? '') !== '0') {
+            throw new \RuntimeException($result['errorMessage'] ?? $result['ResponseDescription'] ?? 'M-Pesa C2B URL registration was not confirmed.');
+        }
     }
 
     private function sendStkPush($phone, $amount, $accountRef, $paymentType = 'registration')
@@ -922,6 +993,11 @@ public function checkPaymentStatus(Request $request)
      */
     public function initiatePaymentDirect($phone, $amount, $accountReference)
     {
+        if (! $this->hasStkConfiguration()) {
+            Log::error('Subscription M-Pesa configuration is missing or incomplete.');
+            return ['success' => false, 'errorMessage' => __('payment.mpesa_configuration_missing')];
+        }
+
         $accessToken = $this->generateAccessToken();
         if (!$accessToken) {
             return ['success' => false, 'errorMessage' => 'Unable to generate access token'];
@@ -1063,6 +1139,21 @@ public function queryMpesaPaymentStatus($requestOrCheckoutId = null)
 
     if (empty($checkoutRequestId)) {
         return ['success' => false, 'error' => 'Missing checkout_request_id', 'message' => 'Missing checkout_request_id'];
+    }
+
+    if ($payment && $payment->payment_type === MpesaPayment::TYPE_SELL && $payment->pos_credentials) {
+        $credentials = $payment->pos_credentials;
+        if (empty($credentials['consumer_key']) || empty($credentials['consumer_secret'])
+            || empty($credentials['shortcode']) || empty($credentials['passkey'])
+            || empty($credentials['callback_url']) || empty($credentials['store_number'])
+            || ! in_array($credentials['shortcode_type'] ?? null, ['paybill', 'till'], true)) {
+            Log::error('Stored POS M-Pesa payment credentials are incomplete.', ['payment_id' => $payment->id]);
+            return ['success' => false, 'status' => 'error', 'message' => __('payment.pos_mpesa_incomplete')];
+        }
+        $this->setCustomCredentials(
+            $credentials['consumer_key'], $credentials['consumer_secret'], $credentials['shortcode'],
+            $credentials['passkey'], $credentials['callback_url'], $credentials['shortcode_type'], $credentials['store_number']
+        );
     }
 
     $accessToken = $this->generateAccessToken();

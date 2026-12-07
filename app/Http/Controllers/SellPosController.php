@@ -316,6 +316,9 @@ class SellPosController extends Controller
         $business_locations = BusinessLocation::forDropdown($business_id, false, true);
         $bl_attributes = $business_locations['attributes'];
         $business_locations = $business_locations['locations'];
+        if ($default_location && ! $business_locations->has($default_location->id)) {
+            return response()->view('cash_register.location_access', [], 403);
+        }
 
         //set first location as default locaton
         if (empty($default_location)) {
@@ -324,6 +327,12 @@ class SellPosController extends Controller
                 break;
             }
         }
+
+        $bcService = app(BusinessCentralSyncService::class);
+        $bc_branch_routing = $bcService->routesCustomerLocationsFor((int) $business_id);
+        $bc_branch_locations = $bc_branch_routing
+            ? $bcService->saleLocationOptions((int) $business_id, $user->permitted_locations())
+            : [];
 
         $payment_types = $this->productUtil->payment_types(null, true, $business_id);
 
@@ -384,12 +393,6 @@ class SellPosController extends Controller
 
         //Added check because $users is of no use if enable_contact_assign if false
         $users = config('constants.enable_contact_assign') ? User::forDropdown($business_id, false, false, false, true) : [];
-        $bcService = app(BusinessCentralSyncService::class);
-        $bc_branch_routing = $bcService->routesCustomerLocationsFor((int) $business_id);
-        $bc_branch_locations = $bc_branch_routing
-            ? $bcService->saleLocationOptions((int) $business_id, $user->permitted_locations())
-            : [];
-
         return view('sale_pos.create')
             ->with(compact(
                 'edit_discount',
@@ -552,7 +555,7 @@ class SellPosController extends Controller
                         (string) ($input['bc_routing_location_code'] ?? '')
                     );
                     if ($locationError !== null) {
-                        $output = ['success' => 0, 'msg' => $locationError];
+                        $output = ['success' => 0, 'msg' => $locationError, 'integration' => 'business_central', 'toast_type' => 'error'];
 
                         return $is_direct_sale ? redirect()->back()->with('status', $output) : $output;
                     }
@@ -572,6 +575,13 @@ class SellPosController extends Controller
                         ]);
                         $input['location_id'] = $bcSaleLocationId;
                     }
+                }
+
+                if (! BusinessLocation::where('business_id', $business_id)->active()->whereKey($input['location_id'] ?? null)->exists()
+                    || ! User::can_access_this_location($input['location_id'] ?? null, $business_id)) {
+                    $output = ['success' => 0, 'msg' => __('lang_v1.no_location_access_found')];
+
+                    return $is_direct_sale ? redirect()->back()->with('status', $output) : $output;
                 }
 
                 $discount = ['discount_type' => $input['discount_type'],
@@ -819,6 +829,12 @@ class SellPosController extends Controller
                                     ->first();
                             }
 
+                            if ($mpesaPayment && $mpesaPayment->pos_location_id
+                                && ($mpesaPayment->business_id != $transaction->business_id || $mpesaPayment->pos_location_id != $transaction->location_id)) {
+                                DB::rollBack();
+                                $output = ['success' => 0, 'msg' => __('payment.pos_mpesa_wrong_branch')];
+                                return ! $is_direct_sale ? $output : redirect()->back()->with('status', $output);
+                            }
                             $serverConfirmed = false;
 
                             // If we have a matching DB record and it's already marked paid, trust it only if it's not consumed by another transaction
@@ -848,6 +864,10 @@ class SellPosController extends Controller
                                         if (!$mpesaPayment) {
                                             $mpesaPayment = \App\MpesaPayment::where('checkout_request_id', $checkoutRequestId)
                                                 ->where('payment_type', 'sell')
+                                                ->where('business_id', $transaction->business_id)
+                                                ->where(function ($query) use ($transaction) {
+                                                    $query->whereNull('pos_location_id')->orWhere('pos_location_id', $transaction->location_id);
+                                                })
                                                 ->first();
                                         }
 
@@ -1005,6 +1025,7 @@ class SellPosController extends Controller
                 // from the finalize request and is polled while it runs.
                 BusinessCentralSyncService::$salePostStatusToken = (string) $request->input('bc_status_token', '');
                 if (($input['status'] ?? null) === 'final'
+                    && ! $transaction->is_suspend
                     && $businessCentralService->requiresSuccessfulSaleSyncFor((int) $business_id)) {
                     try {
                         $businessCentralService->syncSale($transaction);
@@ -1066,6 +1087,18 @@ class SellPosController extends Controller
                 }
 
                 if ($request->input('is_save_and_print') == 1) {
+                    if (($businessCentralSync['enabled'] ?? false)
+                        && ($businessCentralSync['success'] ?? null) === false) {
+                        return redirect()
+                            ->action([\App\Http\Controllers\SellController::class, 'index'])
+                            ->with('status', [
+                                'success' => 1,
+                                'toast_type' => 'warning',
+                                'integration' => 'business_central',
+                                'msg' => $businessCentralSync['message'],
+                            ]);
+                    }
+
                     //With BC enabled and the sale synced, stay in POS and print
                     //the BC report through the in-page browser print dialog
                     //instead of opening the public invoice page.
@@ -1078,18 +1111,7 @@ class SellPosController extends Controller
                     }
 
                     $url = $this->transactionUtil->getInvoiceUrl($transaction->id, $business_id);
-                    $response = redirect()->to($url . '?print_on_load=true');
-                    if (($businessCentralSync['enabled'] ?? false)
-                        && ($businessCentralSync['success'] ?? null) === false) {
-                        $response->with('status', [
-                            'success' => 1,
-                            'toast_type' => 'warning',
-                            'integration' => 'business_central',
-                            'msg' => $businessCentralSync['message'],
-                        ]);
-                    }
-
-                    return $response;
+                    return redirect()->to($url . '?print_on_load=true');
                 }
 
                 $msg = trans('sale.pos_sale_added');
@@ -1163,6 +1185,9 @@ class SellPosController extends Controller
                 $msg = $e->getMessage();
             }
             if (get_class($e) == \App\Exceptions\AdvanceBalanceNotAvailable::class) {
+                $msg = $e->getMessage();
+            }
+            if ($e instanceof \Illuminate\Validation\ValidationException && isset($e->errors()['payment'])) {
                 $msg = $e->getMessage();
             }
             if ($e instanceof BusinessCentralSaleSyncFailed) {
@@ -1397,8 +1422,20 @@ class SellPosController extends Controller
     public function edit($id)
     {
         $business_id = request()->session()->get('user.business_id');
+        $transaction = Transaction::where('business_id', $business_id)
+            ->where('type', 'sell')
+            ->with(['price_group', 'types_of_service'])
+            ->findOrFail($id);
+        $can_manage_suspended = auth()->user()->canAccessSuspendedSale($transaction);
+        if ($transaction->is_suspend && ! $can_manage_suspended) {
+            abort(403, 'Unauthorized action.');
+        }
+        if ($transaction->is_suspend && $transaction->businessCentralSaleMapping()
+            ->where('status', 'synced')->exists()) {
+            return back()->with('status', ['success' => 0, 'msg' => __('lang_v1.pos_suspended_already_in_bc')]);
+        }
 
-        if (!(auth()->user()->can('superadmin') || auth()->user()->can('sell.update')
+        if (!($can_manage_suspended || auth()->user()->can('superadmin') || auth()->user()->can('sell.update')
             || auth()->user()->can('edit_pos_payment')
             || ($this->moduleUtil->hasThePermissionInSubscription($business_id, 'repair_module') &&
                 auth()->user()->can('repair.update')))) {
@@ -1429,11 +1466,6 @@ class SellPosController extends Controller
         $business_details = $this->businessUtil->getDetails($business_id);
 
         $taxes = TaxRate::forBusinessDropdown($business_id, true, true);
-
-        $transaction = Transaction::where('business_id', $business_id)
-            ->where('type', 'sell')
-            ->with(['price_group', 'types_of_service'])
-            ->findorfail($id);
 
         $location_id = $transaction->location_id;
         $business_location = BusinessLocation::find($location_id);
@@ -1707,7 +1739,17 @@ class SellPosController extends Controller
      */
     public function update(Request $request, $id)
     {
-        if (!auth()->user()->can('sell.update') && !auth()->user()->can('direct_sell.access') &&
+        $original = Transaction::where('business_id', $request->session()->get('user.business_id'))
+            ->findOrFail($id);
+        $can_manage_suspended = auth()->user()->canAccessSuspendedSale($original);
+        if ($original->is_suspend && ! $can_manage_suspended) {
+            abort(403, 'Unauthorized action.');
+        }
+        if ($original->is_suspend && $original->businessCentralSaleMapping()
+            ->where('status', 'synced')->exists()) {
+            return ['success' => 0, 'msg' => __('lang_v1.pos_suspended_already_in_bc')];
+        }
+        if (!$can_manage_suspended && !auth()->user()->can('sell.update') && !auth()->user()->can('direct_sell.access') &&
             !auth()->user()->can('so.update') && !auth()->user()->can('edit_pos_payment')) {
             abort(403, 'Unauthorized action.');
         }
@@ -1775,6 +1817,13 @@ class SellPosController extends Controller
 
                 $business_id = $request->session()->get('user.business_id');
                 $user_id = $request->session()->get('user.id');
+                if (! BusinessLocation::where('business_id', $business_id)->active()->whereKey($input['location_id'] ?? null)->exists()
+                    || ! User::can_access_this_location($input['location_id'] ?? null, $business_id)
+                    || ! User::can_access_this_location($transaction_before->location_id, $business_id)) {
+                    $output = ['success' => 0, 'msg' => __('lang_v1.no_location_access_found')];
+
+                    return $is_direct_sale ? redirect()->back()->with('status', $output) : $output;
+                }
                 $commsn_agnt_setting = $request->session()->get('business.sales_cmsn_agnt');
                 $bcService = app(BusinessCentralSyncService::class);
                 $bcRouting = $bcService->routesCustomerLocationsFor((int) $business_id);
@@ -1791,7 +1840,7 @@ class SellPosController extends Controller
                             (string) ($input['bc_routing_location_code'] ?? '')
                         ) : null);
                     if ($locationError !== null) {
-                        $output = ['success' => 0, 'msg' => $locationError];
+                        $output = ['success' => 0, 'msg' => $locationError, 'integration' => 'business_central', 'toast_type' => 'error'];
 
                         return $is_direct_sale ? redirect()->back()->with('status', $output) : $output;
                     }
@@ -1891,7 +1940,7 @@ class SellPosController extends Controller
                     $input['additional_expense_key_4'] = $request->input('additional_expense_key_4');
                     $input['additional_expense_value_4'] = $request->input('additional_expense_value_4');
                 }
-                $only_payment = !$is_direct_sale && !auth()->user()->can('sell.update') && auth()->user()->can('edit_pos_payment');
+                $only_payment = !$is_direct_sale && !$can_manage_suspended && !auth()->user()->can('sell.update') && auth()->user()->can('edit_pos_payment');
 
                 //if edit pos not allowed and only edit payment allowed
                 if ($only_payment) {
@@ -1912,6 +1961,35 @@ class SellPosController extends Controller
 
                 //Begin transaction
                 DB::beginTransaction();
+
+                $usedApprovalTokens = [];
+                if (! $is_direct_sale && $transaction_before->type === 'sell') {
+                    $existingLineIds = $transaction_before->sell_lines()
+                        ->whereNull('parent_sell_line_id')->lockForUpdate()->pluck('id')->map(fn ($id) => (int) $id)->all();
+                    $submittedLineIds = collect($input['products'])
+                        ->pluck('transaction_sell_lines_id')->filter()->map(fn ($id) => (int) $id)->all();
+                    if (count($submittedLineIds) !== count(array_unique($submittedLineIds))
+                        || array_diff($submittedLineIds, $existingLineIds)) {
+                        DB::rollBack();
+
+                        return ['success' => 0, 'msg' => __('lang_v1.pos_supervisor_required')];
+                    }
+                    foreach ($transaction_before->business->requiresPosSupervisor() ? array_diff($existingLineIds, $submittedLineIds) : [] as $lineId) {
+                        $token = $request->input('pos_line_approvals.'.$lineId);
+                        $approval = is_string($token) ? $request->session()->get('pos_line_approvals.'.$token) : null;
+                        if (! is_array($approval)
+                            || ($approval['cashier_id'] ?? null) != $user_id
+                            || ($approval['sale_id'] ?? null) != $transaction_before->id
+                            || ($approval['action'] ?? null) !== 'remove_line'
+                            || ($approval['line_id'] ?? null) != $lineId
+                            || ($approval['expires_at'] ?? 0) < now()->timestamp) {
+                            DB::rollBack();
+
+                            return ['success' => 0, 'msg' => __('lang_v1.pos_supervisor_required')];
+                        }
+                        $usedApprovalTokens[] = $token;
+                    }
+                }
 
                 $transaction = $this->transactionUtil->updateSellTransaction($id, $business_id, $input, $invoice_total, $user_id);
                 if ($status_before !== 'final' && $bcRouting) {
@@ -2064,6 +2142,12 @@ class SellPosController extends Controller
                                         ->first();
                                 }
 
+                                if ($mpesaPayment && $mpesaPayment->pos_location_id
+                                    && ($mpesaPayment->business_id != $transaction->business_id || $mpesaPayment->pos_location_id != $transaction->location_id)) {
+                                    DB::rollBack();
+                                    $output = ['success' => 0, 'msg' => __('payment.pos_mpesa_wrong_branch')];
+                                    return ! $is_direct_sale ? $output : redirect()->back()->with('status', $output);
+                                }
                                 $serverConfirmed = false;
 
                                 // If we have a matching DB record and it's already marked paid, trust it only if not consumed by another transaction
@@ -2089,6 +2173,10 @@ class SellPosController extends Controller
                                             if (!$mpesaPayment) {
                                                 $mpesaPayment = \App\MpesaPayment::where('checkout_request_id', $checkoutRequestId)
                                                     ->where('payment_type', 'sell')
+                                                    ->where('business_id', $transaction->business_id)
+                                                    ->where(function ($query) use ($transaction) {
+                                                        $query->whereNull('pos_location_id')->orWhere('pos_location_id', $transaction->location_id);
+                                                    })
                                                     ->first();
                                             }
 
@@ -2178,9 +2266,34 @@ class SellPosController extends Controller
 
                 $this->transactionUtil->activityLog($transaction, 'edited', $transaction_before);
 
-                DB::commit();
+                $businessCentralSync = null;
+                if ($transaction_before->is_suspend && ! $transaction->is_suspend
+                    && $transaction->status === 'final'
+                    && $bcService->requiresSuccessfulSaleSyncFor((int) $business_id)) {
+                    try {
+                        $bcService->syncSale($transaction);
+                    } catch (\Throwable $e) {
+                        $businessCentralError = mb_substr(trim(strip_tags($e->getMessage())), 0, 500);
+                        throw new BusinessCentralSaleSyncFailed(
+                            'Sale was not completed in POS because Business Central rejected it: '.$businessCentralError,
+                            0,
+                            $e
+                        );
+                    }
+                }
 
-                SellCreatedOrModified::dispatch($transaction->fresh() ?? $transaction);
+                DB::commit();
+                foreach ($usedApprovalTokens as $token) {
+                    $request->session()->forget('pos_line_approvals.'.$token);
+                }
+
+                $eventResponses = SellCreatedOrModified::dispatch($transaction->fresh() ?? $transaction);
+                foreach ($eventResponses as $eventResponse) {
+                    if (is_array($eventResponse) && ($eventResponse['integration'] ?? null) === 'business_central') {
+                        $businessCentralSync = $eventResponse;
+                        break;
+                    }
+                }
 
                 if (($input['status'] ?? null) === 'final') {
                     $reconcileResult = $this->sellPostingAuditService->reconcileTransaction($transaction->fresh() ?? $transaction);
@@ -2194,7 +2307,9 @@ class SellPosController extends Controller
                 }
 
                 if ($request->input('is_save_and_print') == 1) {
-                    if (($input['status'] ?? null) === 'final' && $status_before !== 'final') {
+                    if (($input['status'] ?? null) === 'final'
+                        && ($status_before !== 'final' || $transaction_before->is_suspend)
+                        && ! $transaction->is_suspend) {
                         $bc_print_url = $this->businessCentralInvoiceUrl(
                             (int) $business_id,
                             (int) $transaction->id,
@@ -2240,7 +2355,7 @@ class SellPosController extends Controller
                             $invoice_layout_id,
                             false,
                             null,
-                            $status_before !== 'final'
+                            ($status_before !== 'final' || $transaction_before->is_suspend) && ! $transaction->is_suspend
                         );
                     } else {
                         $receipt = '';
@@ -2248,6 +2363,11 @@ class SellPosController extends Controller
                 }
 
                 $output = ['success' => 1, 'msg' => $msg, 'receipt' => $receipt];
+
+                if (($businessCentralSync['enabled'] ?? false)
+                    && ($businessCentralSync['success'] ?? null) === false) {
+                    $output['business_central_sync'] = $businessCentralSync;
+                }
 
                 if (!empty($whatsapp_link)) {
                     $output['whatsapp_link'] = $whatsapp_link;
@@ -2261,8 +2381,17 @@ class SellPosController extends Controller
             DB::rollBack();
             \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
             $output = ['success' => 0,
-                'msg' => __('messages.something_went_wrong'),
+                'msg' => $e instanceof BusinessCentralSaleSyncFailed
+                    ? $e->getMessage()
+                    : __('messages.something_went_wrong'),
             ];
+            if ($e instanceof \Illuminate\Validation\ValidationException && isset($e->errors()['payment'])) {
+                $output['msg'] = $e->getMessage();
+            }
+            if ($e instanceof BusinessCentralSaleSyncFailed) {
+                $output['integration'] = 'business_central';
+                $output['toast_type'] = 'error';
+            }
         }
 
         if (!$is_direct_sale) {
@@ -2346,14 +2475,36 @@ class SellPosController extends Controller
         }
 
         if (request()->ajax()) {
+            $business_id = request()->session()->get('user.business_id');
+            $sale = Transaction::where('business_id', $business_id)->findOrFail($id);
+            $approvalToken = null;
+            if ($sale->is_suspend) {
+                abort_unless(auth()->user()->canAccessSuspendedSale($sale), 403);
+                if ($sale->businessCentralSaleMapping()->where('status', 'synced')->exists()) {
+                    return response()->json(['success' => false, 'msg' => __('lang_v1.pos_suspended_already_in_bc')], 409);
+                }
+                if ($sale->business->requiresPosSupervisor()) {
+                    $approvalToken = request()->input('supervisor_approval');
+                    $approval = is_string($approvalToken) ? request()->session()->get('pos_line_approvals.'.$approvalToken) : null;
+                    if (! is_array($approval)
+                        || ($approval['cashier_id'] ?? null) != auth()->id()
+                        || ($approval['sale_id'] ?? null) != $sale->id
+                        || ($approval['action'] ?? null) !== 'cancel'
+                        || ($approval['expires_at'] ?? 0) < now()->timestamp) {
+                        return response()->json(['success' => false, 'msg' => __('lang_v1.pos_supervisor_required')], 403);
+                    }
+                }
+            }
             try {
-                $business_id = request()->session()->get('user.business_id');
                 //Begin transaction
                 DB::beginTransaction();
 
                 $output = $this->transactionUtil->deleteSale($business_id, $id);
 
                 DB::commit();
+                if ($approvalToken && ! empty($output['success'])) {
+                    request()->session()->forget('pos_line_approvals.'.$approvalToken);
+                }
             } catch (\Exception $e) {
                 DB::rollBack();
                 \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
@@ -2420,7 +2571,35 @@ class SellPosController extends Controller
             $pos_settings['allow_overselling'] = true;
         }
 
-        $product = $this->productUtil->getDetailsFromVariation($variation_id, $business_id, $location_id, $check_qty);
+        try {
+            $product = $this->productUtil->getDetailsFromVariation($variation_id, $business_id, $location_id, $check_qty);
+        } catch (ModelNotFoundException $e) {
+            if ($check_qty
+                && BusinessLocation::where('business_id', $business_id)->whereKey($location_id)->exists()
+                && User::can_access_this_location($location_id, $business_id)) {
+                $variation = Variation::whereKey($variation_id)
+                    ->whereHas('product', function ($query) use ($business_id) {
+                        $query->where('business_id', $business_id)->where('enable_stock', 1);
+                    })
+                    ->whereHas('product_variation')
+                    ->with('product.unit')
+                    ->first();
+                if ($variation) {
+                    $available = $this->productUtil->getCurrentStock($variation_id, $location_id);
+                    if ($available <= 0) {
+                        return [
+                            'success' => false,
+                            'msg' => __('lang_v1.item_out_of_stock').'. '.__('validation.custom-messages.quantity_not_available', [
+                                'qty' => $this->productUtil->num_f($available, false, null, true),
+                                'unit' => $variation->product->unit->short_name ?? '',
+                            ]),
+                        ];
+                    }
+                }
+            }
+
+            throw $e;
+        }
 
         if (!isset($product->quantity_ordered)) {
             $product->quantity_ordered = $quantity;
@@ -2598,6 +2777,9 @@ class SellPosController extends Controller
             }
 
             $output = $this->getSellLineRow($variation_id, $location_id, $quantity, $row_count, $is_direct_sell);
+            if (! $output['success']) {
+                return $output;
+            }
 
             if ($this->transactionUtil->isModuleEnabled('modifiers') && !$is_direct_sell) {
                 $variation = Variation::find($variation_id);
@@ -2624,7 +2806,7 @@ class SellPosController extends Controller
             \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
 
             $output['success'] = false;
-            $output['msg'] = __('lang_v1.item_out_of_stock');
+            $output['msg'] = __('messages.something_went_wrong');
         }
 
         return $output;
@@ -2811,6 +2993,7 @@ class SellPosController extends Controller
         try {
             $settings = AdminSetting::firstOrFail();
             $client = new BusinessCentralClient($settings);
+            $renderedReportId = null;
             $is_initial_print = $request->boolean('initial_print')
                 && URL::hasValidSignature($request);
 
@@ -2818,9 +3001,9 @@ class SellPosController extends Controller
             //if BC refuses (e.g. the user lacks reprint permission), the BC
             //error is surfaced instead of printing a different document.
             if ($client->hasSalesCodeunit() && ! $is_initial_print) {
-                $pdf = $client->reprintSalesInvoiceReportPdf($mapping->bc_id);
+                $pdf = $client->reprintSalesInvoiceReportPdf($mapping->bc_id, $renderedReportId);
             } elseif ($client->hasSalesCodeunit()) {
-                $pdf = $client->salesInvoiceReportPdf($mapping->bc_id);
+                $pdf = $client->salesInvoiceReportPdf($mapping->bc_id, $renderedReportId);
             } else {
                 //Standard API path: no caching, so BC re-checks read permission
                 //on every print.
@@ -2849,12 +3032,21 @@ class SellPosController extends Controller
         //exactly like non-integrated receipts (no new tab).
         if ($request->input('format') === 'html') {
             try {
-                $html = $this->businessCentralPdfToPrintableHtml($pdf);
+                if ($client->hasSalesCodeunit() && $renderedReportId === null
+                    && (int) $settings->business_central_unregistered_invoice_report_id > 0
+                    && in_array(50163, [
+                        (int) $settings->business_central_invoice_report_id,
+                        (int) $settings->business_central_unregistered_invoice_report_id,
+                    ], true)) {
+                    throw new \DomainException('Update the BreMac POS BC extension before printing: BC did not identify the selected invoice report.');
+                }
+                $html = $this->businessCentralPdfToPrintableHtml($pdf, $renderedReportId === 50163);
 
                 return response()->json([
                     'success' => 1,
                     'html' => $html,
                     'print_title' => $invoiceNumber,
+                    'thermal_receipt' => $renderedReportId === 50163,
                 ]);
             } catch (\Throwable $e) {
                 \Log::warning('Business Central invoice PDF to image conversion failed.', [
@@ -2863,7 +3055,9 @@ class SellPosController extends Controller
                 ]);
 
                 return response()->json(['success' => 0,
-                    'msg' => 'The Business Central invoice could not be prepared for printing.']);
+                    'msg' => $e instanceof \DomainException
+                        ? $e->getMessage()
+                        : 'The Business Central invoice could not be prepared for printing.']);
             }
         }
 
@@ -2880,11 +3074,11 @@ class SellPosController extends Controller
      * Converts a BC invoice PDF into print-ready HTML (one full-width image
      * per page) using poppler's pdftoppm.
      */
-    private function businessCentralPdfToPrintableHtml(string $pdf): string
+    private function businessCentralPdfToPrintableHtml(string $pdf, bool $thermalReceipt = false): string
     {
-        $cacheKey = 'bc-invoice-print-html-'.md5($pdf);
+        $cacheKey = 'bc-invoice-print-html-'.($thermalReceipt ? 'receipt-80mm-v3-' : '').md5($pdf);
 
-        return \Cache::remember($cacheKey, now()->addHours(12), function () use ($pdf) {
+        return \Cache::remember($cacheKey, now()->addHours(12), function () use ($pdf, $thermalReceipt) {
             $pdfPath = tempnam(sys_get_temp_dir(), 'bcinv');
             $pagePrefix = $pdfPath.'_pg';
             try {
@@ -2900,6 +3094,10 @@ class SellPosController extends Controller
                 sort($pages, SORT_NATURAL);
                 if (empty($pages)) {
                     throw new \RuntimeException('pdftoppm produced no pages for the BC invoice PDF.');
+                }
+
+                if ($thermalReceipt) {
+                    return $this->businessCentralThermalReceiptHtml($pages);
                 }
 
                 $html = '<div class="bc-invoice-pages">';
@@ -2920,6 +3118,89 @@ class SellPosController extends Controller
                 }
             }
         });
+    }
+
+    private function businessCentralThermalReceiptHtml(array $pages): string
+    {
+        $dpi = 150;
+        $rollWidthMm = 79.9;
+        $rollWidthPixels = (int) floor($rollWidthMm * $dpi / 25.4);
+        $bottomMarginPixels = (int) ceil(2 * $dpi / 25.4);
+        $stripHeightPixels = (int) floor(10 * $dpi / 25.4);
+        $images = [];
+        $totalHeightPixels = 0;
+
+        foreach ($pages as $page) {
+            $image = imagecreatefrompng($page);
+            if ($image === false) {
+                throw new \RuntimeException('Unable to read a rendered Business Central receipt page.');
+            }
+            try {
+                $width = imagesx($image);
+                $height = imagesy($image);
+                $lastInkRow = -1;
+                for ($y = 0; $y < $height; $y++) {
+                    for ($x = 0; $x < $width; $x++) {
+                        if ((imagecolorat($image, $x, $y) & 0xFFFFFF) !== 0xFFFFFF) {
+                            if ($x >= $rollWidthPixels) {
+                                throw new \DomainException('The BC receipt contains content outside 80 mm. Adjust report 50163 in Business Central before printing.');
+                            }
+                            $lastInkRow = $y;
+                        }
+                    }
+                }
+                if ($lastInkRow < 0) {
+                    continue;
+                }
+                $cropWidth = min($width, $rollWidthPixels);
+                $cropHeight = min($height, $lastInkRow + 1 + $bottomMarginPixels);
+                for ($top = 0; $top < $cropHeight; $top += $stripHeightPixels) {
+                    $strip = imagecrop($image, [
+                        'x' => 0,
+                        'y' => $top,
+                        'width' => $cropWidth,
+                        'height' => min($stripHeightPixels, $cropHeight - $top),
+                    ]);
+                    if ($strip === false) {
+                        throw new \RuntimeException('Unable to crop a Business Central receipt page.');
+                    }
+                    try {
+                        if (! imagepng($strip, $page)) {
+                            throw new \RuntimeException('Unable to save a Business Central receipt page.');
+                        }
+                    } finally {
+                        imagedestroy($strip);
+                    }
+                    $images[] = [
+                        'data' => base64_encode((string) file_get_contents($page)),
+                        'width_mm' => $cropWidth * 25.4 / $dpi,
+                    ];
+                }
+                $totalHeightPixels += $cropHeight;
+            } finally {
+                imagedestroy($image);
+            }
+        }
+
+        if (empty($images)) {
+            throw new \DomainException('The Business Central receipt is blank.');
+        }
+        $heightMm = $totalHeightPixels * 25.4 / $dpi;
+        if ($heightMm > 5000) {
+            throw new \DomainException('The Business Central receipt is too long to print safely on an 80 mm roll.');
+        }
+
+        $widthMm = number_format($rollWidthMm, 1, '.', '');
+        $html = '<style>@media print { @page { size: auto; margin: 0; }'
+            .' html, body { margin: 0; padding: 0; }'
+            .' .bc-thermal-receipt { width: '.$widthMm.'mm; margin: 0; padding: 0; } }</style>'
+            .'<div class="bc-invoice-pages bc-thermal-receipt">';
+        foreach ($images as $image) {
+            $html .= '<img src="data:image/png;base64,'.$image['data'].'" style="display:block;width:'
+                .number_format($image['width_mm'], 3, '.', '').'mm;height:auto;">';
+        }
+
+        return $html.'</div>';
     }
 
     /**

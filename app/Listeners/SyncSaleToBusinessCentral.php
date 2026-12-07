@@ -16,10 +16,10 @@ class SyncSaleToBusinessCentral
     public function handle(SellCreatedOrModified $event): array
     {
         $businessId = (int) $event->transaction->business_id;
-        if (! $this->service->enabledFor($businessId)) {
+        if (! $this->service->enabledFor($businessId) || $event->transaction->is_suspend) {
             return [
                 'integration' => 'business_central',
-                'enabled' => false,
+                'enabled' => $this->service->enabledFor($businessId),
                 'success' => null,
             ];
         }

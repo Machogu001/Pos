@@ -5,8 +5,8 @@ return [
     |--------------------------------------------------------------------------
     | M-Pesa Daraja API credentials
     |--------------------------------------------------------------------------
-    | Used by MpesaController for POS/sell and purchase payments.
-    | Subscription payments use the credentials stored in admin_settings.
+    | Default credentials for POS, subscription, registration and purchase
+    | payments when no applicable separate configuration is enabled.
     */
     'consumer_key'    => env('MPESA_CONSUMER_KEY'),
     'consumer_secret' => env('MPESA_CONSUMER_SECRET'),

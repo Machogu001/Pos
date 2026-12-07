@@ -250,7 +250,7 @@ class ManageUserController extends Controller
         $locations = BusinessLocation::where('business_id', $business_id)
                                     ->get();
 
-        $permitted_locations = $user->permitted_locations();
+        $permitted_locations = $user->permitted_locations($business_id);
         $username_ext = $this->moduleUtil->getUsernameExtension();
 
         //Get user form part from modules
@@ -283,6 +283,18 @@ class ManageUserController extends Controller
         $canChangeStatus = auth()->user()->can('user.status.change');
         $canChangePassword = auth()->user()->can('user.password.reset');
 
+        if ($request->has('pos_supervisor_fields')) {
+            abort_unless(auth()->user()->can('business_settings.access'), 403);
+            $request->validate([
+                'is_pos_supervisor' => ['nullable', 'boolean'],
+                'clear_pos_supervisor_pin' => ['nullable', 'boolean'],
+                'pos_supervisor_pin' => ['nullable', 'string', 'regex:/^[0-9]{6}$/', 'prohibited_if:clear_pos_supervisor_pin,1'],
+            ]);
+            if ($request->filled('pos_supervisor_pin') || $request->boolean('clear_pos_supervisor_pin')) {
+                abort_unless($canChangePassword, 403);
+            }
+        }
+
         try {
             $request->validate([
                 'contact_number' => ['required', 'string', 'max:20'],
@@ -304,6 +316,14 @@ class ManageUserController extends Controller
             $user_data['otp_login_enabled'] = $request->boolean('otp_login_enabled');
             $user_data['stock_alert_sms_notification_enabled'] = $request->boolean('stock_alert_sms_notification_enabled');
             $user_data['stock_alert_email_notification_enabled'] = $request->boolean('stock_alert_email_notification_enabled');
+            if ($request->has('pos_supervisor_fields')) {
+                $user_data['is_pos_supervisor'] = $request->boolean('is_pos_supervisor');
+                if ($request->filled('pos_supervisor_pin')) {
+                    $user_data['pos_supervisor_pin'] = Hash::make($request->input('pos_supervisor_pin'));
+                } elseif ($request->boolean('clear_pos_supervisor_pin')) {
+                    $user_data['pos_supervisor_pin'] = null;
+                }
+            }
 
             if (! $canChangeStatus) {
                 unset($user_data['status']);

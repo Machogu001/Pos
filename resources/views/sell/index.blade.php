@@ -2,6 +2,7 @@
 @section('title', __('lang_v1.all_sales'))
 
 @section('content')
+    @include('sale_pos.partials.supervisor_approval')
 
     <!-- Content Header (Page header) -->
     <section class="content-header no-print">
@@ -128,6 +129,7 @@
 @stop
 
 @section('javascript')
+    @include('sale_pos.partials.supervisor_approval_scripts')
     <style>
         /* Ensure List POS headers show clear sort affordance even with scroll table CSS variants. */
         #sell_table_wrapper table.dataTable thead th.sorting,

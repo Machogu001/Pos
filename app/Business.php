@@ -41,6 +41,13 @@ class Business extends Model
         'weighing_scale_setting' => 'array',
     ];
 
+    public function requiresPosSupervisor(): bool
+    {
+        $settings = empty($this->pos_settings) ? [] : json_decode($this->pos_settings, true, 512, JSON_THROW_ON_ERROR);
+
+        return ! empty($settings['require_pos_supervisor']);
+    }
+
     public static function normalizeCommonSettings($commonSettings = [])
     {
         $commonSettings = is_array($commonSettings) ? $commonSettings : [];

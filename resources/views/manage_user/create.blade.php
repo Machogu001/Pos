@@ -372,6 +372,7 @@
 </style>
 @endsection
 @section('javascript')
+@include('manage_user.partials.location_access_script')
 <script type="text/javascript">
   __page_leave_confirmation('#user_add_form');
   $(document).ready(function(){

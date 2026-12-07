@@ -330,9 +330,10 @@ $(document).ready(function() {
 
                         //Pre select lot number only if the searched term is same as the lot number
                         var purchase_line_id = ui.item.purchase_line_id && searched_term == ui.item.lot_number ? ui.item.purchase_line_id : null;
-                        pos_product_row(ui.item.variation_id, purchase_line_id);
+                        pos_product_row(ui.item.variation_id, purchase_line_id, null, 1, !!ui.item.bc_barcode_scan);
                     } else {
-                        alert(LANG.out_of_stock);
+                        showToast('warning', LANG.out_of_stock);
+                        window.playWarning();
                     }
                 },
             })
@@ -502,12 +503,15 @@ $(document).ready(function() {
                             ? ui.item.purchase_line_id
                             : null;
                     //pos_product_row is synchronous, so the row exists after this call
-                    pos_product_row(ui.item.variation_id, purchase_line_id);
+                    pos_product_row(ui.item.variation_id, purchase_line_id, null, 1, !!ui.item.bc_barcode_scan);
 
                     //Item added: move the cursor to the qty column of its row
-                    __bc_inline_focus_qty(ui.item.variation_id);
+                    if (!ui.item.bc_barcode_scan) {
+                        __bc_inline_focus_qty(ui.item.variation_id);
+                    }
                 } else {
-                    alert(LANG.out_of_stock);
+                    showToast('warning', LANG.out_of_stock);
+                    window.playWarning();
                     $('#bc_inline_product_search').focus();
                 }
                 return false;
@@ -526,6 +530,77 @@ $(document).ready(function() {
             if (e.which == 13) {
                 e.preventDefault();
             }
+        });
+    }
+
+    if ($('#bc_barcode_scan_enabled').length) {
+        $('#search_product, #bc_inline_product_search').each(function() {
+            var input = this;
+            var pending = false;
+            var scans = [];
+
+            function processScan() {
+                if (pending || !scans.length) return;
+                var scan = scans.shift();
+                pending = true;
+                $.getJSON('/products/list', {
+                    bc_barcode_lookup: 1,
+                    term: scan.term,
+                    location_id: scan.location,
+                    price_group: scan.priceGroup
+                }).done(function(result) {
+                    if ($('input#location_id').val() !== scan.location ||
+                        $('select#customer_id').val() !== scan.customer ||
+                        ($('#price_group').val() || '') !== scan.priceGroup) {
+                        toastr.error('Sale details changed before barcode ' + scan.term + ' could be added. Scan it again.');
+                        return;
+                    }
+                    if (!result.found) {
+                        if (!input.value && !scans.length && document.activeElement === input) {
+                            input.value = scan.term;
+                            $(input).trigger($.Event('keydown', { keyCode: 13, which: 13 }));
+                        } else {
+                            toastr.error('No barcode match for ' + scan.term + '.');
+                        }
+                        return;
+                    }
+                    var autocomplete = $(input).autocomplete('instance');
+                    var activeElement = document.activeElement;
+                    var currentValue = input.value;
+                    var cursorStart = input.selectionStart;
+                    var cursorEnd = input.selectionEnd;
+                    autocomplete.requestIndex++;
+                    autocomplete.close();
+                    result.item.bc_barcode_scan = true;
+                    autocomplete._trigger('select', null, { item: result.item });
+                    input.value = currentValue;
+                    if (!$('.modal.in').length && activeElement && document.contains(activeElement)) {
+                        activeElement.focus();
+                        if (activeElement === input && cursorStart !== null && cursorEnd !== null) {
+                            input.setSelectionRange(cursorStart, cursorEnd);
+                        }
+                    }
+                }).fail(function(xhr) {
+                    toastr.error((xhr.responseJSON && xhr.responseJSON.message) || 'Barcode lookup failed for ' + scan.term + '. Please scan it again.');
+                }).always(function() {
+                    pending = false;
+                    processScan();
+                });
+            }
+
+            input.addEventListener('keydown', function(event) {
+                if (event.key !== 'Enter' || !input.value.trim()) return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                scans.push({
+                    term: input.value,
+                    location: $('input#location_id').val(),
+                    customer: $('select#customer_id').val(),
+                    priceGroup: $('#price_group').val() || ''
+                });
+                input.value = '';
+                processScan();
+            }, true);
         });
     }
 
@@ -755,14 +830,43 @@ $(document).ready(function() {
 
     //Remove row on click on remove row
     $('table#pos_table tbody').on('click', 'i.pos_remove_row', function() {
-        $(this)
-            .parents('tr')
-            .remove();
-        pos_total_row();
+        var row = $(this).closest('tr');
+        var lineId = row.find('input[name$="[transaction_sell_lines_id]"]').first().val();
+        if (!$('#pos_supervisor_approval').length) {
+            row.remove();
+            pos_total_row();
+            return;
+        }
+        if (typeof window.__pos_supervisor_approval !== 'function') {
+            toastr.error($('#pos_supervisor_approval').data('unavailable'));
+            return;
+        }
+        window.__pos_supervisor_approval('remove_line', lineId).then(function(approval) {
+            if (!approval) return;
+            if (lineId && approval.token) {
+                $('<input>', {
+                    type: 'hidden',
+                    name: 'pos_line_approvals[' + lineId + ']',
+                    value: approval.token,
+                }).appendTo(pos_form_obj);
+            }
+            row.remove();
+            pos_total_row();
+        });
     });
 
     //Cancel the invoice
     $('button#pos-cancel').click(function() {
+        if ($('#pos_supervisor_approval').length) {
+            if (typeof window.__pos_supervisor_approval !== 'function') {
+                toastr.error($('#pos_supervisor_approval').data('unavailable'));
+                return;
+            }
+            window.__pos_supervisor_approval('cancel').then(function(approval) {
+                if (approval) reset_pos_form();
+            });
+            return;
+        }
         swal({
             title: LANG.sure,
             icon: 'warning',
@@ -917,6 +1021,13 @@ $(document).ready(function() {
         }
 
         var pay_method = $(this).data('pay_method');
+        if ($('#payment_rows_div .mpesa_payment_id').filter(function () { return this.value !== ''; }).length) {
+            $('#modal_payment').modal('show');
+            if (__read_number($('#in_balance_due')) > 0) {
+                $('#mpesa_multipay').prop('checked', true).trigger('change');
+            }
+            return true;
+        }
 
         //If pay method is credit sale submit form
         if (pay_method == 'credit_sale') {
@@ -1935,13 +2046,15 @@ function get_recent_transactions(status, element_obj) {
 }
 
 //variation_id is null when weighing_scale_barcode is used.
-function pos_product_row(variation_id = null, purchase_line_id = null, weighing_scale_barcode = null, quantity = 1) {
+function pos_product_row(variation_id = null, purchase_line_id = null, weighing_scale_barcode = null, quantity = 1, increment_existing = false) {
 
     //Get item addition method
     var item_addtn_method = 0;
     var add_via_ajax = true;
 
-    if (variation_id != null && $('#item_addition_method').length) {
+    if (increment_existing) {
+        item_addtn_method = 1;
+    } else if (variation_id != null && $('#item_addition_method').length) {
         item_addtn_method = $('#item_addition_method').val();
     }
 
@@ -2368,6 +2481,12 @@ function reset_pos_form(){
 	if(sell_form[0]){
 		sell_form[0].reset();
 	}
+    $('#payment_rows_div .payment_row').each(function () {
+        if (window.resetMpesaRowState) {
+            window.resetMpesaRowState(this, { clearPhone: true });
+        }
+    });
+    $('#mpesa_multipay').prop('checked', false);
 	set_default_customer();
 	set_location();
 

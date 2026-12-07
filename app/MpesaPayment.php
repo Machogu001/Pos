@@ -22,6 +22,8 @@ class MpesaPayment extends Model
         'last_name',
         'user_id',
         'business_id',
+        'pos_location_id',
+        'pos_credentials',
         'phone_number',
         'amount',
         'account_reference',
@@ -29,6 +31,7 @@ class MpesaPayment extends Model
         'consumed_at',
         'payment_type',
         'mpesa_receipt_number',
+        'c2b_receipt_id',
         'merchant_request_id',
         'checkout_request_id',
         'result_code',
@@ -37,6 +40,10 @@ class MpesaPayment extends Model
         'paid_at',
         'subscription_id', // Make sure this is in fillable
     ];
+
+    protected $hidden = ['pos_credentials'];
+
+    protected $casts = ['pos_credentials' => 'encrypted:array'];
 
     protected static function booted(): void
     {

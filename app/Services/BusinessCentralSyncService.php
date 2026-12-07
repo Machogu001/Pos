@@ -8,6 +8,7 @@ use App\BusinessCentralLocationMapping;
 use App\BusinessCentralSalesperson;
 use App\BusinessLocation;
 use App\Contact;
+use App\Exceptions\BusinessCentralConfigurationException;
 use App\Product;
 use App\ProductUnitConversion;
 use App\PurchaseLine;
@@ -92,6 +93,12 @@ class BusinessCentralSyncService
             && (bool) ($this->settings->business_central_branch_routing_enabled ?? false);
     }
 
+    public function syncsItemBarcodesFor(?int $businessId = null): bool
+    {
+        return $this->enabledFor($businessId)
+            && (bool) $this->settings->business_central_item_barcodes_enabled;
+    }
+
     public function mappedSaleLocationCode(int $businessId, int $locationId): ?string
     {
         return BusinessCentralLocationMapping::where('business_id', $businessId)
@@ -117,7 +124,7 @@ class BusinessCentralSyncService
                 continue;
             }
             if (isset($options[$code])) {
-                throw new RuntimeException('Business Central location '.$code.' is mapped to more than one POS branch.');
+                throw new BusinessCentralConfigurationException('Business Central location '.$code.' is mapped to more than one POS branch.');
             }
             $options[$code] = [
                 'id' => (int) $mapping->id,
@@ -133,7 +140,11 @@ class BusinessCentralSyncService
     {
         try {
             $this->saleLocationOptions($businessId, $permittedLocations);
-        } catch (RuntimeException $e) {
+        } catch (BusinessCentralConfigurationException $e) {
+            Log::warning('Invalid Business Central sale location setup.', [
+                'business_id' => $businessId,
+                'error' => $e->getMessage(),
+            ]);
             return $e->getMessage();
         }
         if (! Contact::where('business_id', $businessId)->whereIn('type', ['customer', 'both'])
@@ -476,16 +487,32 @@ class BusinessCentralSyncService
         if (! $this->enabledFor((int) $transaction->business_id)
             || $transaction->type !== 'sell'
             || $transaction->status !== 'final'
+            || $transaction->is_suspend
             || $transaction->sub_type === 'subscription_invoice') {
             return false;
         }
 
         $mapping = $this->mapping('sale', $transaction->id);
-        if ($mapping->status === 'synced') {
-            return true;
-        }
-
         try {
+            if ($mapping->status === 'synced') {
+                $this->applyConfirmedMpesaPayments($transaction, $mapping);
+                return true;
+            }
+            $client = $this->client();
+            if ($this->settings->business_central_mpesa_auto_post_enabled && ! $transaction->is_direct_sale
+                && $transaction->payment_lines()->where('is_return', 1)->where('amount', '>', 0)->exists()
+                && \App\MpesaPayment::where('consumed_by_transaction_id', $transaction->id)
+                    ->where('business_id', $transaction->business_id)->where('payment_type', 'sell')->where('transaction_status', 'paid')->exists()
+                && trim((string) $this->settings->business_central_mpesa_change_payment_method) === '') {
+                throw new RuntimeException('Configure the Cash Change Payment Method Code in BC Payment Settings before posting M-Pesa overpayments.');
+            }
+            if ($this->settings->business_central_mpesa_auto_post_enabled
+                && ! $transaction->is_direct_sale && \App\MpesaPayment::where('business_id', $transaction->business_id)
+                ->where('consumed_by_transaction_id', $transaction->id)->where('payment_type', 'sell')
+                ->where('transaction_status', 'paid')->exists()
+                && (! $client->hasSalesCodeunit() || trim((string) $this->settings->business_central_mpesa_payment_method) === '')) {
+                throw new RuntimeException('Configure the BC M-Pesa Payment Method Code and updated sales codeunit in BC Payment Settings.');
+            }
             $this->reportSalePostStatus([
                 'state' => 'preparing',
                 'step' => 'Checking the Business Central branch, customer, and salesperson',
@@ -526,7 +553,6 @@ class BusinessCentralSyncService
                 );
             }
 
-            $client = $this->client();
             if ($branchRouting && ! $client->hasSalesCodeunit()) {
                 throw new RuntimeException('Business Central branch routing requires the updated BreMac POS sales codeunit.');
             }
@@ -578,6 +604,7 @@ class BusinessCentralSyncService
                     'last_error' => null,
                     'last_synced_at' => now(),
                 ]);
+                $this->applyConfirmedMpesaPayments($transaction, $mapping);
                 $this->reportSalePostStatus([
                     'state' => 'done',
                     'step' => 'Posted as '.($posted['number'] ?? 'a Business Central invoice'),
@@ -654,7 +681,7 @@ class BusinessCentralSyncService
 
             return true;
         } catch (Throwable $e) {
-            if (! empty($mapping->bc_id)) {
+            if (! empty($mapping->bc_id) && $mapping->last_synced_at === null) {
                 try {
                     if ($this->client()->delete('salesInvoices('.rawurlencode($mapping->bc_id).')')) {
                         $mapping->bc_id = null;
@@ -702,6 +729,58 @@ class BusinessCentralSyncService
         return null;
     }
 
+    protected function applyConfirmedMpesaPayments(Transaction $transaction, BusinessCentralMapping $mapping): void
+    {
+        if (! $this->settings->business_central_mpesa_auto_post_enabled || $transaction->is_direct_sale) {
+            return;
+        }
+        $payments = \App\MpesaPayment::where('business_id', $transaction->business_id)
+            ->where('consumed_by_transaction_id', $transaction->id)
+            ->where('payment_type', 'sell')
+            ->where('transaction_status', 'paid')
+            ->orderBy('id')
+            ->get();
+        if ($payments->isEmpty()) {
+            return;
+        }
+        $method = trim((string) $this->settings->business_central_mpesa_payment_method);
+        $client = $this->client();
+        if ($method === '' || ! $client->hasSalesCodeunit()) {
+            throw new RuntimeException('Configure the BC M-Pesa Payment Method Code and updated sales codeunit in BC Payment Settings.');
+        }
+        $change = (int) round((float) $transaction->payment_lines()->where('is_return', 1)->sum('amount') * 100);
+        $changeMethod = trim((string) $this->settings->business_central_mpesa_change_payment_method);
+        if ($change > 0 && ($changeMethod === '' || $transaction->payment_lines()->where('is_return', 1)
+            ->where('amount', '>', 0)->where('method', '!=', 'cash')->exists())) {
+            throw new RuntimeException('M-Pesa overpayments require cash change and a Cash Change Payment Method Code in BC Payment Settings.');
+        }
+        if ($change > (int) round((float) $payments->sum('amount') * 100)) {
+            throw new RuntimeException('Cash change exceeds the confirmed M-Pesa receipts. Reconcile the payment allocation before BC posting.');
+        }
+        foreach ($payments as $payment) {
+            if (empty($payment->mpesa_receipt_number) || (float) $payment->amount <= 0) {
+                throw new RuntimeException('Confirmed M-Pesa payment is missing its receipt number or valid amount.');
+            }
+            $paymentChange = min($change, (int) round((float) $payment->amount * 100));
+            $change -= $paymentChange;
+            $payload = [
+                'invoiceId' => $mapping->bc_id,
+                'receiptNumber' => $payment->mpesa_receipt_number,
+                'amount' => (float) $payment->amount,
+                'paymentMethodCode' => $method,
+                'postingDate' => Carbon::parse($payment->paid_at ?? $transaction->transaction_date)->format('Y-m-d'),
+            ];
+            if ($paymentChange > 0) {
+                $payload['changeAmount'] = $paymentChange / 100;
+                $payload['changePaymentMethodCode'] = $changeMethod;
+            }
+            $result = $client->applyConfirmedMpesaPayment($payload);
+            if (($result['success'] ?? false) !== true) {
+                throw new RuntimeException('Business Central did not confirm application of the M-Pesa payment.');
+            }
+        }
+    }
+
     public function syncPendingSales(): int
     {
         $businessId = (int) $this->settings->business_central_business_id;
@@ -714,6 +793,7 @@ class BusinessCentralSyncService
         Transaction::where('business_id', $businessId)
             ->where('type', 'sell')
             ->where('status', 'final')
+            ->where('is_suspend', 0)
             ->where(function ($query) {
                 $query->whereNull('sub_type')->orWhere('sub_type', '!=', 'subscription_invoice');
             })
@@ -777,11 +857,12 @@ class BusinessCentralSyncService
             $itemsQuery['$filter'] = 'lastModifiedDateTime gt '.$cutoff;
         }
         $items = $this->client()->getCollection('items', $itemsQuery);
-        if (empty($items)) {
+        $barcodes = $this->syncsItemBarcodesFor($businessId) ? $this->itemBarcodesByNumber() : null;
+        if (empty($items) && $barcodes === null) {
             return 0;
         }
 
-        $itemUnits = collect($this->client()->itemUnits())->groupBy(function ($row) {
+        $itemUnits = collect(empty($items) ? [] : $this->client()->itemUnits())->groupBy(function ($row) {
             return trim((string) ($row['itemNumber'] ?? ''));
         });
         $locationIds = BusinessCentralLocationMapping::where('business_id', $businessId)
@@ -793,7 +874,7 @@ class BusinessCentralSyncService
         $totalItems = count($items);
         $processed = 0;
 
-        DB::transaction(function () use ($items, $itemUnits, $businessId, $locationIds, $creatorId, $totalItems, &$processed, &$count) {
+        DB::transaction(function () use ($items, $itemUnits, $barcodes, $businessId, $locationIds, $creatorId, $totalItems, &$processed, &$count) {
             foreach ($items as $item) {
                 $processed++;
                 $this->reportStepFraction($processed, $totalItems);
@@ -863,9 +944,52 @@ class BusinessCentralSyncService
                 $this->markSynced('product', $product->id, $item['id'] ?? null, $number);
                 $count++;
             }
+            if ($barcodes !== null) {
+                $mappings = BusinessCentralMapping::where('business_central_mappings.business_id', $businessId)
+                    ->where('business_central_mappings.entity_type', 'product')
+                    ->whereNotNull('business_central_mappings.bc_number')
+                    ->join('products', 'products.id', '=', 'business_central_mappings.local_id')
+                    ->where('products.business_id', $businessId)
+                    ->whereNull('products.deleted_at')
+                    ->get(['business_central_mappings.local_id', 'business_central_mappings.bc_number', 'products.bc_barcode']);
+                foreach ($mappings as $mapping) {
+                    if (array_key_exists($mapping->bc_number, $barcodes)
+                        && $mapping->bc_barcode !== $barcodes[$mapping->bc_number]) {
+                        Product::where('business_id', $businessId)->whereKey($mapping->local_id)
+                            ->update(['bc_barcode' => $barcodes[$mapping->bc_number]]);
+                    }
+                }
+            }
         });
 
         return $count;
+    }
+
+    protected function itemBarcodesByNumber(): array
+    {
+        $barcodes = [];
+        $seen = [];
+        foreach ($this->client()->itemBarcodes() as $row) {
+            if (! isset($row['number']) || ! is_string($row['number'])
+                || ! array_key_exists('barCodeNo', $row) || ! is_string($row['barCodeNo'])) {
+                throw new RuntimeException('Business Central returned an invalid item barcode record.');
+            }
+            $number = trim($row['number']);
+            $barcode = trim($row['barCodeNo']);
+            if ($number === '' || mb_strlen($barcode) > 100 || array_key_exists($number, $barcodes)) {
+                throw new RuntimeException('Business Central returned an invalid or duplicate item number or barcode.');
+            }
+            if ($barcode !== '') {
+                $key = mb_strtoupper($barcode);
+                if (isset($seen[$key])) {
+                    throw new RuntimeException('Duplicate Business Central barcode '.$barcode.' on items '.$seen[$key].' and '.$number.'.');
+                }
+                $seen[$key] = $number;
+            }
+            $barcodes[$number] = $barcode === '' ? null : $barcode;
+        }
+
+        return $barcodes;
     }
 
     protected function syncProductUnits(
@@ -1432,6 +1556,23 @@ class BusinessCentralSyncService
                 }
 
                 DB::transaction(function () use ($inventoryByItem, $businessId, $creatorId, $locationMapping, &$count) {
+                    $reserved = DB::table('transaction_sell_lines as lines')
+                        ->join('transactions as sales', 'sales.id', '=', 'lines.transaction_id')
+                        ->where('sales.business_id', $businessId)
+                        ->where('sales.location_id', $locationMapping->pos_location_id)
+                        ->where('sales.type', 'sell')->where('sales.status', 'final')->where('sales.is_suspend', 1)
+                        ->where(function ($query) {
+                            $query->whereNull('lines.parent_sell_line_id')->orWhere('lines.children_type', 'combo');
+                        })
+                        ->whereNotExists(function ($query) {
+                            $query->selectRaw('1')->from('business_central_mappings as mappings')
+                                ->whereColumn('mappings.business_id', 'sales.business_id')
+                                ->whereColumn('mappings.local_id', 'sales.id')
+                                ->where('mappings.entity_type', 'sale')->where('mappings.status', 'synced');
+                        })
+                        ->groupBy('lines.variation_id')
+                        ->selectRaw('lines.variation_id, SUM(lines.quantity + COALESCE(lines.bonus_quantity, 0)) as reserved')
+                        ->pluck('reserved', 'lines.variation_id');
                     $mappedProductIds = BusinessCentralMapping::where('business_id', $businessId)
                         ->where('entity_type', 'product')
                         ->where('status', 'synced')
@@ -1447,7 +1588,8 @@ class BusinessCentralSyncService
                             continue;
                         }
                         $hasInventoryRow = array_key_exists($product->sku, $inventoryByItem);
-                        $inventory = (float) ($inventoryByItem[$product->sku] ?? 0);
+                        $inventory = (float) ($inventoryByItem[$product->sku] ?? 0)
+                            - (float) ($reserved[$variation->id] ?? 0);
 
                         VariationLocationDetails::updateOrCreate(
                             [
@@ -1670,6 +1812,7 @@ class BusinessCentralSyncService
         if ($this->enabledFor((int) $transaction->business_id)
             && $transaction->type === 'sell'
             && $transaction->status === 'final'
+            && ! $transaction->is_suspend
             && $transaction->sub_type !== 'subscription_invoice') {
             $this->mapping('sale', $transaction->id);
         }

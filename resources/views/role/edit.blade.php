@@ -661,6 +661,14 @@
                 <div class="col-md-12">
                     <div class="checkbox">
                       <label>
+                        {!! Form::checkbox('permissions[]', 'pos.approve_removal', in_array('pos.approve_removal', $role_permissions), ['class' => 'input-icheck']); !!}
+                        {{ __('lang_v1.pos_approve_removal') }}
+                      </label>
+                    </div>
+                </div>
+                <div class="col-md-12">
+                    <div class="checkbox">
+                      <label>
                         {!! Form::checkbox('permissions[]', 'edit_product_price_from_pos_screen', in_array('edit_product_price_from_pos_screen', $role_permissions), ['class' => 'input-icheck']); !!}
                         {{ __('lang_v1.edit_product_price_from_pos_screen') }}
                       </label>

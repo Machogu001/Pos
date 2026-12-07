@@ -394,11 +394,11 @@ function __print_bc_invoice(bc_invoice_url) {
     //Rendering can take a while on the BC side; show progress so the user
     //knows the print dialog is on its way.
     var progress_toast = typeof toastr !== 'undefined'
-        ? toastr.info('Preparing the Business Central invoice…', '', { timeOut: 0, extendedTimeOut: 0 })
+        ? toastr.info('Preparing the Business Central invoice…')
         : null;
     var clear_progress = function() {
         if (progress_toast && typeof toastr !== 'undefined') {
-            toastr.clear(progress_toast);
+            toastr.clear(progress_toast, { force: true });
         }
     };
     $.ajax({
@@ -409,6 +409,11 @@ function __print_bc_invoice(bc_invoice_url) {
             clear_progress();
             if (!result || result.success != 1 || !result.html) {
                 __bc_print_error(result && result.msg);
+                return;
+            }
+
+            if (result.thermal_receipt) {
+                __print_bc_thermal_receipt(result.html, result.print_title);
                 return;
             }
 
@@ -452,6 +457,63 @@ function __print_bc_invoice(bc_invoice_url) {
             clear_progress();
             __bc_print_error();
         },
+    });
+}
+
+function __print_bc_thermal_receipt(html, title) {
+    var frame = document.createElement('iframe');
+    frame.style.cssText = 'position:fixed;width:0;height:0;border:0;';
+    document.body.appendChild(frame);
+
+    var print_window = frame.contentWindow;
+    var print_document = print_window.document;
+    print_document.open();
+    print_document.write('<!doctype html><html><head><meta charset="utf-8"></head><body></body></html>');
+    print_document.close();
+    print_document.title = title || document.title;
+    print_document.body.innerHTML = html;
+
+    var finished = false;
+    var cleanup = function() {
+        if (frame.parentNode) {
+            frame.parentNode.removeChild(frame);
+        }
+    };
+    var images = print_document.getElementsByTagName('img');
+    var pending = images.length;
+    var image_done = function(event) {
+        if (finished) return;
+        if (event && event.type === 'error') {
+            finished = true;
+            cleanup();
+            __bc_print_error('The Business Central receipt image could not be loaded.');
+            return;
+        }
+        pending--;
+        if (pending === 0) {
+            finished = true;
+            print_window.addEventListener('afterprint', cleanup, { once: true });
+            try {
+                print_window.focus();
+                print_window.print();
+            } catch (error) {
+                cleanup();
+                __bc_print_error('The Business Central receipt could not be sent to the print dialog.');
+            }
+        }
+    };
+    if (!pending) {
+        cleanup();
+        __bc_print_error('The Business Central receipt contains no printable images.');
+        return;
+    }
+    [].forEach.call(images, function(img) {
+        if (img.complete) {
+            image_done({ type: img.naturalWidth ? 'load' : 'error' });
+        } else {
+            img.addEventListener('load', image_done, { once: true });
+            img.addEventListener('error', image_done, { once: true });
+        }
     });
 }
 

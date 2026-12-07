@@ -255,6 +255,13 @@ class BusinessCentralClient
         ], $this->bremacPosEntityUrl('posItemUnits'));
     }
 
+    public function itemBarcodes(): array
+    {
+        return $this->getCollection('posItemBarcodes', [
+            '$select' => 'id,number,barCodeNo',
+        ], $this->bremacPosEntityUrl('posItemBarcodes'));
+    }
+
     /**
      * Customer numbers with their assigned BC Location Code, exposed by the
      * BreMac POS extension; the standard customers API has no location field.
@@ -366,6 +373,16 @@ class BusinessCentralClient
         );
     }
 
+    public function applyConfirmedMpesaPayment(array $payload): array
+    {
+        return $this->callSalesCodeunit(
+            ! empty($payload['changeAmount']) ? 'ApplyConfirmedMpesaPaymentV2' : 'ApplyConfirmedMpesaPayment',
+            ['paymentJson' => json_encode($payload, JSON_THROW_ON_ERROR)],
+            'apply confirmed M-Pesa payment to BC invoice',
+            120
+        );
+    }
+
     /**
      * Asks BC to authorize a reprint without rendering the report. The report
      * render registers the print and increments "No. Printed" exactly once.
@@ -383,21 +400,22 @@ class BusinessCentralClient
      * Authorizes the reprint in BC before rendering a fresh PDF. Rendering the
      * report performs the standard print registration exactly once.
      */
-    public function reprintSalesInvoiceReportPdf(string $invoiceId): string
+    public function reprintSalesInvoiceReportPdf(string $invoiceId, ?int &$renderedReportId = null): string
     {
         $this->authorizeSalesInvoiceReprint($invoiceId);
 
-        return $this->salesInvoiceReportPdf($invoiceId);
+        return $this->salesInvoiceReportPdf($invoiceId, $renderedReportId);
     }
 
     /**
      * Renders the posted sales invoice through the BC report-selection
      * pipeline (the Print action), returning the exact BC report PDF.
      */
-    public function salesInvoiceReportPdf(string $invoiceId): string
+    public function salesInvoiceReportPdf(string $invoiceId, ?int &$renderedReportId = null): string
     {
         $registeredReportId = (int) ($this->settings->business_central_invoice_report_id ?? 0);
         $unregisteredReportId = (int) ($this->settings->business_central_unregistered_invoice_report_id ?? 0);
+        $renderedReportId = null;
         if ($unregisteredReportId > 0) {
             //BC picks the report from the customer's Registered flag.
             $result = $this->callSalesCodeunit(
@@ -411,6 +429,7 @@ class BusinessCentralClient
                 self::PDF_TIMEOUT
             );
         } elseif ($registeredReportId > 0) {
+            $renderedReportId = $registeredReportId;
             $result = $this->callSalesCodeunit(
                 'GetPostedInvoicePdfV2',
                 ['invoiceId' => trim($invoiceId), 'reportId' => (string) $registeredReportId],
@@ -424,6 +443,16 @@ class BusinessCentralClient
                 'render posted sales invoice report PDF',
                 self::PDF_TIMEOUT
             );
+        }
+
+        if (array_key_exists('reportId', $result)) {
+            $reportId = filter_var($result['reportId'], FILTER_VALIDATE_INT);
+            if ($reportId === false || $reportId < 0
+                || ($unregisteredReportId > 0 && ! in_array($reportId, [$registeredReportId, $unregisteredReportId], true))
+                || ($unregisteredReportId === 0 && $registeredReportId > 0 && $reportId !== $registeredReportId)) {
+                throw new RuntimeException('Business Central returned an invalid invoice report ID.');
+            }
+            $renderedReportId = $reportId;
         }
 
         $pdf = base64_decode((string) ($result['pdfBase64'] ?? ''), true);

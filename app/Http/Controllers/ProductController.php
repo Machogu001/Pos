@@ -31,6 +31,7 @@ use Illuminate\Support\Facades\Storage;
 use Yajra\DataTables\Facades\DataTables;
 use App\Events\ProductsCreatedOrModified;
 use App\TransactionSellLine;
+use App\Services\BusinessCentralSyncService;
 
 class ProductController extends Controller
 {
@@ -1735,9 +1736,50 @@ if ($product->type == 'single') {
             $price_group_id = request()->input('price_group', '');
             $product_types = request()->get('product_types', []);
 
+            if (request()->boolean('bc_barcode_lookup')) {
+                if (! app(BusinessCentralSyncService::class)->syncsItemBarcodesFor((int) $business_id)) {
+                    return response()->json(['found' => false]);
+                }
+                $barcode = trim((string) $search_term);
+                if ($barcode === '') {
+                    return response()->json(['found' => false]);
+                }
+                $matches = Product::where('business_id', $business_id)
+                    ->where('bc_barcode', $barcode)->pluck('id');
+                if ($matches->isEmpty()) {
+                    return response()->json(['found' => false]);
+                }
+                $conflicts = Product::where('business_id', $business_id)
+                    ->where('id', '!=', $matches->first())
+                    ->where(function ($query) use ($barcode) {
+                        $query->where('bc_barcode', $barcode)->orWhere('sku', $barcode)
+                            ->orWhereHas('variations', function ($query) use ($barcode) {
+                                $query->where('sub_sku', $barcode);
+                            });
+                    })->exists();
+                if ($matches->count() !== 1 || $conflicts) {
+                    return response()->json(['message' => 'This barcode matches multiple products or another product SKU. Resolve the conflict before scanning.'], 409);
+                }
+                $permitted = auth()->user()->permitted_locations();
+                if (empty($location_id)
+                    || ! BusinessLocation::where('business_id', $business_id)->whereKey($location_id)->exists()
+                    || ($permitted !== 'all' && ! in_array($location_id, $permitted))) {
+                    return response()->json(['message' => 'Select a permitted sale location before scanning.'], 403);
+                }
+                $result = $this->productUtil->filterProduct($business_id, $barcode, $location_id, 0, $price_group_id, [], ['bc_barcode'], false, 'exact');
+                if ($result->count() !== 1) {
+                    return response()->json(['message' => 'The barcode product is unavailable or has multiple variations at this location.'], 422);
+                }
+
+                return response()->json(['found' => true, 'item' => $result->first()]);
+            }
+
             $search_fields = request()->get('search_fields', ['name', 'sku']);
             if (in_array('sku', $search_fields)) {
                 $search_fields[] = 'sub_sku';
+                if (app(BusinessCentralSyncService::class)->syncsItemBarcodesFor((int) $business_id)) {
+                    $search_fields[] = 'bc_barcode';
+                }
             }
 
             $result = $this->productUtil->filterProduct($business_id, $search_term, $location_id, $not_for_selling, $price_group_id, $product_types, $search_fields, $check_qty);

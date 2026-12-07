@@ -44,6 +44,7 @@
 				</div>
 				<input type="hidden" id="item_addition_method" value="{{$business_details->item_addition_method}}">
 				{!! Form::open(['url' => action([\App\Http\Controllers\SellPosController::class, 'update'], [$transaction->id]), 'method' => 'post', 'id' => 'edit_pos_sell_form' ]) !!}
+				@include('sale_pos.partials.supervisor_approval')
 
 				{{ method_field('PUT') }}
 
@@ -276,7 +277,8 @@
 
 @stop
 @section('javascript')
-	<script src="{{ asset('js/pos.js?v=' . $asset_v) }}"></script>
+	@include('sale_pos.partials.supervisor_approval_scripts')
+	<script src="{{ asset('js/pos.js?v=' . filemtime(public_path('js/pos.js'))) }}"></script>
 	<script src="{{ asset('js/printer.js?v=' . $asset_v) }}"></script>
 	<script src="{{ asset('js/product.js?v=' . $asset_v) }}"></script>
 	<script src="{{ asset('js/opening_stock.js?v=' . $asset_v) }}"></script>

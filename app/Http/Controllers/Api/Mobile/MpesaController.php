@@ -24,11 +24,13 @@ class MpesaController extends BaseMobileController
             $posRequest = Request::create('/mpesa/initiate', 'POST', [
                 'phone' => $data['phone'],
                 'amount' => $data['amount'],
+                'location_id' => $data['location_id'],
                 'payment_type' => 'sell',
                 'is_pos' => 1,
                 'account_reference' => 'MOB-'.now()->format('YmdHis').'-'.$user->id,
             ]);
             $posRequest->headers->set('Accept', 'application/json');
+            $posRequest->setUserResolver(fn () => $user);
             $posRequest->setLaravelSession($request->session());
             $response = app(\App\Http\Controllers\MpesaController::class)->initiatePayment($posRequest);
             $payload = method_exists($response, 'getData') ? (array) $response->getData(true) : [];
