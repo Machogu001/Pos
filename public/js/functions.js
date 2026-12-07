@@ -192,6 +192,9 @@ function __write_number(
 ) {
     if(input_element.hasClass('input_quantity')) {
         precision = __quantity_precision;
+    } else if (input_element.closest('tr[data-bc-vat-customer]').length
+        && input_element.is('.pos_unit_price, .pos_unit_price_inc_tax, .item_tax, .row_discount_amount')) {
+        precision = Math.max(4, Number(precision));
     }
 
     input_element.val(__number_f(value, false, use_page_currency, precision));

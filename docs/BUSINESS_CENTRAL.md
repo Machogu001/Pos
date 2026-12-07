@@ -89,6 +89,115 @@ BC items are created as single-variation POS products. Existing single products 
 
 BC is authoritative. Later changes to the name, unit, cost, selling price, or blocked status overwrite the synchronized POS value.
 
+### Item VAT and customer-specific taxes (optional)
+
+Publish BreMac POS extension **1.12.0.0+**, update the integration user's
+**BreMac POS API** permission set (read access to **VAT Posting Setup**,
+**Currency**, and **Sales & Receivables Setup**), and apply migrations
+`2026_12_07_000003_add_bc_vat_sync.php` and
+`2026_12_07_000004_add_bc_rounded_sale_line_amounts.php`. In integration mode,
+enable **Sync BC VAT and item taxes**, set the catalog VAT business group
+(`LOCAL` by default), save and synchronize. The sales SOAP codeunit must be
+configured. The switch starts **off** on new and existing installations;
+when off, the existing synchronization and sale flows are unchanged.
+
+The extension's `GetVatConfiguration` reads the real **VAT Posting Setup**
+table, each item's **VAT Prod. Posting Group**, and each customer's
+**VAT Bus. Posting Group**. POS creates/updates Tax records named exactly
+after the VAT product group, retaining a distinct internal tax ID for each
+business/product group pair. The same displayed code may therefore have
+different percentages for LOCAL and FOREIGN. Do not edit imported taxes
+manually. Missing combinations never silently become zero-rated.
+The customer and item VAT group codes do not need to match: for example,
+customer LOCAL and item VAT16 select the LOCAL/VAT16 posting setup.
+**Gen. Bus. Posting Group** is not the customer's VAT business group;
+a blank VAT business group uses the explicit blank-group posting setup.
+
+BC **Unit Price is treated as net**, as agreed for this integration:
+
+| BC net unit price | Applicable VAT | POS VAT-inclusive unit price | Unit price sent to BC |
+|---|---|---|---|
+| 100 | 16% | 116 | 100 |
+| 100 | 8% | 108 | 100 |
+| 100 | 0% | 100 | 100 |
+
+The examples above assume normal cent rounding. POS imports both General
+Ledger Setup rounding and the explicit local-currency card's rounding.
+It preserves the selected customer's document Currency Code, including a
+bill-to customer's currency override, rather than clearing it to blank.
+Blank-currency documents use General Ledger Setup; explicit KSH documents
+use the KSH currency card, even when KSH is also the company's LCY Code.
+These settings can differ. No company-wide BC setup is changed.
+Line amounts and discounts
+are rounded first, and VAT is rounded cumulatively for matching BC VAT
+identifiers/tax groups, just as on BC sales lines. With amount precision **1**
+and VAT rounding **Down**, net unit price **5.382** at 16% totals **5** for one
+unit (rounded net 5, VAT 0), but **62** for ten units (net 54, VAT 8).
+If the explicit KSH currency card uses precision **1** and VAT rounding
+**Nearest**, the same one-unit sale instead totals **6** (net 5, VAT 1).
+The active document currency determines which policy applies; never force
+General Ledger Setup's Down rule onto an explicit-currency document.
+The Tax code/rate remains VAT16/16% even when the rounded VAT amount is zero.
+Prices Including Tax are calculated, not independently editable.
+
+Product catalog prices use LOCAL (or the configured catalog group) and
+blank-currency LCY rounding. POS and
+Add Sale lines instead resolve the selected customer's group from the imported
+configuration and its actual document-currency rounding, so a FOREIGN customer's
+rate can differ from LOCAL. Select a
+BC-mapped customer before adding items. Tax and inclusive price remain visible
+even if the business's inline-tax display is off. Remove existing items before
+switching customers so their tax cannot remain tied to the previous customer;
+normal supervisor removal approvals still apply. Stale drafts or suspended
+lines may require removing/re-adding items after a VAT change.
+BC VAT sale forms retain at least four decimals for unit prices, per-unit VAT
+and line discounts, and at least two decimals for totals/payments, even when
+the business's display precision is zero. This also applies when switching
+between base and alternate units, preventing rounded inputs from changing
+the net price or failing VAT validation. Non-BC-VAT forms keep their existing precision.
+Exact rounded line net/VAT/discount/gross amounts are stored separately so
+repeating per-unit decimals do not alter receipt totals or later retries.
+POS applies BC invoice rounding to the final amount and payment amount;
+other POS rounding methods are ignored for BC VAT sales.
+
+POS validates the submitted Tax ID, discounted net price, VAT and inclusive
+price. Invoice-level additional tax is rejected to avoid double taxation.
+`PostSaleV6` sends **net** unit prices, quantity, unit, discounts, expected
+VAT group/rate and the expected gross invoice total; it does not send an extra
+VAT amount for BC to add. BC forces **Prices Including VAT = No**, derives VAT
+from its own posting setup, and refuses posting if groups, percentages or the
+gross document total differ by more than one cent. Unsupported charges or
+discount arrangements must be reconciled, not silently posted with a different
+total. Only **Normal VAT** and local-currency invoices are supported; reverse
+charge, full VAT and sales-tax calculations report an explicit error.
+Additional invoice discounts, rewards and charges are rejected; use supported
+item-line discounts. Nonzero BC VAT-base discounts are also rejected explicitly.
+Extension **1.12.0.0** corrects 1.10/1.11's currency normalization: explicit
+local-currency codes are preserved, not converted to blank. The header must
+match the imported customer document currency and have a 1:1 currency factor.
+Other nonblank currencies and non-1:1 factors remain rejected. POS payments
+and cash-change refunds use the posted invoice's currency, and retries verify
+that existing ledger entries use that same currency. This avoids applying
+the wrong VAT rounding policy or introducing unintended currency conversion.
+
+While VAT sync is on, every item sync refreshes the full VAT configuration
+and item list: VAT Posting Setup changes do not update item timestamps.
+This intentionally trades delta-only performance for correct rates and gross
+catalog prices. Missing/outdated extensions fail explicitly. The saved
+configuration is scoped to the BC company and POS business; changing either
+requires synchronization before sales can use VAT.
+After upgrading to 1.12, refresh VAT/item configuration before selling:
+an old snapshot without customer/currency rounding metadata is rejected rather
+than assuming LCY defaults. Publish the entire extension, including helper
+codeunit 50601, sales codeunit 50603, and the permission set.
+No additional migration beyond the two VAT migrations above is needed.
+Refresh configuration/items only during rollout; a full sync
+also retries pending financial transactions.
+
+Automated tests mock BC financial calls. Verify 16%, 8%, zero-rated, LOCAL and
+FOREIGN examples and the posted invoice/payment amounts in a BC test company
+before enabling in production. No live financial postings are sent by tests.
+
 ### Item barcodes (optional)
 
 Run the POS migrations and install the updated BreMac POS BC extension first. The BC company must also have ALProject3's Item field 50190, **Bar Code No**, of type `Code[100]`. Then enable **Sync BC item barcodes** in Operations Hub and run a synchronization. It is off by default; without it, existing integrations and standalone POS behavior are unchanged.

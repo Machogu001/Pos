@@ -3,6 +3,20 @@
 	$multiplier = 1;
 
 	$action = !empty($action) ? $action : '';
+	$price_precision = !empty($product->bc_vat_customer_id)
+		? max(4, (int) session('business.currency_precision', 2))
+		: (int) session('business.currency_precision', 2);
+	$format_price = fn ($value) => number_format((float) $value, $price_precision, session('currency.decimal_separator', '.'), session('currency.thousand_separator', ','));
+	$total_precision = !empty($product->bc_vat_customer_id)
+		? max(2, (int) session('business.currency_precision', 2))
+		: (int) session('business.currency_precision', 2);
+	$bc_vat_configuration = null;
+	if (!empty($product->bc_vat_customer_id)) {
+		$bc_vat = \App\Services\BusinessCentralVatService::forCurrentSettings();
+		$bc_product = \App\Product::findOrFail($product->product_id);
+		$bc_setup = $bc_vat->taxFor($bc_product->sku, (int) $product->bc_vat_customer_id);
+		$bc_vat_configuration = ['rounding' => $bc_vat->rounding((int) $product->bc_vat_customer_id)->settings, 'rate' => $bc_setup['rate'], 'group' => $bc_setup['group']];
+	}
 @endphp
 
 @foreach($sub_units as $key => $value)
@@ -13,7 +27,7 @@
 	@endif
 @endforeach
 
-<tr class="product_row" data-row_index="{{$row_count}}" @if(!empty($so_line)) data-so_id="{{$so_line->transaction_id}}" @endif>
+<tr class="product_row" data-row_index="{{$row_count}}" @if(!empty($product->bc_vat_customer_id)) data-bc-vat-customer="{{$product->bc_vat_customer_id}}" data-bc-vat-configuration="{{json_encode($bc_vat_configuration)}}" @endif @if(!empty($so_line)) data-so_id="{{$so_line->transaction_id}}" @endif>
 	@if(!empty($bc_line_layout))
 		{{-- Business Central layout: item number in its own "No." column --}}
 		<td class="pos-itemno-cell">{{$product->sub_sku}}</td>
@@ -67,7 +81,7 @@
 
 		@php
 			$hide_tax = 'hide';
-	        if(session()->get('business.enable_inline_tax') == 1){
+	        if(session()->get('business.enable_inline_tax') == 1 || !empty($product->bc_vat_customer_id)){
 	            $hide_tax = '';
 	        }
 	        
@@ -365,7 +379,7 @@
 			}
 		@endphp
 		<td class="pos-price-cell @if(!auth()->user()->can('edit_product_price_from_sale_screen')) hide @endif">
-			<input type="text" name="products[{{$row_count}}][unit_price]" class="form-control pos_unit_price input_number mousetrap" value="{{@num_format($pos_unit_price)}}" @if(!empty($pos_settings['enable_msp'])) data-rule-min-value="{{$pos_unit_price}}" data-msg-min-value="{{__('lang_v1.minimum_selling_price_error_msg', ['price' => @num_format($pos_unit_price)])}}" @endif> 
+			<input type="text" name="products[{{$row_count}}][unit_price]" class="form-control pos_unit_price input_number mousetrap" value="{{$format_price($pos_unit_price)}}" @if(!empty($pos_settings['enable_msp'])) data-rule-min-value="{{$pos_unit_price}}" data-msg-min-value="{{__('lang_v1.minimum_selling_price_error_msg', ['price' => $format_price($pos_unit_price)])}}" @endif>
 
 			@if(!empty($last_sell_line))
 				<small class="text-muted pos-inline-meta">@lang('lang_v1.prev_unit_price'): @format_currency($last_sell_line->unit_price_before_discount)</small>
@@ -384,7 +398,7 @@
 					$discount_type_attrs['class'] .= ' hide';
 				}
 			@endphp
-			{!! Form::text("products[$row_count][line_discount_amount]", @num_format($discount_amount), $discount_amount_attrs); !!}@if(empty($bc_line_layout))<br>@endif
+			{!! Form::text("products[$row_count][line_discount_amount]", $format_price($discount_amount), $discount_amount_attrs); !!}@if(empty($bc_line_layout))<br>@endif
 			{!! Form::select("products[$row_count][line_discount_type]", ['fixed' => __('lang_v1.fixed'), 'percentage' => __('lang_v1.percentage')], $discount_type , $discount_type_attrs); !!}
 			@if(!empty($bc_line_layout))
 				{{-- disabled selects are not submitted; keep the value posted --}}
@@ -406,15 +420,15 @@
 			@endif
 		</td>
 		<td class="text-center {{$hide_tax}}">
-			{!! Form::hidden("products[$row_count][item_tax]", @num_format($item_tax), ['class' => 'item_tax']); !!}
+			{!! Form::hidden("products[$row_count][item_tax]", $format_price($item_tax), ['class' => 'item_tax']); !!}
 			@php
 				$tax_select_attrs = ['placeholder' => 'Select', 'class' => 'form-control tax_id'];
-				if (!empty($bc_line_layout)) {
+				if (!empty($bc_line_layout) || !empty($product->bc_vat_customer_id)) {
 					$tax_select_attrs['disabled'] = 'disabled';
 				}
 			@endphp
 			{!! Form::select("products[$row_count][tax_id]", $tax_dropdown['tax_rates'], $tax_id, $tax_select_attrs, $tax_dropdown['attributes']); !!}
-			@if(!empty($bc_line_layout))
+			@if(!empty($bc_line_layout) || !empty($product->bc_vat_customer_id))
 				{{-- disabled selects are not submitted; keep the value posted --}}
 				{!! Form::hidden("products[$row_count][tax_id]", $tax_id) !!}
 			@endif
@@ -432,7 +446,10 @@
 		@endif
 	@endif
 	<td class="pos-price-inc-tax-cell {{$hide_tax}}">
-		<input type="text" name="products[{{$row_count}}][unit_price_inc_tax]" class="form-control pos_unit_price_inc_tax input_number" value="{{@num_format($unit_price_inc_tax)}}" @if(!$edit_price || !empty($bc_line_layout)) readonly @endif @if(!empty($pos_settings['enable_msp'])) data-rule-min-value="{{$unit_price_inc_tax}}" data-msg-min-value="{{__('lang_v1.minimum_selling_price_error_msg', ['price' => @num_format($unit_price_inc_tax)])}}" @endif>
+		<input type="text" name="products[{{$row_count}}][unit_price_inc_tax]" class="form-control pos_unit_price_inc_tax input_number" value="{{$format_price($unit_price_inc_tax)}}" @if(!$edit_price || !empty($bc_line_layout) || $bc_vat_configuration) readonly @endif @if(!empty($pos_settings['enable_msp'])) data-rule-min-value="{{$unit_price_inc_tax}}" data-msg-min-value="{{__('lang_v1.minimum_selling_price_error_msg', ['price' => $format_price($unit_price_inc_tax)])}}" @endif>
+		@if($bc_vat_configuration)
+			<input type="hidden" name="products[{{$row_count}}][bc_line_total]" class="bc_line_total" value="{{$product->bc_line_total ?? $product->quantity_ordered * $unit_price_inc_tax}}">
+		@endif
 	</td>
 	@if(!empty($common_settings['enable_product_warranty']) && !empty($is_direct_sell))
 		<td>
@@ -445,7 +462,7 @@
 			$subtotal_type = $is_subtotal_editable ? 'text' : 'hidden';
 
 		@endphp
-		<input type="{{$subtotal_type}}" class="form-control pos_line_total @if($is_subtotal_editable) input_number @endif" value="{{@num_format($product->quantity_ordered*$unit_price_inc_tax )}}">
+		<input type="{{$subtotal_type}}" class="form-control pos_line_total @if($is_subtotal_editable) input_number @endif" value="{{number_format($product->quantity_ordered*$unit_price_inc_tax, $total_precision, session('currency.decimal_separator', '.'), session('currency.thousand_separator', ','))}}">
 		<span class="display_currency pos_line_total_text @if($is_subtotal_editable) hide @endif" data-currency_symbol="true">{{$product->quantity_ordered*$unit_price_inc_tax}}</span>
 	</td>
 	<td class="text-center v-center">

@@ -449,12 +449,13 @@
 						value="0">
 					@php
 						$hide_tax = '';
-						if( session()->get('business.enable_inline_tax') == 0){
+						$bc_vat_enabled = \App\Services\BusinessCentralVatService::forCurrentSettings()->enabledFor((int) session('user.business_id'));
+						if( session()->get('business.enable_inline_tax') == 0 && !$bc_vat_enabled){
 							$hide_tax = 'hide';
 						}
 					@endphp
 					<div class="table-responsive">
-					<table class="table table-condensed table-bordered table-striped table-responsive" id="pos_table">
+					<table class="table table-condensed table-bordered table-striped table-responsive" id="pos_table" data-bc-vat-enabled="{{(int) $bc_vat_enabled}}" @if($bc_vat_enabled) data-bc-vat-rounding="{{json_encode(\App\Services\BusinessCentralVatService::forCurrentSettings()->rounding()->settings)}}" @endif>
 						<thead>
 							@if(!empty($bc_inline_entry))
 								{{-- Business Central sales line column layout --}}

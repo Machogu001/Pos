@@ -316,7 +316,7 @@ class TransactionUtil extends Util
 
             //Check if transaction_sell_lines_id is set, used when editing.
             if (! empty($product['transaction_sell_lines_id'])) {
-                $edit_id_temp = $this->editSellLine($product, $location_id, $status_before, $multiplier, $uf_data);
+                $edit_id_temp = $this->editSellLine($product, $location_id, $status_before, $multiplier, $uf_data, $extra_line_parameters);
                 $edit_ids = array_merge($edit_ids, $edit_id_temp);
 
                 //update or create modifiers for existing sell lines
@@ -401,7 +401,7 @@ class TransactionUtil extends Util
                 ];
 
                 foreach ($extra_line_parameters as $key => $value) {
-                    $line[$key] = isset($product[$value]) ? $product[$value] : '';
+                    $line[$key] = array_key_exists($value, $product) ? $product[$value] : '';
                 }
 
                 if (! empty($product['lot_no_line_id'])) {
@@ -572,7 +572,7 @@ class TransactionUtil extends Util
      * @param  int  $location_id
      * @return bool
      */
-    public function editSellLine($product, $location_id, $status_before, $multiplier = 1, $uf_data = true)
+    public function editSellLine($product, $location_id, $status_before, $multiplier = 1, $uf_data = true, $extra_line_parameters = [])
     {
         //Get the old order quantity
         $sell_line = TransactionSellLine::with(['product', 'warranties'])
@@ -626,6 +626,9 @@ class TransactionUtil extends Util
             'res_service_staff_id' => ! empty($product['res_service_staff_id']) ? $product['res_service_staff_id'] : null,
             'secondary_unit_quantity' => ! empty($product['secondary_unit_quantity']) ? $this->num_uf($product['secondary_unit_quantity']) : 0,
         ]);
+        foreach ($extra_line_parameters as $key => $value) {
+            $sell_line->$key = array_key_exists($value, $product) ? $product[$value] : '';
+        }
         $sell_line->save();
 
         //Set warranty
@@ -2339,14 +2342,14 @@ class TransactionUtil extends Util
                 'unit_price_inc_tax_uf' => $line->unit_price_inc_tax,
                 'unit_price_exc_tax' => $this->num_f($line->unit_price, false, $business_details),
                 'base_unit_price' => $this->num_f($base_unit_price, false, $business_details),
-                'price_exc_tax' => $line->quantity * $line->unit_price,
+                'price_exc_tax' => $line->bc_line_net_amount ?? $line->quantity * $line->unit_price,
                 'unit_price_before_discount' => $this->num_f($line->unit_price_before_discount, false, $business_details),
                 'unit_price_before_discount_uf' => $line->unit_price_before_discount,
                 //Fields for 4th column
-                'line_total' => $this->num_f($line->unit_price_inc_tax * $line->quantity, false, $business_details),
-                'line_total_uf' => $line->unit_price_inc_tax * $line->quantity,
-                'line_total_exc_tax' => $this->num_f($line->unit_price * $line->quantity, false, $business_details),
-                'line_total_exc_tax_uf' => $line->unit_price * $line->quantity,
+                'line_total' => $this->num_f($line->bc_line_total ?? $line->unit_price_inc_tax * $line->quantity, false, $business_details),
+                'line_total_uf' => $line->bc_line_total ?? $line->unit_price_inc_tax * $line->quantity,
+                'line_total_exc_tax' => $this->num_f($line->bc_line_net_amount ?? $line->unit_price * $line->quantity, false, $business_details),
+                'line_total_exc_tax_uf' => $line->bc_line_net_amount ?? $line->unit_price * $line->quantity,
                 'variation_id' => $variation->id,
             ];
 
@@ -2386,7 +2389,7 @@ class TransactionUtil extends Util
                     if (! isset($output_taxes['taxes'][$tax_name])) {
                         $output_taxes['taxes'][$tax_name] = 0;
                     }
-                    $output_taxes['taxes'][$tax_name] += ($line->quantity * $line->item_tax);
+                    $output_taxes['taxes'][$tax_name] += ($line->bc_line_vat_amount ?? $line->quantity * $line->item_tax);
                 }
             }
 
@@ -2404,7 +2407,7 @@ class TransactionUtil extends Util
                 $line_array['line_discount_percent'] = $this->num_f($line->line_discount_amount, false, $business_details);
             }
 
-            $line_array['total_line_discount'] = $this->num_f($line_array['line_discount_uf'] * $line_array['quantity_uf'], false, $business_details);
+            $line_array['total_line_discount'] = $this->num_f($line->bc_line_discount_amount ?? $line_array['line_discount_uf'] * $line_array['quantity_uf'], false, $business_details);
 
             if ($il->show_brand == 1) {
                 $line_array['brand'] = ! empty($brand->name) ? $brand->name : '';

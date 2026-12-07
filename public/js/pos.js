@@ -208,6 +208,15 @@ $(document).ready(function() {
         }
     });
     $('#customer_id').on('select2:selecting', function(e) {
+        var selectedCustomer = e.params.args.data || {};
+        var vatRows = $('tr.product_row[data-bc-vat-customer]').filter(function() {
+            return String($(this).attr('data-bc-vat-customer')) !== String(selectedCustomer.id);
+        });
+        if (vatRows.length) {
+            e.preventDefault();
+            toastr.error('Remove the current items before changing the customer so BC VAT can be recalculated.');
+            return;
+        }
         if (!bcRouting) return;
         var data = e.params.args.data || {};
         var location = bcCustomerLocation(data.bc_location_code);
@@ -2231,7 +2240,50 @@ function pos_product_row(variation_id = null, purchase_line_id = null, weighing_
 }
 
 //Update values for each row
+function bcRoundAmount(value, precision, direction) {
+    var units = Number((Math.abs(value) / precision).toFixed(8));
+    var rounded = direction === 'Up' ? Math.ceil(units) : (direction === 'Down' ? Math.floor(units) : Math.round(units));
+    return Number(((value < 0 ? -1 : 1) * rounded * precision).toFixed(8));
+}
+
+function bcVatActiveRounding() {
+    var configuration = $('#pos_table tbody tr[data-bc-vat-configuration]').first().data('bc-vat-configuration');
+    return configuration ? configuration.rounding : $('#pos_table').data('bc-vat-rounding');
+}
+
+function bcRecalculateVatRows() {
+    var rows = $('#pos_table tbody tr[data-bc-vat-configuration]');
+    if (!rows.length) return false;
+    var groups = {};
+    rows.each(function() {
+        var row = $(this);
+        var config = row.data('bc-vat-configuration');
+        var rounding = config.rounding;
+        var quantity = __read_number(row.find('input.pos_quantity'));
+        if (quantity <= 0) return;
+        var price = __read_number(row.find('input.pos_unit_price'));
+        var amount = bcRoundAmount(quantity * price, rounding.amountPrecision, 'Nearest');
+        var discount = __read_number(row.find('input.row_discount_amount'));
+        discount = row.find('select.row_discount_type').val() === 'percentage' ? amount * discount / 100 : discount * quantity;
+        discount = bcRoundAmount(discount, rounding.amountPrecision, 'Nearest');
+        var net = bcRoundAmount(amount - discount, rounding.amountPrecision, 'Nearest');
+        var previous = groups[config.group] || { net: 0, vat: 0 };
+        var groupNet = previous.net + net;
+        var groupVat = bcRoundAmount(groupNet * config.rate / 100, rounding.amountPrecision, rounding.vatDirection);
+        var vat = Number((groupVat - previous.vat).toFixed(8));
+        groups[config.group] = { net: groupNet, vat: groupVat };
+        var gross = Number((net + vat).toFixed(8));
+        __write_number(row.find('input.pos_unit_price_inc_tax'), gross / quantity);
+        __write_number(row.find('input.item_tax'), vat / quantity);
+        __write_number(row.find('input.pos_line_total'), gross);
+        row.find('input.bc_line_total').val(gross);
+        row.find('span.pos_line_total_text').text(__currency_trans_from_en(gross, true));
+    });
+    return true;
+}
+
 function pos_each_row(row_obj) {
+    if (bcRecalculateVatRows()) return;
     var unit_price = __read_number(row_obj.find('input.pos_unit_price'));
 
     var discounted_unit_price = calculate_discounted_unit_price(row_obj);
@@ -2258,6 +2310,7 @@ function pos_each_row(row_obj) {
 }
 
 function pos_total_row() {
+    bcRecalculateVatRows();
     var total_quantity = 0;
     var price_total = get_subtotal();
     $('table#pos_table tbody tr').each(function() {
@@ -2341,6 +2394,13 @@ function calculate_billing_details(price_total) {
 
     var rounding_multiple = $('#amount_rounding_method').val() ? parseFloat($('#amount_rounding_method').val()) : 0;
     var round_off_data = __round(total_payable, rounding_multiple);
+    var bc_rounding = bcVatActiveRounding();
+    if (bc_rounding) {
+        var bc_total = bc_rounding.invoiceEnabled
+            ? bcRoundAmount(total_payable, bc_rounding.invoicePrecision, bc_rounding.invoiceDirection)
+            : total_payable;
+        round_off_data = { number: bc_total, diff: Number((bc_total - total_payable).toFixed(8)) };
+    }
     var total_payable_rounded = round_off_data.number;
 
     var round_off_amount = round_off_data.diff;

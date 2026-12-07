@@ -90,7 +90,7 @@
 						</span>
 					</td>
 				@endif
-				@if(!empty($pos_settings['amount_rounding_method']) && $pos_settings['amount_rounding_method'] > 0)
+				@if((!empty($pos_settings['amount_rounding_method']) && $pos_settings['amount_rounding_method'] > 0) || \App\Services\BusinessCentralVatService::forCurrentSettings()->enabledFor((int) session('user.business_id')))
 				<td>
 					<b class="tw-text-base md:tw-text-lg tw-font-bold" id="round_off">@lang('lang_v1.round_off'):</b> <span id="round_off_text">0</span>								
 					<input type="hidden" name="round_off_amount" id="round_off_amount" value=0>

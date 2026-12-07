@@ -554,8 +554,49 @@ class BusinessCentralSyncService
             $externalNumber = str_replace("'", "''", (string) $transaction->invoice_no);
             $invoiceDate = Carbon::parse($transaction->transaction_date)->format('Y-m-d');
             $linePayloads = [];
+            $vat = new BusinessCentralVatService($this->settings);
+            $vatEnabled = $vat->enabledFor((int) $transaction->business_id);
+            $vatRounding = $vatEnabled ? $vat->rounding((int) $transaction->contact_id) : null;
+            $roundingLines = [];
             foreach ($transaction->sell_lines as $line) {
-                $linePayloads[] = $this->saleLinePayload($line, (int) $transaction->business_id);
+                $payload = $this->saleLinePayload($line, (int) $transaction->business_id);
+                if ($vatEnabled) {
+                    $setup = $vat->taxFor($payload['lineObjectNumber'], (int) $transaction->contact_id);
+                    if ((int) $line->tax_id !== (int) $setup['taxId']) {
+                        throw new RuntimeException('The POS sale VAT does not match the customer BC setup for '.$payload['lineObjectNumber'].'. Reconcile before posting.');
+                    }
+                    $roundingLines[] = [
+                        'quantity' => $payload['quantity'], 'unitPrice' => $payload['unitPrice'],
+                        'discountType' => $line->line_discount_type ?? 'fixed',
+                        'discount' => $line->line_discount_type === 'percentage' ? (float) $line->line_discount_amount
+                            : (float) $line->line_discount_amount * (float) $line->quantity / $payload['quantity'],
+                        'rate' => $setup['rate'], 'group' => $setup['group'],
+                    ];
+                    $payload['vatProductPostingGroup'] = $setup['productGroup'];
+                    $payload['vatBusinessPostingGroup'] = $setup['businessGroup'];
+                    $payload['vatPercent'] = (float) $setup['rate'];
+                }
+                $linePayloads[] = $payload;
+            }
+            if ($vatEnabled) {
+                $roundedLines = $vatRounding->lines($roundingLines);
+                foreach ($transaction->sell_lines->values() as $key => $line) {
+                    if ($line->line_discount_type === 'fixed') {
+                        $linePayloads[$key]['discountAmount'] = $roundedLines[$key]['discount'];
+                    }
+                    $gross = $line->bc_line_total ?? (float) $line->unit_price_inc_tax * (float) $line->quantity;
+                    $taxAmount = $line->bc_line_vat_amount ?? (float) $line->item_tax * (float) $line->quantity;
+                    if (abs($gross - $roundedLines[$key]['gross']) > 0.01 || abs($taxAmount - $roundedLines[$key]['vat']) > 0.01) {
+                        throw new RuntimeException('The POS sale VAT does not match BC rounding. Reconcile the sale before posting.');
+                    }
+                }
+                $roundedTotal = $vatRounding->total(array_sum(array_column($roundedLines, 'gross')));
+                if (abs($roundedTotal - (float) $transaction->final_total) > 0.01) {
+                    throw new RuntimeException('The POS sale total does not match BC invoice rounding. Reconcile before posting.');
+                }
+            }
+            if ($vatEnabled && ! $client->hasSalesCodeunit()) {
+                throw new RuntimeException('BC VAT synchronization requires the updated sales codeunit.');
             }
 
             if ($client->hasSalesCodeunit()) {
@@ -567,7 +608,7 @@ class BusinessCentralSyncService
                     'line_count' => count($linePayloads),
                 ]);
                 try {
-                    $posted = $client->postSale([
+                    $salePayload = [
                         'externalDocumentNumber' => (string) $transaction->invoice_no,
                         'customerNumber' => $customerNumber,
                         'postingDate' => $invoiceDate,
@@ -578,7 +619,13 @@ class BusinessCentralSyncService
                         // so every posted document links back to the POS user.
                         'posUserName' => trim((string) optional(User::find($transaction->created_by))->user_full_name),
                         'lines' => $linePayloads,
-                    ], $branchRouting);
+                    ];
+                    if ($vatEnabled) {
+                        $salePayload['validateVat'] = true;
+                        $salePayload['expectedTotalIncludingVat'] = (float) $transaction->final_total;
+                        $salePayload['documentCurrencyCode'] = $vatRounding->settings['currencyCode'];
+                    }
+                    $posted = $client->postSale($salePayload, $branchRouting);
                 } catch (ConnectionException $connectionError) {
                     // BC keeps processing when the HTTP connection times out;
                     // treat the posting as done when the invoice exists so a
@@ -910,6 +957,13 @@ class BusinessCentralSyncService
     {
         $businessId = (int) $this->settings->business_central_business_id;
         $cutoff = $this->deltaCutoffUtc();
+        $vat = new BusinessCentralVatService($this->settings);
+        $vatEnabled = $vat->enabledFor($businessId);
+        if ($vatEnabled) {
+            $vat->import($this->client(), $this->creatorId($businessId));
+            // VAT Posting Setup changes do not update item modification timestamps.
+            $cutoff = null;
+        }
         if ($cutoff !== null) {
             // A newly added branch mapping needs every product attached to
             // the new location, which only a full pass performs. Mapping
@@ -945,13 +999,22 @@ class BusinessCentralSyncService
         $totalItems = count($items);
         $processed = 0;
 
-        DB::transaction(function () use ($items, $itemUnits, $barcodes, $businessId, $locationIds, $creatorId, $totalItems, &$processed, &$count) {
+        DB::transaction(function () use ($items, $itemUnits, $barcodes, $businessId, $locationIds, $creatorId, $totalItems, $vat, $vatEnabled, &$processed, &$count) {
             foreach ($items as $item) {
                 $processed++;
                 $this->reportStepFraction($processed, $totalItems);
                 $number = trim((string) ($item['number'] ?? ''));
                 if ($number === '') {
                     continue;
+                }
+                $tax = $vatEnabled ? $vat->taxFor($number) : null;
+                $price = (float) ($item['unitPrice'] ?? 0);
+                $priceIncTax = $price * (1 + ($tax['rate'] ?? 0) / 100);
+                if ($vatEnabled) {
+                    $priceIncTax = $vat->rounding()->lines([[
+                        'quantity' => 1, 'unitPrice' => $price, 'discountType' => 'fixed', 'discount' => 0,
+                        'rate' => $tax['rate'], 'group' => $tax['group'],
+                    ]])[0]['gross'];
                 }
 
                 $unitCode = trim((string) ($item['baseUnitOfMeasureCode'] ?? 'PCS')) ?: 'PCS';
@@ -967,6 +1030,7 @@ class BusinessCentralSyncService
                         'type' => 'single',
                         'unit_id' => $unit->id,
                         'tax_type' => 'exclusive',
+                        'tax' => $tax['taxId'] ?? null,
                         'enable_stock' => true,
                         'sku' => $number,
                         'barcode_type' => 'C128',
@@ -979,8 +1043,8 @@ class BusinessCentralSyncService
                         $item['unitCost'] ?? 0,
                         $item['unitCost'] ?? 0,
                         0,
-                        $item['unitPrice'] ?? 0,
-                        $item['unitPrice'] ?? 0
+                        $price,
+                        $priceIncTax
                     );
                 } else {
                     if ($product->type !== 'single') {
@@ -990,18 +1054,23 @@ class BusinessCentralSyncService
                         ]);
                         continue;
                     }
-                    $product->update([
+                    $attributes = [
                         'name' => $item['displayName'] ?: $number,
                         'unit_id' => $unit->id,
                         'is_inactive' => $this->isBlocked($item['blocked'] ?? false),
                         'enable_stock' => true,
-                    ]);
+                    ];
+                    if ($vatEnabled) {
+                        $attributes['tax'] = $tax['taxId'];
+                        $attributes['tax_type'] = 'exclusive';
+                    }
+                    $product->update($attributes);
                     $product->variations()->update([
                         'sub_sku' => $number,
                         'default_purchase_price' => (float) ($item['unitCost'] ?? 0),
                         'dpp_inc_tax' => (float) ($item['unitCost'] ?? 0),
-                        'default_sell_price' => (float) ($item['unitPrice'] ?? 0),
-                        'sell_price_inc_tax' => (float) ($item['unitPrice'] ?? 0),
+                        'default_sell_price' => $price,
+                        'sell_price_inc_tax' => $priceIncTax,
                     ]);
                 }
                 $this->syncProductUnits(

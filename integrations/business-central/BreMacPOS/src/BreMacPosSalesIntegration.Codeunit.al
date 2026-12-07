@@ -5,6 +5,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         tabledata "Default Dimension" = R,
         tabledata "Cust. Ledger Entry" = RM,
         tabledata "General Ledger Setup" = R,
+        tabledata Currency = R,
         tabledata Item = R,
         tabledata "Item Ledger Entry" = R,
         tabledata "Item Unit of Measure" = R,
@@ -18,6 +19,26 @@ codeunit 50603 "BreMac POS Sales Integration"
         tabledata "Sales Invoice Header" = RM,
         tabledata "Sales Shipment Header" = R,
         tabledata "Salesperson/Purchaser" = R;
+
+    procedure GetVatConfiguration(): Text
+    var
+        Integration: Codeunit "BreMac POS Integration";
+    begin
+        exit(Integration.GetVatConfiguration());
+    end;
+
+    procedure PostSaleV6(SaleJson: Text): Text
+    var
+        Payload: JsonObject;
+        DraftNo: Code[20];
+        ResponseJson: Text;
+    begin
+        Payload.ReadFrom(SaleJson);
+        if not GetOptionalBoolean(Payload, 'validateVat') then
+            Error('VAT-validated posting requires the POS VAT configuration.');
+        ExecutePostSale(SaleJson, DraftNo, ResponseJson, GetOptionalBoolean(Payload, 'usePosLocation'));
+        exit(ResponseJson);
+    end;
 
     procedure PostSale(SaleJson: Text): Text
     var
@@ -96,7 +117,7 @@ codeunit 50603 "BreMac POS Sales Integration"
     begin
         Payload.ReadFrom(PaymentJson);
         FindPostedInvoiceById(GetRequiredText(Payload, 'invoiceId'), Invoice);
-        Invoice.TestField("Currency Code", '');
+        CheckPosLocalCurrency(Invoice."Currency Code", Invoice."Currency Factor");
         if StrLen(GetRequiredText(Payload, 'receiptNumber')) > MaxStrLen(Receipt) then
             Error('The POS receipt number exceeds the BC document number length.');
         Receipt := GetRequiredText(Payload, 'receiptNumber');
@@ -127,6 +148,7 @@ codeunit 50603 "BreMac POS Sales Integration"
             PaymentEntry.TestField("Customer No.", Invoice."Bill-to Customer No.");
             PaymentEntry.TestField("External Document No.", Invoice."No.");
             PaymentEntry.TestField("Payment Method Code", MethodCode);
+            PaymentEntry.TestField("Currency Code", Invoice."Currency Code");
             PaymentEntry.TestField(Reversed, false);
             PaymentEntry.CalcFields(Amount, "Remaining Amount");
             if Round(PaymentEntry.Amount + Amount, 0.01) <> 0 then
@@ -138,6 +160,7 @@ codeunit 50603 "BreMac POS Sales Integration"
             InvoiceEntry.SetRange("Document Type", InvoiceEntry."Document Type"::Invoice);
             InvoiceEntry.SetRange("Document No.", Invoice."No.");
             InvoiceEntry.FindFirst();
+            InvoiceEntry.TestField("Currency Code", Invoice."Currency Code");
             InvoiceEntry.CalcFields("Remaining Amount");
             if (Amount - ChangeAmount > 0) and
                 (not InvoiceEntry.Open or (Amount - ChangeAmount > Round(InvoiceEntry."Remaining Amount", 0.01))) then
@@ -152,7 +175,7 @@ codeunit 50603 "BreMac POS Sales Integration"
             JournalLine."External Document No." := Invoice."No.";
             JournalLine.Validate("Account Type", JournalLine."Account Type"::Customer);
             JournalLine.Validate("Account No.", Invoice."Bill-to Customer No.");
-            JournalLine.Validate("Currency Code", '');
+            JournalLine.Validate("Currency Code", Invoice."Currency Code");
             JournalLine.Validate("Payment Method Code", MethodCode);
             case PaymentMethod."Bal. Account Type" of
                 PaymentMethod."Bal. Account Type"::"Bank Account":
@@ -179,6 +202,8 @@ codeunit 50603 "BreMac POS Sales Integration"
             JournalLine."Dimension Set ID" := Invoice."Dimension Set ID";
             JournalLine."Source Code" := SourceCodeSetup."General Journal";
             JournalLine.Description := CopyStr('POS payment ' + Receipt, 1, MaxStrLen(JournalLine.Description));
+            JournalLine.TestField("Currency Code", Invoice."Currency Code");
+            CheckPosLocalCurrency(JournalLine."Currency Code", JournalLine."Currency Factor");
             JournalPost.RunWithCheck(JournalLine);
         end;
         VerifyOrPostPosCashRefund(Invoice, Receipt, ChangeAmount, ChangeMethodCode,
@@ -207,6 +232,7 @@ codeunit 50603 "BreMac POS Sales Integration"
             RefundEntry.TestField("Customer No.", Invoice."Bill-to Customer No.");
             RefundEntry.TestField("External Document No.", Invoice."No.");
             RefundEntry.TestField("Payment Method Code", MethodCode);
+            RefundEntry.TestField("Currency Code", Invoice."Currency Code");
             RefundEntry.TestField(Reversed, false);
             RefundEntry.CalcFields(Amount, "Remaining Amount");
             if (Round(RefundEntry.Amount - ChangeAmount, 0.01) <> 0) or (Round(RefundEntry."Remaining Amount", 0.01) <> 0) then
@@ -221,6 +247,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         PaymentEntry.SetRange("Document No.", Receipt);
         PaymentEntry.SetRange("Customer No.", Invoice."Bill-to Customer No.");
         PaymentEntry.FindFirst();
+        PaymentEntry.TestField("Currency Code", Invoice."Currency Code");
         PaymentEntry.CalcFields("Remaining Amount");
         if Round(PaymentEntry."Remaining Amount" + ChangeAmount, 0.01) <> 0 then
             Error('The unapplied POS receipt balance does not match the cash change. No refund was posted.');
@@ -234,6 +261,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         JournalLine."External Document No." := Invoice."No.";
         JournalLine.Validate("Account Type", JournalLine."Account Type"::Customer);
         JournalLine.Validate("Account No.", Invoice."Bill-to Customer No.");
+        JournalLine.Validate("Currency Code", Invoice."Currency Code");
         JournalLine.Validate("Payment Method Code", MethodCode);
         case PaymentMethod."Bal. Account Type" of
             PaymentMethod."Bal. Account Type"::"Bank Account":
@@ -252,6 +280,8 @@ codeunit 50603 "BreMac POS Sales Integration"
         JournalLine."Dimension Set ID" := Invoice."Dimension Set ID";
         JournalLine."Source Code" := SourceCodeSetup."General Journal";
         JournalLine.Description := CopyStr('POS cash change ' + Receipt, 1, MaxStrLen(JournalLine.Description));
+        JournalLine.TestField("Currency Code", Invoice."Currency Code");
+        CheckPosLocalCurrency(JournalLine."Currency Code", JournalLine."Currency Factor");
         JournalPost.RunWithCheck(JournalLine);
         PaymentEntry.CalcFields("Remaining Amount");
         if Round(PaymentEntry."Remaining Amount", 0.01) <> 0 then
@@ -492,7 +522,9 @@ codeunit 50603 "BreMac POS Sales Integration"
     local procedure ExecutePostSale(SaleJson: Text; var DraftNo: Code[20]; var ResponseJson: Text; UsePosLocation: Boolean)
     var
         Customer: Record Customer;
+        Currency: Record Currency;
         Location: Record Location;
+        SalesSetup: Record "Sales & Receivables Setup";
         SalesHeader: Record "Sales Header";
         SalesInvoiceHeader: Record "Sales Invoice Header";
         Salesperson: Record "Salesperson/Purchaser";
@@ -502,11 +534,13 @@ codeunit 50603 "BreMac POS Sales Integration"
         ExternalDocumentNumber: Code[35];
         LocationCode: Code[10];
         AllocateTracking: Boolean;
+        ValidateVat: Boolean;
         BranchCode: Text;
         BranchDimension: Code[20];
         PosUserName: Text;
         PostingDate: Date;
         SalespersonCode: Code[20];
+        DocumentTotal: Decimal;
     begin
         Payload.ReadFrom(SaleJson);
         ExternalDocumentNumber := CopyStr(GetRequiredText(Payload, 'externalDocumentNumber'), 1, MaxStrLen(ExternalDocumentNumber));
@@ -515,6 +549,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         LocationCode := CopyStr(GetRequiredText(Payload, 'locationCode'), 1, MaxStrLen(LocationCode));
         PostingDate := GetRequiredDate(Payload, 'postingDate');
         AllocateTracking := GetOptionalBoolean(Payload, 'allocateItemTracking');
+        ValidateVat := GetOptionalBoolean(Payload, 'validateVat');
         PosUserName := GetOptionalText(Payload, 'posUserName');
         Lines := GetRequiredArray(Payload, 'lines');
 
@@ -548,6 +583,10 @@ codeunit 50603 "BreMac POS Sales Integration"
         SalesHeader.Insert(true);
         DraftNo := SalesHeader."No.";
         SalesHeader.Validate("Sell-to Customer No.", CustomerNumber);
+        if ValidateVat then begin
+            SalesHeader.TestField("Currency Code", GetOptionalText(Payload, 'documentCurrencyCode'));
+            SalesHeader.Validate("Prices Including VAT", false);
+        end;
         SalesHeader.Validate("Posting Date", PostingDate);
         SalesHeader.Validate("Document Date", PostingDate);
         SalesHeader.Validate("External Document No.", ExternalDocumentNumber);
@@ -567,9 +606,25 @@ codeunit 50603 "BreMac POS Sales Integration"
         SalesHeader.Modify(true);
         SalesHeader.Get(SalesHeader."Document Type"::Order, DraftNo);
         SalesHeader.TestField("Location Code", LocationCode);
+        if ValidateVat then begin
+            SalesHeader.TestField("Currency Code", GetOptionalText(Payload, 'documentCurrencyCode'));
+            CheckPosLocalCurrency(SalesHeader."Currency Code", SalesHeader."Currency Factor");
+        end;
 
-        InsertLines(SalesHeader, Lines, LocationCode, BranchCode, BranchDimension);
+        InsertLines(SalesHeader, Lines, LocationCode, BranchCode, BranchDimension, ValidateVat);
         SalesHeader.Get(SalesHeader."Document Type"::Order, DraftNo);
+        if ValidateVat then begin
+            SalesHeader.TestField("VAT Base Discount %", 0);
+            SalesHeader.CalcFields("Amount Including VAT");
+            DocumentTotal := SalesHeader."Amount Including VAT";
+            Currency.Initialize(SalesHeader."Currency Code");
+            SalesSetup.Get();
+            if SalesSetup."Invoice Rounding" then
+                DocumentTotal := Round(DocumentTotal, Currency."Invoice Rounding Precision", Currency.InvoiceRoundingDirection());
+            if Abs(Round(DocumentTotal, 0.01) - Round(GetRequiredDecimal(Payload, 'expectedTotalIncludingVat'), 0.01)) > 0.01 then
+                Error('BC total including VAT %1 does not match POS total %2. Synchronize VAT and reconcile prices, discounts and charges before posting.',
+                    DocumentTotal, GetRequiredDecimal(Payload, 'expectedTotalIncludingVat'));
+        end;
         SalesHeader."Location Code" := LocationCode;
         SalesHeader.Modify(false);
         SalesHeader.TestField("Location Code", LocationCode);
@@ -585,7 +640,20 @@ codeunit 50603 "BreMac POS Sales Integration"
         DraftNo := '';
     end;
 
-    local procedure InsertLines(SalesHeader: Record "Sales Header"; Lines: JsonArray; LocationCode: Code[10]; BranchCode: Text; BranchDimension: Code[20])
+    local procedure CheckPosLocalCurrency(CurrencyCode: Code[10]; CurrencyFactor: Decimal)
+    var
+        GeneralLedgerSetup: Record "General Ledger Setup";
+    begin
+        if CurrencyCode = '' then
+            exit;
+        GeneralLedgerSetup.Get();
+        if CurrencyCode <> GeneralLedgerSetup."LCY Code" then
+            Error('POS supports only BC local currency %1; document currency is %2.', GeneralLedgerSetup."LCY Code", CurrencyCode);
+        if Round(CurrencyFactor - 1, 0.00000001) <> 0 then
+            Error('POS local-currency documents require a 1:1 currency factor. BC currency %1 has factor %2.', CurrencyCode, CurrencyFactor);
+    end;
+
+    local procedure InsertLines(SalesHeader: Record "Sales Header"; Lines: JsonArray; LocationCode: Code[10]; BranchCode: Text; BranchDimension: Code[20]; ValidateVat: Boolean)
     var
         Item: Record Item;
         ItemUnitOfMeasure: Record "Item Unit of Measure";
@@ -636,6 +704,16 @@ codeunit 50603 "BreMac POS Sales Integration"
             SalesLine.Insert(true);
             SalesLine.Validate(Type, SalesLine.Type::Item);
             SalesLine.Validate("No.", ItemNumber);
+            if ValidateVat then begin
+                if SalesLine."VAT Prod. Posting Group" <> GetOptionalText(LineObject, 'vatProductPostingGroup') then
+                    Error('BC VAT Prod. Posting Group differs from POS for item %1. Synchronize VAT before posting.', ItemNumber);
+                if SalesLine."VAT Bus. Posting Group" <> GetOptionalText(LineObject, 'vatBusinessPostingGroup') then
+                    Error('BC customer VAT Bus. Posting Group differs from POS for item %1. Synchronize VAT before posting.', ItemNumber);
+                if SalesLine."VAT Calculation Type" <> SalesLine."VAT Calculation Type"::"Normal VAT" then
+                    Error('Only Normal VAT calculation is supported for POS item %1.', ItemNumber);
+                if SalesLine."VAT %" <> GetRequiredDecimal(LineObject, 'vatPercent') then
+                    Error('BC VAT percentage differs from POS for item %1. Synchronize VAT before posting.', ItemNumber);
+            end;
             SalesLine.Validate("Unit of Measure Code", UnitOfMeasureCode);
             SalesLine.Validate("Location Code", LocationCode);
             if BranchDimension <> '' then
