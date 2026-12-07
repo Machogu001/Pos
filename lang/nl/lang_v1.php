@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'default_direct_sale_unit' => 'Standaardeenheid voor verkoop toevoegen',
+    'default_pos_sale_unit' => 'Standaardeenheid voor POS-verkoop',
+    'default_page_sale_unit_help' => 'Wordt gebruikt voor nieuwe verkoopregels als de eenheid voor het product beschikbaar is; anders wordt de bestaande standaardverkoopeenheid gebruikt.',
+    'some_error_in_input_field' => 'Ongeldige invoer. Controleer de ingevoerde gegevens en probeer het opnieuw.',
     'enable_editing_product_from_purchase' => 'Bewerk de productprijs van het koopscherm',
     'sales_commission_agent' => 'Sales Commission Agent',
     'sales_commission_agents' => 'Sales Commission Agents',

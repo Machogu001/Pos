@@ -130,6 +130,34 @@
         </div>
         <div class="col-md-12">
         @component('components.widget', ['title' => __('lang_v1.roles_and_permissions')])
+            @can('business_settings.access')
+            <div class="col-md-4">
+                <input type="hidden" name="pos_supervisor_fields" value="1">
+                <div class="otp-card">
+                    <div class="otp-card__header">
+                        <div>
+                            <div class="otp-card__label">{{ __('lang_v1.pos_supervisor_user') }}</div>
+                            <div class="otp-card__hint">{{ __('lang_v1.pos_supervisor_user_help') }}</div>
+                        </div>
+                        <label class="otp-switch">
+                            <input type="checkbox" name="is_pos_supervisor" value="1" {{ $user->is_pos_supervisor ? 'checked' : '' }}>
+                            <span class="otp-slider"></span>
+                        </label>
+                    </div>
+                </div>
+            </div>
+            @can('user.password.reset')
+            <div class="col-md-4">
+                <div class="form-group">
+                    {!! Form::label('pos_supervisor_pin', __('lang_v1.pos_supervisor_pin')) !!}
+                    {!! Form::password('pos_supervisor_pin', ['class' => 'form-control', 'inputmode' => 'numeric', 'pattern' => '[0-9]{6}', 'maxlength' => 6, 'autocomplete' => 'new-password']) !!}
+                    <p class="help-block">@lang('lang_v1.pos_supervisor_pin_help')</p>
+                    <label>{!! Form::checkbox('clear_pos_supervisor_pin', 1, false, ['class' => 'input-icheck']) !!} @lang('lang_v1.pos_supervisor_pin_clear')</label>
+                </div>
+            </div>
+            @endcan
+            <div class="clearfix"></div>
+            @endcan
             <div class="col-md-4">
                 <div class="form-group">
                     <div class="checkbox">
@@ -375,6 +403,7 @@
   </style>
   @endsection
 @section('javascript')
+@include('manage_user.partials.location_access_script')
 <script type="text/javascript">
   $(document).ready(function(){
     __page_leave_confirmation('#user_edit_form');

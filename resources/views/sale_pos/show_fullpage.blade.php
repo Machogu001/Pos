@@ -92,7 +92,7 @@
                             @endif
                             <br>
                             @if($sell->type != 'sales_order')
-                                <b>{{ __('sale.payment_status') }}:</b> @if(!empty($sell->payment_status)){{ __('lang_v1.' . $sell->payment_status) }}
+                                <b>{{ __('sale.payment_status') }}:</b> @if(!empty($sell->payment_status)){{ __('lang_v1.' . ($sell->usesBusinessCentralPayments() ? $sell->businessCentralPaymentStatus() : $sell->payment_status)) }}
                                 @endif
                             @endif
                             @if(!empty($custom_labels['sell']['custom_field_1']))
@@ -395,12 +395,12 @@
                                     <tr>
                                         <th>{{ __('sale.total_paid') }}:</th>
                                         <td></td>
-                                        <td><span class="display_currency" data-currency_symbol="true">{{ $sell->payment_lines->sum('amount') }}</span></td>
+                                        <td><span class="display_currency" data-currency_symbol="true">{{ $sell->usesBusinessCentralPayments() ? app(\App\Utils\TransactionUtil::class)->getTotalPaid($sell->id) : $sell->payment_lines->sum('amount') }}</span></td>
                                     </tr>
                                     <tr>
                                         <th>{{ __('sale.total_remaining') }}:</th>
                                         <td></td>
-                                        <td><span class="display_currency" data-currency_symbol="true">{{ $sell->final_total - $sell->payment_lines->sum('amount') }}</span></td>
+                                        <td><span class="display_currency" data-currency_symbol="true">{{ $sell->usesBusinessCentralPayments() ? ($sell->bc_invoice_remaining_amount ?? $sell->final_total) : $sell->final_total - $sell->payment_lines->sum('amount') }}</span></td>
                                     </tr>
                                 @endif
                             </table>
@@ -410,6 +410,7 @@
                         <div class="row">
                             <div class="col-sm-12">
                                 <h4>{{ __('sale.payment_info') }}:</h4>
+                                @include('sale_pos.partials.bc_invoice_payment_info', ['transaction' => $sell])
                             </div>
                             <div class="col-md-6 col-sm-12">
                                 <div class="table-responsive">

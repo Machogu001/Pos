@@ -722,6 +722,87 @@ class AdminController extends Controller
     // ============================
     // SETTINGS
     // ============================
+
+    /**
+     * Last reported Business Central synchronization status, polled by the
+     * Operations Hub while a background "Save and sync now" run progresses.
+     */
+    public function businessCentralSyncStatus()
+    {
+        $this->authorize('admin');
+
+        return response()->json(BusinessCentralSyncService::syncStatus());
+    }
+
+    public function businessCentralLocations()
+    {
+        $this->authorize('admin');
+
+        $settings = AdminSetting::first();
+        if (! $settings || empty($settings->business_central_company_id) || empty($settings->business_central_secret)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Save the Business Central connection and company before loading locations.',
+            ], 422);
+        }
+
+        try {
+            return response()->json([
+                'success' => true,
+                'locations' => (new BusinessCentralClient($settings))->locationsWithBranchDimensions(),
+                'business_id' => (int) $settings->business_central_business_id,
+                'company_id' => (string) $settings->business_central_company_id,
+            ]);
+        } catch (\Throwable $e) {
+            \Log::warning('Could not load Business Central locations.', ['error' => $e->getMessage()]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Could not load Business Central locations: '.mb_substr(trim(strip_tags($e->getMessage())), 0, 500),
+            ], 502);
+        }
+    }
+
+    /**
+     * Starts `business-central:sync` as a detached background process so the
+     * save request returns immediately; the full synchronization regularly
+     * outlives PHP and web server request timeouts. Returns false when the
+     * host cannot spawn processes, letting the caller run synchronously.
+     */
+    protected function startBusinessCentralBackgroundSync(): bool
+    {
+        try {
+            Cache::put(BusinessCentralSyncService::SYNC_STATUS_CACHE_KEY, [
+                'state' => 'starting',
+                'step' => 'Starting synchronization',
+                'message' => null,
+                'counts' => [],
+                'progress' => 0,
+                'started_at' => now()->toDateTimeString(),
+                'finished_at' => null,
+            ], now()->addHours(6));
+
+            $phpBinary = (new \Symfony\Component\Process\PhpExecutableFinder())->find(false);
+            if (empty($phpBinary)) {
+                return false;
+            }
+            // Child output goes to a log file so a failed start is diagnosable.
+            $command = 'nohup '.escapeshellarg($phpBinary).' '.escapeshellarg(base_path('artisan'))
+                .' business-central:sync >> '.escapeshellarg(storage_path('logs/business-central-sync.log')).' 2>&1 &';
+            $process = \Symfony\Component\Process\Process::fromShellCommandline($command, base_path());
+            $process->setTimeout(10);
+            $process->run();
+
+            return $process->isSuccessful();
+        } catch (\Throwable $e) {
+            \Log::warning('Could not start the Business Central sync in the background; falling back to a synchronous run.', [
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
+
     public function getBusinessCentralCompanies(Request $request)
     {
         $this->authorize('admin');
@@ -884,12 +965,18 @@ class AdminController extends Controller
             'run_top_selling_low_stock_dry_run' => 'nullable|boolean',
             'business_central_enabled' => 'nullable|boolean',
             'business_central_require_sale_sync' => 'nullable|boolean',
+            'business_central_item_tracking_enabled' => 'nullable|boolean',
+            'business_central_item_barcodes_enabled' => 'nullable|boolean',
+            'business_central_branch_routing_enabled' => 'nullable|boolean',
             'business_central_business_id' => 'nullable|required_if:business_central_enabled,1|integer|exists:business,id',
             'business_central_location_id' => 'nullable|integer|exists:business_locations,id',
             'business_central_api_url' => 'nullable|required_if:business_central_enabled,1|url|max:500',
             'business_central_inventory_url' => 'nullable|required_if:business_central_enabled,1|url|max:500',
             'business_central_salespeople_url' => 'nullable|url|max:500',
-            'business_central_sales_codeunit_url' => 'nullable|url|max:500',
+            'business_central_sales_codeunit_url' => 'nullable|required_if:business_central_branch_routing_enabled,1|url|max:500',
+            'business_central_mpesa_payment_method' => 'nullable|string|max:10',
+            'business_central_mpesa_change_payment_method' => 'nullable|string|max:10',
+            'business_central_mpesa_auto_post_enabled' => 'nullable|boolean',
             'business_central_invoice_report_id' => 'nullable|integer|min:1|max:2000000000',
             'business_central_unregistered_invoice_report_id' => 'nullable|integer|min:1|max:2000000000',
             'business_central_company_id' => 'nullable|required_if:business_central_enabled,1|string|max:100',
@@ -928,6 +1015,20 @@ class AdminController extends Controller
 
         $settings = AdminSetting::firstOrCreate([]);
 
+        if ($request->boolean('business_central_item_barcodes_enabled')
+            && ! $request->boolean('business_central_enabled')) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'business_central_item_barcodes_enabled' => 'Enable Business Central before enabling item barcode sync.',
+            ]);
+        }
+
+        if ($request->boolean('business_central_branch_routing_enabled')
+            && ! $request->boolean('business_central_enabled')) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'business_central_branch_routing_enabled' => 'Enable Business Central before enabling branch routing.',
+            ]);
+        }
+
         if ($request->boolean('business_central_enabled')) {
             if (! $request->filled('business_central_secret') && empty($settings->business_central_secret)) {
                 throw \Illuminate\Validation\ValidationException::withMessages([
@@ -949,6 +1050,21 @@ class AdminController extends Controller
                     || empty(trim((string) ($mapping['bc_location_code'] ?? '')))) {
                     throw \Illuminate\Validation\ValidationException::withMessages([
                         'business_central_location_mappings' => 'Every enabled mapping must use a POS location from the selected business and include its BC location code.',
+                    ]);
+                }
+            }
+            if ($request->boolean('business_central_branch_routing_enabled')) {
+                $submittedLocationIds = array_map('intval', array_keys($request->input('business_central_location_mappings', [])));
+                $unseenCodes = BusinessCentralLocationMapping::where('business_id', (int) $request->input('business_central_business_id'))
+                    ->where('enabled', true)
+                    ->whereNotIn('pos_location_id', $submittedLocationIds)
+                    ->pluck('bc_location_code');
+                $codes = $requestedMappings->map(fn ($mapping) => $mapping['bc_location_code'])
+                    ->concat($unseenCodes)
+                    ->map(fn ($code) => mb_strtoupper(trim((string) $code)));
+                if ($codes->duplicates()->isNotEmpty()) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'business_central_location_mappings' => 'Each Business Central location may be mapped to only one POS branch.',
                     ]);
                 }
             }
@@ -1005,12 +1121,18 @@ class AdminController extends Controller
             'top_selling_low_stock_alert_whatsapp_message_param',
             'business_central_enabled',
             'business_central_require_sale_sync',
+            'business_central_item_tracking_enabled',
+            'business_central_item_barcodes_enabled',
+            'business_central_branch_routing_enabled',
             'business_central_business_id',
             'business_central_location_id',
             'business_central_api_url',
             'business_central_inventory_url',
             'business_central_salespeople_url',
             'business_central_sales_codeunit_url',
+            'business_central_mpesa_payment_method',
+            'business_central_mpesa_change_payment_method',
+            'business_central_mpesa_auto_post_enabled',
             'business_central_company_id',
             'business_central_company_name',
             'business_central_location_code',
@@ -1079,7 +1201,10 @@ class AdminController extends Controller
                 );
             }
             BusinessCentralLocationMapping::where('business_id', $businessId)
-                ->when(! empty($keptLocationIds), fn ($query) => $query->whereNotIn('pos_location_id', $keptLocationIds))
+                ->whereIn('pos_location_id', collect(array_keys($request->input('business_central_location_mappings', [])))
+                    ->map(fn ($id) => (int) $id)
+                    ->diff($keptLocationIds)
+                    ->all())
                 ->delete();
         }
 
@@ -1232,6 +1357,18 @@ class AdminController extends Controller
         }
 
         if ($request->boolean('run_business_central_sync_now')) {
+            if ($this->startBusinessCentralBackgroundSync()) {
+                return response()->json([
+                    'success' => true,
+                    'sync_started' => true,
+                    'message' => 'Settings saved. Business Central synchronization is running in the background.',
+                    'toast_type' => 'info',
+                    'settings' => $settings->fresh(),
+                ]);
+            }
+
+            // Background processes are unavailable on this host; fall back to
+            // the previous synchronous run so the sync still happens.
             $exitCode = Artisan::call('business-central:sync');
 
             return response()->json([

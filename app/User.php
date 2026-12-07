@@ -29,12 +29,14 @@ class User extends Authenticatable
      *
      * @var array
      */
-    protected $hidden = ['password', 'remember_token'];
+    protected $hidden = ['password', 'remember_token', 'pos_supervisor_pin'];
 
     protected $casts = [
         'otp_login_enabled' => 'boolean',
         'stock_alert_sms_notification_enabled' => 'boolean',
         'stock_alert_email_notification_enabled' => 'boolean',
+        'location_access_restricted' => 'boolean',
+        'is_pos_supervisor' => 'boolean',
         'has_active_subscription' => 'boolean',
         'pwa_installed_at' => 'datetime',
         'pwa_install_dismissed_at' => 'datetime',
@@ -280,11 +282,12 @@ class User extends Authenticatable
 
     public function permitted_locations($business_id = null)
     {
-        if ($this->can('access_all_locations')) {
+        if ($this->hasRole('Admin#'.$this->business_id)
+            || (! $this->location_access_restricted && $this->can('access_all_locations'))) {
             return 'all';
         }
 
-        $business_id ??= auth()->check() ? auth()->user()->business_id : (session('business.id') ?? null);
+        $business_id ??= $this->business_id;
 
         $permitted_locations = [];
         $all_locations = BusinessLocation::where('business_id', $business_id)->get();
@@ -304,6 +307,27 @@ class User extends Authenticatable
         $permitted_locations = auth()->user()->permitted_locations($business_id);
 
         return $permitted_locations === 'all' || in_array($location_id, $permitted_locations);
+    }
+
+    public function isPosSupervisor(): bool
+    {
+        return $this->is_pos_supervisor || $this->can('pos.approve_removal');
+    }
+
+    public function canAccessSuspendedSale(Transaction $sale): bool
+    {
+        if ($sale->type !== 'sell' || ! $sale->is_suspend || $sale->business_id != $this->business_id) {
+            return false;
+        }
+
+        $locations = $this->permitted_locations();
+        if ($locations !== 'all' && ! in_array($sale->location_id, $locations)) {
+            return false;
+        }
+
+        return $this->hasRole('Admin#'.$this->business_id)
+            || $this->isPosSupervisor()
+            || ($sale->created_by == $this->id && $this->can('sell.create'));
     }
 
     public function getDefaultLocation()

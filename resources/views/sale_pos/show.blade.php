@@ -52,7 +52,7 @@
           @endif
         <br>
         @if($sell->type != 'sales_order')
-          <b>{{ __('sale.payment_status') }}:</b> @if(!empty($sell->payment_status)){{ __('lang_v1.' . $sell->payment_status) }}
+          <b>{{ __('sale.payment_status') }}:</b> @if(!empty($sell->payment_status)){{ __('lang_v1.' . ($sell->usesBusinessCentralPayments() ? $sell->businessCentralPaymentStatus() : $sell->payment_status)) }}
           @endif
         @endif
         @if(!empty($custom_labels['sell']['custom_field_1']))
@@ -238,6 +238,7 @@
       @if($sell->type != 'sales_order')
       <div class="col-sm-12 col-xs-12">
         <h4>{{ __('sale.payment_info') }}:</h4>
+        @include('sale_pos.partials.bc_invoice_payment_info', ['transaction' => $sell])
       </div>
       <div class="col-md-6 col-sm-12 col-xs-12">
         <div class="table-responsive">
@@ -394,6 +395,11 @@
               <td><span class="display_currency pull-right" data-currency_symbol="true">{{ $sell->final_total }}</span></td>
             </tr>
             @if($sell->type != 'sales_order')
+            @php
+              if ($sell->usesBusinessCentralPayments()) {
+                  $total_paid = app(\App\Utils\TransactionUtil::class)->getTotalPaid($sell->id);
+              }
+            @endphp
             <tr>
               <th>{{ __('sale.total_paid') }}:</th>
               <td></td>
@@ -407,7 +413,7 @@
                 @php
                   $total_paid = (string) $total_paid;
                 @endphp
-                <span class="display_currency pull-right" data-currency_symbol="true" >{{ $sell->final_total - $total_paid }}</span></td>
+                <span class="display_currency pull-right" data-currency_symbol="true" >{{ $sell->usesBusinessCentralPayments() ? ($sell->bc_invoice_remaining_amount ?? $sell->final_total) : $sell->final_total - $total_paid }}</span></td>
             </tr>
             @endif
           </table>

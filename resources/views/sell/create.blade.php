@@ -23,6 +23,7 @@
 </section>
 <!-- Main content -->
 <section class="content no-print @if(!empty($bc_inline_entry)) bc-ui @endif">
+@include('sale_pos.partials.bc_branch_routing')
 <input type="hidden" id="amount_rounding_method" value="{{$pos_settings['amount_rounding_method'] ?? ''}}">
 @if(!empty($pos_settings['allow_overselling']))
 	<input type="hidden" id="is_overselling_allowed">
@@ -55,7 +56,13 @@
 	$common_settings = session()->get('business.common_settings');
 @endphp
 <input type="hidden" id="item_addition_method" value="{{$business_details->item_addition_method}}">
+@if(empty($status) && $sale_type != 'sales_order')
+	<input type="hidden" id="default_sale_unit_page" value="direct">
+@endif
 	{!! Form::open(['url' => action([\App\Http\Controllers\SellPosController::class, 'store']), 'method' => 'post', 'id' => 'add_sell_form', 'files' => true ]) !!}
+	@if(!empty($bc_branch_routing))
+		<input type="hidden" name="bc_routing_location_code" id="bc_routing_location_code">
+	@endif
 	 @if(!empty($sale_type))
 	 	<input type="hidden" id="sale_type" name="type" value="{{$sale_type}}">
 	 @endif
@@ -423,6 +430,9 @@
 							'disabled' => is_null($default_location)? true : false,
 							'autofocus' => is_null($default_location)? false : true,
 							]); !!}
+							@if(app(\App\Services\BusinessCentralSyncService::class)->syncsItemBarcodesFor((int) session('user.business_id')))
+								<input type="hidden" id="bc_barcode_scan_enabled" value="1">
+							@endif
 							<span class="input-group-btn">
 								<button type="button" class="btn btn-default bg-white btn-flat pos_add_quick_product" data-href="{{action([\App\Http\Controllers\ProductController::class, 'quickAdd'])}}" data-container=".quick_add_product_modal"><i class="fa fa-plus-circle text-primary fa-lg"></i></button>
 							</span>
@@ -927,7 +937,10 @@
 			$payment_body_id = '';
 		}
 	@endphp
-	@if((empty($status) || (!in_array($status, ['quotation', 'draft'])) || $is_enabled_download_pdf) && $sale_type != 'sales_order')
+	@if(!empty($bc_inline_entry) && $sale_type != 'sales_order')
+		<div class="alert alert-info" id="bc-invoice-payments">Payment is managed in Business Central. Posting this invoice does not mark it paid; the customer ledger balance is synchronized automatically.</div>
+	@endif
+	@if(empty($bc_inline_entry) && (empty($status) || (!in_array($status, ['quotation', 'draft'])) || $is_enabled_download_pdf) && $sale_type != 'sales_order')
 		@can('sell.payments')
 			{{-- Outer wrapper keeps the payment section hidden in BC mode even when
 			page JS toggles the 'hide' class on #payment_rows_div itself --}}
@@ -1571,7 +1584,7 @@
 				}
 
 				function bc_update_location_code() {
-					var code = bc_customer_location_code;
+					var code = @json(!empty($bc_branch_routing)) ? null : bc_customer_location_code;
 					if (!code) {
 						code = bc_location_codes[$('#location_id').val()] || null;
 					}

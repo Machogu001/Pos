@@ -37,9 +37,35 @@ If the integration is disabled, the scheduler and sale listener skip BC processi
 | Main | MAIN | Main sales and inventory use BC MAIN |
 | XYZ Branch | XYZ | XYZ sales and inventory use BC XYZ |
 
-The first synchronization resolves each location code to its BC location GUID. A finalized sale from Main sends that location GUID on every invoice line. When BC posts the invoice, stock is consumed from MAIN rather than another warehouse.
+The first synchronization resolves each location code to its BC location GUID. Standard API invoice lines use that GUID. With the sales codeunit, location selection depends on the routing mode described below.
 
 Do not enable a POS location until its BC location code is correct.
+
+### Customer branch routing (optional)
+
+After deploying the updated extension and POS migrations, enable **Route sales to the customer’s mapped BC branch** in Operations Hub. It is off by default. Configure and save the BC company first, then load BC locations and map each enabled location to one active POS branch. The locations list also links to the existing branch creation form; the signed-in business, branch permissions, and subscription limits still apply.
+
+On Add Sale and POS, a customer's synchronized BC Location Code selects its mapped POS branch. If it has no enabled active mapping, the selected POS branch is used instead. The cashier must have access to the resulting branch. Changing branches after adding items requires confirmation and removes those items; drafts with incompatible branch changes must be recreated. Payments remain in the cashier's current register.
+
+Invalid duplicate BC location mappings are shown as a Business Central setup error instead of opening a sale at an ambiguous branch. BC posting errors, including missing customer or location branch dimensions, are shown to the cashier: strict mode rolls back the POS sale, while retry mode keeps it and reports the failed sync. If Add Sale's Post & Print cannot sync, it shows the warning without printing; the saved sale remains available for retry.
+
+On the user edit page, selecting individual locations clears **All Locations** and overrides location access inherited from a shared role. Admin-role users retain access to all locations. If an open register is at a location the user can no longer access, close it before opening a register at an assigned location.
+
+BC posts using the selected location and the customer's Global Dimension 1. If the customer has no Global Dimension 1 value, BC uses that location's default value for the General Ledger Setup Global Dimension 1; posting fails if neither exists. Queued routed sales retain their original location even if the mapping or toggle changes. They require the updated BC sales codeunit and never fall back to the standard invoice API.
+
+### Suspended POS sales and supervisor approval
+
+Suspended POS sales remain in POS and are not posted or retried in BC until completed. Their stock remains reserved in POS, including after a BC inventory refresh. Cashiers can reopen their own suspended sales; administrators and users with **Approve POS line removal and cancellation** can access other suspended sales at their permitted locations.
+
+Supervisor approval is disabled by default. Enable it under **Business Settings > Supervisor settings** to require approval for POS line removal, cancellation, and deleting a suspended sale. Designate supervisors on the user edit page or grant the **Approve POS line removal and cancellation** role permission; turning off the user switch does not remove a role permission. Supervisors need an active login and access to the sale location. An administrator with user password reset permission can set a separate six-digit supervisor PIN on the user edit page. At approval, enter either the supervisor's login password or PIN without a username; duplicate matching credentials must be changed before they can be used. Approval attempts are rate-limited. Saved line removals and suspended-sale deletions are verified server-side; unsaved lines and cancellation of an unsaved sale exist only in the browser and cannot be enforced against a deliberately modified browser. Fingerprint approval is not available until a compatible scanner and integration are identified.
+
+If a suspended sale was already posted to BC before this change, POS blocks editing and deletion and asks an administrator to reconcile it; this update does not reverse posted BC invoices.
+
+### BC receipt report 50163
+
+Install BreMac POS BC extension 1.6.1.0 or newer before deploying the matching POS update. When BC selects report 50163, POS prints its original layout at 80 mm wide and trims unused space after the last content; other reports keep their existing layout. Content outside the 80 mm width causes an error rather than being cut off. With separate registered and unregistered report IDs, an older extension cannot identify which was selected, so printing reports an update requirement.
+
+Select the 80 mm roll in the browser/printer settings and use actual size (100%); disable headers and footers. The printer's selected paper length determines pagination: a short fixed-length setting can split a receipt across pages, while a continuous-roll or suitably long paper setting avoids unnecessary cuts. Driver margins and hardware limits can still affect the physical result.
 
 ## Product synchronization
 
@@ -57,6 +83,14 @@ New BC items normally appear in POS within one minute.
 BC items are created as single-variation POS products. Existing single products with the same SKU are updated. Variable products are not overwritten when their product SKU collides with a BC item number.
 
 BC is authoritative. Later changes to the name, unit, cost, selling price, or blocked status overwrite the synchronized POS value.
+
+### Item barcodes (optional)
+
+Run the POS migrations and install the updated BreMac POS BC extension first. The BC company must also have ALProject3's Item field 50190, **Bar Code No**, of type `Code[100]`. Then enable **Sync BC item barcodes** in Operations Hub and run a synchronization. It is off by default; without it, existing integrations and standalone POS behavior are unchanged.
+
+The barcode is stored separately from the SKU, including leading zeroes; BC item numbers remain the SKU and the identifier used to post sales. Each sync reads all BC barcode values, including changes and cleared values, even when there are no changed standard item records. Missing BC API/field, malformed data, or duplicate BC barcodes fail the sync and leave existing barcodes unchanged. Check the sync status and resolve the BC setup or data before retrying.
+
+On Add Sale and POS, type the barcode to find it in product suggestions, or scan into either item search field with a scanner configured to send Enter. Barcode suggestions are included when SKU searching is enabled. An exact barcode scan adds the item using the selected permitted branch and the normal stock checks; scanning it again increments the existing line when it does not require serial numbers or modifiers. The search field remains ready for the next scan. Conflicts with another product's barcode or SKU are reported instead of choosing a product. Ordinary searches and SKU entry continue to work. Disabling the toggle stops barcode lookup and synchronization but retains stored values; re-enable and synchronize before scanning again.
 
 ## Customer synchronization
 
@@ -102,18 +136,124 @@ Items that no longer have an open quantity in BC are reset to zero in the mapped
 
 Only finalized `sell` transactions are synchronized. Subscription invoices are excluded.
 
+### Add Sale invoices versus POS counter sales
+
+With BC enabled, **Add Sale** posts an invoice on credit; Post and Post & Print do not collect a payment or mark it paid. Only **POS** records over-the-counter payments in the current register. Add Sale payment fields are unavailable, and local invoice/customer-payment entry cannot settle these invoices. With BC disabled, normal POS payment behavior is unchanged.
+
+The scheduler checks each synchronized Add Sale invoice against the BC **Customer Ledger Entries**, matching the posted BC invoice number and customer:
+
+- The full original amount remains: **Due**.
+- The remaining amount has reduced: **Partially paid**, with the BC remaining balance displayed.
+- Remaining Amount is zero **and** Open is false: **Paid**.
+
+Closed invoices are checked again so an unapplied payment can reopen the invoice in POS. Until a valid ledger response arrives, a new Add Sale remains due; missing ledger entries, permissions, or API failures never count as proof of payment. A missing historical invoice is recorded as **unresolved** and does not stop checks for other invoices. The run completes with a warning and an unresolved count; invoice details show the reason. Existing verified snapshots are retained, and invoices are never automatically reposted. A later successful check clears the warning. Invalid ledger data or API failures still report an explicit failure. Balance panels show the last successful check. These balances reflect BC settlement/application, which may include credits, not necessarily a cash receipt.
+
+This requires extension **1.5.1.0+**, the `posCustomerInvoiceLedgers` API, its ledger read permissions, and the invoice-payment snapshot migration. Settlements update only payment status and balance snapshots: no POS cash-register receipt, local payment line, or bank-account posting is invented. Existing local payment history is retained and is not authoritative for BC invoice settlement.
+
+### Confirmed POS M-Pesa payments
+
+In Operations Hub's BC integration settings, open **BC Payment Settings** and
+enter the existing BC **M-Pesa Payment Method Code**. Its balancing account must
+be a configured bank or G/L account. In **section 1: Integration mode**, enable
+**Automatically post and apply M-Pesa payments**, directly below the required BC
+posting switch, then save the integration settings. The **BC Payment Settings**
+button beside the toggle opens the payment-method configuration. Closing or saving
+that dialog returns to the BC setup without losing unsaved selections. This separate toggle
+defaults to **off**, including existing installations. Publish
+extension **1.7.0.0+** before enabling this flow, and apply migration
+`2026_12_06_000005_add_bc_mpesa_payment_method.php`. The BC integration user also
+needs normal customer-payment posting permissions and access to the balancing
+account; the extension does not grant unrestricted accounting access.
+
+Apply migration `2026_12_06_000006_add_bc_mpesa_auto_post_enabled.php` for the toggle.
+Turning it off retains the Payment Method Code and normal BC invoice sync, but
+skips automatic M-Pesa posting/application and its configuration checks.
+It does not reverse payments already posted in BC.
+
+With both BC and automatic M-Pesa posting enabled, a completed counter sale posts its invoice first, then posts
+and applies each confirmed, sale-linked M-Pesa receipt to that invoice. Sending
+an STK prompt alone never posts a payment. Subscription payments, unconfirmed
+payments and Add Sale's BC-managed credit invoices are excluded. Disabled BC
+keeps the existing POS payment flow.
+
+The Safaricom receipt becomes the BC payment document number, and the posted
+invoice number becomes its external document number. Retrying verifies the
+existing receipt's customer, invoice and amount rather than posting it again.
+Reversed, duplicate or no-longer-fully-applied receipts require reconciliation
+in BC and never trigger automatic replacement payments.
+Missing settings, unsupported foreign-currency invoices and BC
+posting failures are explicit errors. A payment failure retains the posted BC
+invoice link and schedules the sale's normal retry; it must not delete or
+recreate that posted invoice. This currently supports local-currency payments
+only. No real Safaricom or BC accounting posting is performed by automated
+tests; validate the account and permissions in a BC test company before use.
+
+### Direct customer M-Pesa receipts and cash change
+
+In **Business Settings → POS M-Pesa Settings**, save each branch's receiving
+**Store/Till Number**. Under **Direct M-Pesa payments (C2B)**, use **Register C2B
+callbacks** for each branch. This sends an authenticated registration request
+to Safaricom and replaces that receiving number's existing C2B validation and
+confirmation URLs. The Daraja app must be approved for C2B and have access to
+the receiving number. Enabled business POS credentials are used; otherwise the
+default `.env` credentials apply. This does not change STK or subscription URLs.
+Only new confirmations are captured; historical statements are not imported.
+
+The callbacks use signed HTTPS URLs. Keep them private and re-register if the
+POS host or application signing key changes. Validation alone does not record
+money. A valid confirmation stores the receipt, amount, payer details and sale
+branch idempotently. Different branches cannot share the same receiving number.
+Subscriptions and payments already consumed by another sale never appear in
+the cashier's receipt search.
+
+On the POS payment screen, select **M-Pesa → Find received payment** and search
+by receipt, phone or payer name. Only unused receipts for the authorized sale
+branch are available. Selecting one fixes the payment line to its confirmed
+amount. A smaller receipt enables **Multipay / split payment** and adds a row
+for the remainder; the remaining payment can use the same or another method.
+An overpayment produces cash change. Finalization requires payments minus cash
+change to equal the sale total exactly to the cent. Receipt consumption is
+locked inside the sale transaction and rolled back if the sale fails. A receipt
+cannot be split across different sales or reused after successful finalization.
+
+For automatic BC posting of cash change, publish extension **1.8.0.0+** and set
+the **Cash Change Payment Method Code** in **BC Payment Settings**. Its balancing
+account must represent the cash drawer/bank or G/L cash account. BC posts the
+full M-Pesa customer payment to the M-Pesa balancing account, applies the net
+amount to the invoice, then posts a customer refund for the returned cash and
+applies it to the remaining payment credit. Payment and refund share the receipt
+number but have different document types. Retries verify both amounts and
+applications without creating duplicates. Missing cash configuration blocks
+posting; disabled BC auto-post keeps the normal local receipt/change flow.
+
+Apply migration `2026_12_07_000001_add_pos_c2b_receipts.php` before activating
+the matching POS code. Confirm the BC payment, refund, dimensions and account
+balances in a test company before using overpayments in production.
+
 For each sale:
 
 1. POS locates the mapping for the transaction's POS location.
 2. POS resolves the BC customer number from its synchronization mapping.
 3. POS resolves the transaction creator to the configured BC salesperson.
-4. POS creates a BC sales invoice using the POS invoice number as the external document number and sends the salesperson code.
-5. POS creates each invoice line using the item SKU/BC item number.
-6. Each line receives the mapped BC `locationId`.
-7. POS invokes the BC posting action.
-8. BC creates the posted invoice and updates inventory for the mapped location.
+4. POS sends the sale to the BC sales codeunit with the POS invoice number as the external document number, the salesperson code, the location code, the cashier's name (stored in BC's **Your Reference** field; the deployment guide shows how to expose it as a filterable **Sold By** column on the Posted Sales Invoices list), and every line with its item number, unit, quantity, price, and discount.
+5. The codeunit creates a Sales Order, allocates item tracking when the toggle is on, verifies the posting numbers are free, and posts ship + invoice atomically.
+6. BC creates the posted invoice and updates inventory for the mapped location.
+7. POS stores the posted invoice number and GUID for printing.
+
+When no sales codeunit URL is configured, POS falls back to creating and posting a sales invoice through the standard API, except for routed sales, which require the updated codeunit.
+
+While a sale is finalizing, the POS page shows a live status pill ("Business Central is allocating lot numbers and posting — N lines … 7s") so cashiers see progress instead of a silent spinner. If the connection to BC drops mid-posting, POS verifies whether the invoice was actually posted and completes the sale instead of cancelling it.
 
 An unmapped branch, user, customer, or item creates an explicit synchronization failure. POS does not silently use a default BC warehouse or salesperson.
+
+### Item tracking allocation
+
+Some BC environments enforce item tracking (lot, serial, or package numbers) on items, which normally blocks unattended posting. The Operations Hub BC card has an **Allocate BC item tracking before posting sales** toggle for those environments:
+
+- **On:** every sale posting (Post, Post & Print, and the POS complete-sale flow all use the same sale synchronization) asks the BC sales codeunit to allocate tracking before posting. Tracked lines consume open positive stock at the sale location first-expiry-first (FEFO), then undated stock in entry order. Untracked items are unaffected. If tracked stock is insufficient, BC returns a clear error and nothing posts.
+- **Off (default):** the sale payload requests no allocation and posting behaves exactly as before. Leave it off when BC items carry no Item Tracking Code.
+
+The toggle requires the BreMac POS sales codeunit web service (extension version 1.3.0.0 or later).
 
 ## Synchronization frequency
 
@@ -123,30 +263,46 @@ The integration command runs every minute through Laravel's scheduler:
 php artisan business-central:sync
 ```
 
+Every run after the first synchronizes **changes only**: items, customers, vendors, and purchase invoices are fetched with a `lastModifiedDateTime` filter based on the last successful sync (with a 30-minute overlap for clock differences), so unchanged records are neither downloaded nor reprocessed. Salespeople, inventory, and pending sales are always processed in full because they are small or require complete state. A nightly `business-central:sync --full` run (03:15) reconciles anything a delta pass cannot see, such as records deleted in BC, and a full item pass also runs automatically after branch mappings change.
+
 The command synchronizes:
 
-1. Items
-2. Customers
+1. Items (with units of measure)
+2. Customers (with BC location codes)
 3. Vendors
-4. Salespeople
-5. Inventory for every enabled branch mapping
-6. Pending or retryable finalized sales
+4. Purchase invoices
+5. Salespeople
+6. Inventory for every enabled branch mapping
+7. Pending or retryable finalized sales
+8. Add Sale invoice balances from BC customer ledger entries (including closed invoices)
 
 Use **Save and sync now** to run it immediately after changing configuration.
 
 ## Failure handling
 
-POS sales remain saved if BC is temporarily unavailable. The integration records the failure and retries safe cases from the scheduler.
+POS sales remain saved if BC is temporarily unavailable. The integration records the failure and retries safe cases from the scheduler. With **Require BC posting before completing a POS sale** enabled, a BC error cancels the sale instead.
 
 Duplicate protection includes:
 
 - A persistent local-to-BC sale mapping
 - POS invoice number as BC external document number
-- A posted-invoice lookup before invoice creation
+- A posted-invoice lookup before invoice creation that ignores zero-amount gap-filler documents
 - No automatic HTTP retries for non-idempotent invoice POST requests
-- Cleanup attempts for partially created draft invoices
+- Cleanup attempts for partially created draft documents
+
+### Self-healing
+
+The integration recovers from the common after-effects of a restored or rebuilt BC environment without reconfiguration:
+
+- A **recreated company** (same name, new GUID) is re-resolved by name automatically and the fresh GUID is saved.
+- **Inventory reads** fall back to the extension's auto-registered API route when the configured URL stops responding.
+- **Salespeople** are read from the extension's `posSalespeople` API when no OData URL is configured.
+- **Posted number series collisions** ("its ID ... is already assigned to a record") are skipped automatically; posting continues with the next free number.
+- **Empty gap-filler invoices** left by deleted drafts are never matched or printed as the posted POS sale.
 
 ## Operational checks
+
+**Save and sync now** saves the settings, starts the synchronization as a background process, and shows live progress in the Business Central card: a percentage ring, the current step, a `changes only`/`full sync` badge, an elapsed timer, and one chip per stage (Items, Customers, Vendors, Purchase invoices, Salespeople, Inventory, POS sales) that turns green with its record count as it completes. On success the panel shows the full summary; on failure it shows the BC error and marks the failing stage. The run continues even if the page is closed — reopening the card re-attaches the live view. Manual and scheduled runs never overlap; whichever starts second skips with a notice.
 
 After enabling:
 
@@ -181,9 +337,21 @@ Confirm:
 - The POS customer came from BC and has a synchronized mapping.
 - The POS user who created the sale is mapped to an active BC salesperson.
 - Every sold SKU exists in BC.
-- The integration account can create and post sales invoices.
+- The integration account can create and post sales documents.
 
 Check `storage/logs/laravel.log` for the transaction ID and BC response.
+
+### "You must assign a lot number for item ..."
+
+The BC item is lot-tracked but **Allocate BC item tracking before posting sales** is off. Enable the toggle and retry the sale. If the error changes to "no available tracked stock", the mapped BC location has no remaining lot-tracked quantity for that item.
+
+### A sale posted but the printed invoice is empty or zero
+
+The print resolved a BC gap-filler document instead of the real invoice. Update the extension to 1.4.1.0 or later; the posted sale with its amount is then matched automatically.
+
+### Settings keep reverting after saving
+
+The Operations Hub form posts every field it was loaded with. Always reload the dashboard before editing BC settings so a stale form does not restore old values (for example an outdated company selection).
 
 ## Technical deployment
 

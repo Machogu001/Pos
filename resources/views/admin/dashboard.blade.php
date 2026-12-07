@@ -1659,8 +1659,8 @@
                         <span aria-hidden="true">&times;</span>
                     </button>
                 </div>
-                <form action="{{ route('admin.settings.update') }}" method="POST" class="settings-form"
-                      onsubmit="return handleModalFormSubmit(event, this, 'businessCentralModal');">
+                <form id="businessCentralSettingsForm" action="{{ route('admin.settings.update') }}" method="POST" class="settings-form"
+                      onsubmit="return handleModalFormSubmit(event, this, $('#bcPaymentSettingsModal').is(':visible') ? 'bcPaymentSettingsModal' : 'businessCentralModal');">
                     @csrf
                     <input type="hidden" name="monthly_price" value="{{ $settings?->monthly_price ?? 0 }}">
                     <input type="hidden" name="quarterly_price" value="{{ $settings?->quarterly_price ?? 0 }}">
@@ -1669,8 +1669,41 @@
                     <input type="hidden" name="recent_limit" value="{{ $settings?->recent_limit ?? 5 }}">
                     <input type="hidden" name="business_central_enabled" value="0">
                     <input type="hidden" name="business_central_require_sale_sync" value="0">
+                    <input type="hidden" name="business_central_item_tracking_enabled" value="0">
+                    <input type="hidden" name="business_central_item_barcodes_enabled" value="0">
+                    <input type="hidden" name="business_central_branch_routing_enabled" value="0">
+                    <input type="hidden" name="business_central_mpesa_auto_post_enabled" value="0">
 
                     <div class="modal-body bc-modal-body">
+                        <div id="bcSyncPanel" class="bc-sync-panel mb-3 d-none">
+                            <div class="d-flex align-items-start gap-3 flex-wrap" style="gap: 1rem;">
+                                <div class="bc-panel-ring" aria-hidden="true">
+                                    <svg viewBox="0 0 64 64" width="64" height="64">
+                                        <circle class="bc-panel-ring-track" cx="32" cy="32" r="28"></circle>
+                                        <circle class="bc-panel-ring-value" cx="32" cy="32" r="28"></circle>
+                                    </svg>
+                                    <span class="bc-panel-ring-label">0%</span>
+                                </div>
+                                <div class="flex-grow-1" style="min-width: 240px;">
+                                    <div class="d-flex align-items-center flex-wrap" style="gap: 0.5rem;">
+                                        <strong id="bcSyncPanelTitle">Synchronizing with Business Central…</strong>
+                                        <span id="bcSyncPanelMode" class="badge bc-mode-badge d-none">changes only</span>
+                                        <span id="bcSyncPanelElapsed" class="text-muted small"></span>
+                                    </div>
+                                    <div id="bcSyncPanelMessage" class="small text-muted mt-1"></div>
+                                    <ul class="bc-sync-steps list-unstyled mt-2 mb-0">
+                                        <li data-step="items"><i class="fas fa-circle"></i><span>Items</span><em></em></li>
+                                        <li data-step="customers"><i class="fas fa-circle"></i><span>Customers</span><em></em></li>
+                                        <li data-step="vendors"><i class="fas fa-circle"></i><span>Vendors</span><em></em></li>
+                                        <li data-step="purchases"><i class="fas fa-circle"></i><span>Purchase invoices</span><em></em></li>
+                                        <li data-step="salespeople"><i class="fas fa-circle"></i><span>Salespeople</span><em></em></li>
+                                        <li data-step="inventory"><i class="fas fa-circle"></i><span>Inventory</span><em></em></li>
+                                        <li data-step="sales"><i class="fas fa-circle"></i><span>POS sales</span><em></em></li>
+                                        <li data-step="invoice_payments"><i class="fas fa-circle"></i><span>Invoice balances</span><em></em></li>
+                                    </ul>
+                                </div>
+                            </div>
+                        </div>
                         <div class="bc-readiness-panel mb-3">
                             <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
                                 <div>
@@ -1821,6 +1854,73 @@
                                                 <span class="bc-toggle-state" aria-hidden="true"></span>
                                             </div>
                                         </div>
+                                        <div class="bc-toggle-card mt-3">
+                                            <div class="bc-toggle-copy">
+                                                <label class="fw-bold mb-1" for="businessCentralMpesaAutoPost">Automatically post and apply M-Pesa payments</label>
+                                                <small class="text-muted d-block">On: confirmed POS M-Pesa payments are posted and applied to their BC invoice. Off: BC invoices still sync, but payments are not automatically posted or applied.</small>
+                                                <button type="button" class="btn btn-outline-primary btn-sm mt-2" onclick="openBusinessCentralPaymentSettings()">BC Payment Settings</button>
+                                            </div>
+                                            <div class="bc-toggle-control">
+                                                <input class="bc-toggle-input" type="checkbox" name="business_central_mpesa_auto_post_enabled"
+                                                       id="businessCentralMpesaAutoPost" value="1"
+                                                       {{ ($settings?->business_central_mpesa_auto_post_enabled ?? false) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralMpesaAutoPost">
+                                                    <span class="sr-only">Toggle automatic BC M-Pesa payment posting and application</span>
+                                                </label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
+                                        <div class="bc-toggle-card mt-3">
+                                            <div class="bc-toggle-copy">
+                                                <label class="fw-bold mb-1" for="businessCentralBranchRouting">Route sales to the customer’s mapped BC branch</label>
+                                                <small class="text-muted d-block">Requires the updated BreMac POS BC extension and sales codeunit. Customers without an enabled location mapping use the selected POS branch. BC uses the customer’s Dimension 1, or the location’s default Dimension 1.</small>
+                                            </div>
+                                            <div class="bc-toggle-control">
+                                                <input class="bc-toggle-input" type="checkbox" name="business_central_branch_routing_enabled"
+                                                       id="businessCentralBranchRouting" value="1"
+                                                       {{ ($settings?->business_central_branch_routing_enabled ?? false) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralBranchRouting">
+                                                    <span class="sr-only">Toggle BC branch routing</span>
+                                                </label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
+                                        <div class="bc-toggle-card mt-3">
+                                            <div class="bc-toggle-copy">
+                                                <label class="fw-bold mb-1" for="businessCentralItemBarcodes">Sync BC item barcodes</label>
+                                                <small class="text-muted d-block">Enable after installing the updated BreMac POS extension and ALProject3. Imports Item Bar Code No (field 50190) without changing the POS SKU. Scanners must send Enter after the barcode.</small>
+                                            </div>
+                                            <div class="bc-toggle-control">
+                                                <input class="bc-toggle-input" type="checkbox" name="business_central_item_barcodes_enabled"
+                                                       id="businessCentralItemBarcodes" value="1"
+                                                       {{ ($settings?->business_central_item_barcodes_enabled ?? false) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralItemBarcodes">
+                                                    <span class="sr-only">Toggle BC item barcode sync</span>
+                                                </label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
+                                        <div class="bc-toggle-card mt-3">
+                                            <div class="bc-toggle-copy">
+                                                <label class="fw-bold mb-1" for="businessCentralItemTracking">Allocate BC item tracking before posting sales</label>
+                                                <small class="text-muted d-block">
+                                                    Enable only when Business Central uses item tracking (lot/serial/package numbers).
+                                                    Every POS sale posting (Post, Post &amp; Print, and complete-sale) then asks BC to allocate
+                                                    tracking for tracked items first-expiry-first before posting. Leave off when BC items are
+                                                    untracked; posting then works exactly as before.
+                                                </small>
+                                            </div>
+                                            <div class="bc-toggle-control">
+                                                <input class="bc-toggle-input" type="checkbox"
+                                                       name="business_central_item_tracking_enabled"
+                                                       id="businessCentralItemTracking" value="1"
+                                                       {{ ($settings?->business_central_item_tracking_enabled ?? false) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralItemTracking">
+                                                    <span class="sr-only">Toggle BC item tracking allocation</span>
+                                                </label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
                                     </div>
                                 </div>
 
@@ -1935,6 +2035,9 @@
                                                    value="{{ $settings?->business_central_sales_codeunit_url ?? '' }}"
                                                    placeholder="https://bc-server:7047/{instance}/WS/COMPANY/Codeunit/BreMacPOSSalesIntegration">
                                             <small class="text-muted">Required for location-aware Business Central sale posting and configured BC invoice reports.</small>
+                                            <div class="mt-2">
+                                                <button type="button" class="btn btn-outline-primary btn-sm" onclick="openBusinessCentralPaymentSettings()">BC Payment Settings</button>
+                                            </div>
                                         </div>
                                     </div>
                                 </div>
@@ -1944,10 +2047,16 @@
                                         <span class="badge bg-primary rounded-circle me-2">4</span>
                                         <div>
                                             <h6 class="mb-0 fw-bold">Map POS branches to BC locations</h6>
-                                            <small class="text-muted">Enable each branch that should synchronize and enter its BC location code.</small>
+                                            <small class="text-muted">Enable each branch that should synchronize. Save the connection first, then load BC locations and their default branch dimensions.</small>
                                         </div>
                                     </div>
                                     <div class="card-body p-0">
+                                        <div class="p-3">
+                                            <button type="button" class="btn btn-outline-primary btn-sm" onclick="loadBusinessCentralLocations(this)">Load BC locations</button>
+                                            <span id="bcLocationStatus" class="small text-muted ms-2"></span>
+                                            <datalist id="bcLocationChoices"></datalist>
+                                            <div id="bcUnmappedLocations" class="small mt-2"></div>
+                                        </div>
                                         <div class="table-responsive">
                                             <table class="table table-hover table-sm align-middle mb-0">
                                                 <thead class="table-light">
@@ -1956,6 +2065,7 @@
                                                         <th>POS business</th>
                                                         <th>POS branch</th>
                                                         <th>BC location code</th>
+                                                        <th>Default branch dimension</th>
                                                         <th>Resolved BC location ID</th>
                                                     </tr>
                                                 </thead>
@@ -1963,7 +2073,7 @@
                                                     @forelse(($schedulerLocations ?? collect()) as $location)
                                                         @php($bcLocationMapping = ($businessCentralLocationMappings ?? collect())->get($location->id))
                                                         @php($locationBusiness = ($schedulerBusinesses ?? collect())->firstWhere('id', $location->business_id))
-                                                        <tr>
+                                                        <tr data-bc-business-id="{{ $location->business_id }}">
                                                             <td class="ps-3">
                                                                 <input type="hidden" name="business_central_location_mappings[{{ $location->id }}][enabled]" value="0">
                                                                 <input type="checkbox" class="form-check-input"
@@ -1974,15 +2084,16 @@
                                                             <td>{{ $locationBusiness?->name ?? $location->business_id }}</td>
                                                             <td class="fw-medium">{{ $location->name }}</td>
                                                             <td>
-                                                                <input type="text" class="form-control form-control-sm"
+                                                                <input type="text" class="form-control form-control-sm bc-location-code" list="bcLocationChoices"
                                                                        name="business_central_location_mappings[{{ $location->id }}][bc_location_code]"
                                                                        value="{{ $bcLocationMapping?->bc_location_code ?? '' }}"
                                                                        placeholder="e.g. MAIN">
                                                             </td>
+                                                            <td class="small text-muted bc-location-branch">Load BC locations</td>
                                                             <td class="small text-muted">{{ $bcLocationMapping?->bc_location_id ?? 'Resolved on first sync' }}</td>
                                                         </tr>
                                                     @empty
-                                                        <tr><td colspan="5" class="text-center text-muted py-4">No POS locations are available.</td></tr>
+                                                        <tr><td colspan="6" class="text-center text-muted py-4">No POS locations are available.</td></tr>
                                                     @endforelse
                                                 </tbody>
                                             </table>
@@ -2087,6 +2198,34 @@
                         </button>
                     </div>
                 </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="bcPaymentSettingsModal" tabindex="-1" aria-labelledby="bcPaymentSettingsTitle" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="bcPaymentSettingsTitle">BC Payment Settings</h5>
+                    <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+                        <span aria-hidden="true">&times;</span>
+                    </button>
+                </div>
+                <div class="modal-body">
+                    <label class="form-label" for="bc_mpesa_payment_method">M-Pesa Payment Method Code</label>
+                    <input id="bc_mpesa_payment_method" form="businessCentralSettingsForm" class="form-control" maxlength="10" name="business_central_mpesa_payment_method" value="{{ $settings?->business_central_mpesa_payment_method ?? '' }}" placeholder="e.g. MPESA">
+                    <label class="form-label mt-3" for="bc_mpesa_change_payment_method">Cash Change Payment Method Code</label>
+                    <input id="bc_mpesa_change_payment_method" form="businessCentralSettingsForm" class="form-control" maxlength="10" name="business_central_mpesa_change_payment_method" value="{{ $settings?->business_central_mpesa_change_payment_method ?? '' }}" placeholder="e.g. CASH">
+                    <p class="small text-muted">Required for M-Pesa overpayments: BC posts the full receipt and a customer refund against this method's cash balancing bank or G/L account. Requires extension 1.8.0.0 or later.</p>
+                    <p class="small text-muted mt-2">Use an existing BC payment method with its balancing bank or G/L account configured. Enable Automatically post and apply M-Pesa payments in section 1, Integration mode, to post confirmed POS payments to BC. Missing settings report an explicit error. When off, BC invoices still synchronize normally and your Payment Method Code is retained.</p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-dismiss="modal">Close</button>
+                    <button type="submit" form="businessCentralSettingsForm" class="btn btn-primary">
+                        <span class="btn-text">Save settings</span>
+                        <span class="btn-loading d-none"><span class="spinner-border spinner-border-sm"></span></span>
+                    </button>
+                </div>
             </div>
         </div>
     </div>
@@ -2610,6 +2749,124 @@
         }
         .bc-header-subtitle {
             color: rgba(255, 255, 255, .75);
+        }
+        .bc-sync-panel {
+            border: 1px solid #dbeafe;
+            border-radius: 14px;
+            padding: 16px 18px;
+            background: linear-gradient(180deg, #f8fbff 0%, #f8fafc 100%);
+        }
+        .bc-sync-panel.is-failed {
+            border-color: #fecaca;
+            background: #fef5f5;
+        }
+        .bc-sync-panel.is-success {
+            border-color: #bbf7d0;
+            background: #f4fdf7;
+        }
+        .bc-sync-panel.is-warning {
+            border-color: #fde68a;
+            background: #fffbeb;
+        }
+        .bc-panel-ring {
+            position: relative;
+            width: 64px;
+            height: 64px;
+            flex-shrink: 0;
+        }
+        .bc-panel-ring svg {
+            transform: rotate(-90deg);
+            display: block;
+        }
+        .bc-panel-ring-track {
+            fill: none;
+            stroke: #e2e8f0;
+            stroke-width: 6;
+        }
+        .bc-panel-ring-value {
+            fill: none;
+            stroke: #0ea5e9;
+            stroke-width: 6;
+            stroke-linecap: round;
+            stroke-dasharray: 175.93;
+            stroke-dashoffset: 175.93;
+            transition: stroke-dashoffset .6s ease, stroke .3s ease;
+        }
+        .bc-sync-panel.is-success .bc-panel-ring-value {
+            stroke: #16a34a;
+        }
+        .bc-sync-panel.is-failed .bc-panel-ring-value {
+            stroke: #dc2626;
+        }
+        .bc-sync-panel.is-warning .bc-panel-ring-value {
+            stroke: #d97706;
+        }
+        .bc-panel-ring-label {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: .8rem;
+            font-weight: 700;
+            color: #0f172a;
+        }
+        .bc-sync-panel.is-success .bc-panel-ring-label {
+            color: #16a34a;
+            font-size: 1.3rem;
+        }
+        .bc-sync-panel.is-failed .bc-panel-ring-label {
+            color: #dc2626;
+            font-size: 1.3rem;
+        }
+        .bc-sync-panel.is-warning .bc-panel-ring-label {
+            color: #d97706;
+            font-size: 1.3rem;
+        }
+        .bc-mode-badge {
+            background: #e0f2fe;
+            color: #0369a1;
+            border: 1px solid #bae6fd;
+            font-weight: 600;
+        }
+        .bc-sync-steps {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .bc-sync-steps li {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 11px;
+            border-radius: 999px;
+            border: 1px solid #e2e8f0;
+            background: #fff;
+            color: #94a3b8;
+            font-size: .78rem;
+            font-weight: 600;
+        }
+        .bc-sync-steps li i {
+            font-size: .5rem;
+        }
+        .bc-sync-steps li em {
+            font-style: normal;
+            font-weight: 700;
+        }
+        .bc-sync-steps li.is-active {
+            border-color: #7dd3fc;
+            background: #eff8ff;
+            color: #0369a1;
+        }
+        .bc-sync-steps li.is-done {
+            border-color: #bbf7d0;
+            background: #f0fdf4;
+            color: #15803d;
+        }
+        .bc-sync-steps li.is-error {
+            border-color: #fecaca;
+            background: #fef2f2;
+            color: #b91c1c;
         }
         .bc-version-badge {
             border: 1px solid rgba(255, 255, 255, .24);
@@ -3609,6 +3866,14 @@
         /**
          * Open modal using jQuery (since Bootstrap may not be loaded)
          */
+        function openBusinessCentralPaymentSettings() {
+            $('#businessCentralModal').one('hidden.bs.modal', function() {
+                $('#bcPaymentSettingsModal').one('hidden.bs.modal', function() {
+                    openModal('businessCentralModal');
+                }).modal('show');
+            }).modal('hide');
+        }
+
         function openModal(modalId) {
             $('#' + modalId).modal('show');
 
@@ -3718,7 +3983,9 @@
             const submitBtn = event.submitter instanceof HTMLButtonElement
                 ? event.submitter
                 : form.querySelector('button[type="submit"]');
-            const submitButtons = Array.from(form.querySelectorAll('button[type="submit"]'));
+            const submitButtons = Array.from(form.elements).filter(element =>
+                element instanceof HTMLButtonElement && element.type === 'submit'
+            );
             const submitButtonStates = submitButtons.map(button => button.disabled);
             const btnText = submitBtn?.querySelector('.btn-text');
             const btnLoading = submitBtn?.querySelector('.btn-loading');
@@ -3780,9 +4047,15 @@
                     } else {
                         alert(data.message || 'Settings updated successfully!');
                     }
-                    
-                    // Close modal using jQuery
-                    $('#' + modalId).modal('hide');
+
+                    if (data.sync_started) {
+                        // Keep the modal open and follow the background
+                        // synchronization so the admin sees live progress.
+                        monitorBusinessCentralSync();
+                    } else {
+                        // Close modal using jQuery
+                        $('#' + modalId).modal('hide');
+                    }
                     
                     // Play success audio
                     try {
@@ -3823,6 +4096,258 @@
             
             return false;
         }
+
+        let bcSyncMonitorTimer = null;
+        function monitorBusinessCentralSync() {
+            const panel = document.getElementById('bcSyncPanel');
+            const panelValue = panel ? panel.querySelector('.bc-panel-ring-value') : null;
+            const panelLabel = panel ? panel.querySelector('.bc-panel-ring-label') : null;
+            const panelTitle = document.getElementById('bcSyncPanelTitle');
+            const panelMode = document.getElementById('bcSyncPanelMode');
+            const panelElapsed = document.getElementById('bcSyncPanelElapsed');
+            const panelMessage = document.getElementById('bcSyncPanelMessage');
+            const statusUrl = '{{ route('admin.settings.business-central.sync-status') }}';
+            const PANEL_C = 175.93;
+            if (bcSyncMonitorTimer) {
+                clearInterval(bcSyncMonitorTimer);
+                bcSyncMonitorTimer = null;
+            }
+
+            const setPercent = (pct) => {
+                const bounded = Math.max(0, Math.min(100, Number(pct) || 0));
+                if (panelValue) panelValue.style.strokeDashoffset = (PANEL_C * (1 - bounded / 100)).toFixed(2);
+                if (panelLabel) panelLabel.textContent = Math.round(bounded) + '%';
+            };
+            const setElapsed = (startedAt) => {
+                if (!panelElapsed || !startedAt) return;
+                const started = new Date(String(startedAt).replace(' ', 'T'));
+                if (isNaN(started.getTime())) return;
+                const seconds = Math.max(0, Math.round((Date.now() - started.getTime()) / 1000));
+                panelElapsed.textContent = seconds >= 60
+                    ? Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's elapsed'
+                    : seconds + 's elapsed';
+            };
+            const renderSteps = (status) => {
+                if (!panel) return;
+                const counts = status.counts || {};
+                const failedKey = status.state === 'failed' ? status.step_key : null;
+                panel.querySelectorAll('.bc-sync-steps li').forEach((li) => {
+                    const key = li.getAttribute('data-step');
+                    const icon = li.querySelector('i');
+                    const countEl = li.querySelector('em');
+                    li.classList.remove('is-active', 'is-done', 'is-error');
+                    if (countEl) countEl.textContent = '';
+                    if (Object.prototype.hasOwnProperty.call(counts, key)) {
+                        li.classList.add('is-done');
+                        if (icon) icon.className = 'fas fa-check';
+                        if (countEl) countEl.textContent = Number(counts[key]).toLocaleString();
+                    } else if (key === failedKey) {
+                        li.classList.add('is-error');
+                        if (icon) icon.className = 'fas fa-times';
+                    } else if (key === status.step_key) {
+                        li.classList.add('is-active');
+                        if (icon) icon.className = 'fas fa-spinner fa-spin';
+                    } else if (icon) {
+                        icon.className = 'fas fa-circle';
+                    }
+                });
+            };
+            const showSurfaces = () => {
+                if (panel) panel.classList.remove('d-none', 'is-success', 'is-failed', 'is-warning');
+            };
+            const setMode = (mode) => {
+                if (!panelMode) return;
+                if (mode === 'changes') {
+                    panelMode.textContent = 'changes only';
+                    panelMode.classList.remove('d-none');
+                } else if (mode === 'full') {
+                    panelMode.textContent = 'full sync';
+                    panelMode.classList.remove('d-none');
+                } else {
+                    panelMode.classList.add('d-none');
+                }
+            };
+            const finish = (cls, symbol, pct, text, message) => {
+                if (panel) panel.classList.add(cls);
+                setPercent(pct);
+                if (panelLabel) panelLabel.textContent = symbol;
+                if (panelTitle) panelTitle.textContent = text;
+                if (panelMessage) panelMessage.textContent = message || '';
+            };
+            const stop = () => {
+                clearInterval(bcSyncMonitorTimer);
+                bcSyncMonitorTimer = null;
+            };
+
+            showSurfaces();
+            setPercent(0);
+            if (panelTitle) panelTitle.textContent = 'Starting Business Central synchronization…';
+            if (panelMessage) panelMessage.textContent = '';
+            renderSteps({});
+
+            let polls = 0;
+            let sawActivity = false;
+            const tick = async () => {
+                polls++;
+                try {
+                    const response = await fetch(statusUrl, {
+                        headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+                    });
+                    if (!response.ok) return;
+                    const status = await response.json();
+                    if (status.step_key || (status.progress || 0) > 0 || status.state === 'running') {
+                        sawActivity = true;
+                    }
+                    if (status.state === 'succeeded') {
+                        stop();
+                        renderSteps(status);
+                        setMode(status.mode);
+                        setElapsed(status.started_at);
+                        finish('is-success', '\u2713', 100, 'Synchronization complete', status.message || '');
+                        if (typeof showToast === 'function') {
+                            showToast('success', status.message || 'Business Central synchronization finished.');
+                        }
+                    } else if (status.state === 'warning') {
+                        stop();
+                        renderSteps(status);
+                        setMode(status.mode);
+                        setElapsed(status.started_at);
+                        finish('is-warning', '!', 100, 'Synchronization completed with unresolved invoices', status.message || '');
+                        if (typeof showToast === 'function') {
+                            showToast('warning', status.message || 'Some BC invoice balances remain unresolved.');
+                        }
+                    } else if (status.state === 'failed') {
+                        stop();
+                        renderSteps(status);
+                        setElapsed(status.started_at);
+                        finish('is-failed', '\u2715', status.progress || 0, 'Synchronization failed', status.message || 'See the server logs.');
+                        if (typeof showToast === 'function') {
+                            showToast('error', status.message || 'Business Central synchronization failed.');
+                        }
+                    } else if (status.state === 'skipped') {
+                        stop();
+                        if (panel) panel.classList.add('d-none');
+                        if (typeof showToast === 'function') {
+                            showToast('info', status.message || 'Business Central synchronization skipped.');
+                        }
+                    } else {
+                        setPercent(status.progress || 0);
+                        setMode(status.mode);
+                        setElapsed(status.started_at);
+                        renderSteps(status);
+                        if (panelTitle) panelTitle.textContent = (status.step || 'Synchronizing') + '…';
+                        // Watchdog: a run that never reports a step within 75
+                        // seconds did not start; tell the admin instead of
+                        // spinning at 0% forever.
+                        if (!sawActivity && polls >= 30) {
+                            stop();
+                            finish('is-failed', '!', 0, 'Synchronization did not start',
+                                'The background process reported nothing. Review storage/logs/business-central-sync.log and try again.');
+                        }
+                    }
+                } catch (error) {
+                    // Transient polling error; keep trying until the cap.
+                }
+                if (bcSyncMonitorTimer && polls > 720) {
+                    stop();
+                    if (panelMessage) panelMessage.textContent = 'Still running in the background; check back later or review the server logs.';
+                }
+            };
+            tick();
+            bcSyncMonitorTimer = setInterval(tick, 2500);
+        }
+
+        // Reopening the modal during a background run resumes the live view.
+        async function resumeBusinessCentralSyncIfActive() {
+            if (bcSyncMonitorTimer) return;
+            try {
+                const response = await fetch('{{ route('admin.settings.business-central.sync-status') }}', {
+                    headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+                });
+                if (!response.ok) return;
+                const status = await response.json();
+                if (status.state === 'running' || status.state === 'starting') {
+                    monitorBusinessCentralSync();
+                }
+            } catch (error) {
+                // No active run to resume.
+            }
+        }
+        if (window.jQuery) {
+            $(document).on('shown.bs.modal', '#businessCentralModal', resumeBusinessCentralSyncIfActive);
+        }
+
+        let businessCentralLoadedLocations = [];
+        let businessCentralLoadedBusinessId = null;
+
+        function refreshBusinessCentralLocationDisplay() {
+            const card = document.getElementById('bc-setup-locations');
+            const available = document.getElementById('bcUnmappedLocations');
+            if (!card || !available || businessCentralLoadedBusinessId === null) return;
+            const byCode = new Map(businessCentralLoadedLocations.map(location => [String(location.code).trim().toUpperCase(), location]));
+            const mapped = new Set();
+            card.querySelectorAll('tr[data-bc-business-id]').forEach(row => {
+                const input = row.querySelector('.bc-location-code');
+                const enabled = row.querySelector('input[type="checkbox"]');
+                const code = input.value.trim().toUpperCase();
+                const location = byCode.get(code);
+                row.querySelector('.bc-location-branch').textContent = location
+                    ? (location.branchCode || 'No default branch dimension')
+                    : (code ? 'Not found in loaded BC locations' : '—');
+                if (enabled.checked && String(row.dataset.bcBusinessId) === String(businessCentralLoadedBusinessId) && code) {
+                    mapped.add(code);
+                }
+            });
+            available.replaceChildren();
+            businessCentralLoadedLocations.forEach(location => {
+                if (mapped.has(String(location.code).trim().toUpperCase())) return;
+                const line = document.createElement('div');
+                line.textContent = location.code + ' — ' + location.name + ' (branch: ' + (location.branchCode || 'not set') + ') ';
+                @can('business_settings.access')
+                if (String(businessCentralLoadedBusinessId) === @json((string) session('user.business_id'))) {
+                    const link = document.createElement('a');
+                    const url = new URL('{{ action([\App\Http\Controllers\BusinessLocationController::class, 'index']) }}', window.location.origin);
+                    url.searchParams.set('bc_location_code', location.code);
+                    link.href = url.toString();
+                    link.textContent = 'Create POS branch';
+                    line.appendChild(link);
+                }
+                @endcan
+                available.appendChild(line);
+            });
+        }
+
+        async function loadBusinessCentralLocations(button) {
+            const status = document.getElementById('bcLocationStatus');
+            button.disabled = true;
+            status.textContent = 'Loading saved company locations...';
+            try {
+                const response = await fetch('{{ route('admin.settings.business-central.locations') }}', {
+                    headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+                });
+                const data = await response.json();
+                if (!response.ok || !data.success) throw new Error(data.message || 'Could not load BC locations.');
+                const form = button.closest('form');
+                if (String(form.querySelector('#businessCentralBusiness').value) !== String(data.business_id)
+                    || String(form.querySelector('#businessCentralCompany').value) !== String(data.company_id)) {
+                    throw new Error('Save the selected POS business and BC company before loading locations.');
+                }
+                businessCentralLoadedLocations = data.locations;
+                businessCentralLoadedBusinessId = data.business_id;
+                const choices = document.getElementById('bcLocationChoices');
+                choices.replaceChildren();
+                data.locations.forEach(location => choices.appendChild(new Option(location.name + ' — ' + (location.branchCode || 'no branch dimension'), location.code)));
+                refreshBusinessCentralLocationDisplay();
+                status.textContent = data.locations.length + ' BC locations loaded for the saved company. Create branches while signed in to that business.';
+            } catch (error) {
+                status.textContent = error.message;
+            } finally {
+                button.disabled = false;
+            }
+        }
+
+        document.getElementById('bc-setup-locations')?.addEventListener('input', refreshBusinessCentralLocationDisplay);
+        document.getElementById('bc-setup-locations')?.addEventListener('change', refreshBusinessCentralLocationDisplay);
 
         async function loadBusinessCentralCompanies(button) {
             const form = button.closest('form');

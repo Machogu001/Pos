@@ -27,6 +27,8 @@
                     <a href="#" class="list-group-item text-center tw-font-bold tw-text-sm md:tw-text-base">@lang('contact.contact')</a>
                     <a href="#" class="list-group-item text-center tw-font-bold tw-text-sm md:tw-text-base">@lang('business.sale')</a>
                     <a href="#" class="list-group-item text-center tw-font-bold tw-text-sm md:tw-text-base">@lang('sale.pos_sale')</a>
+                    <a href="#" class="list-group-item text-center tw-font-bold tw-text-sm md:tw-text-base">@lang('lang_v1.pos_supervisor_settings')</a>
+                    <a href="#" id="pos_mpesa_tab_link" class="list-group-item text-center tw-font-bold tw-text-sm md:tw-text-base">@lang('payment.pos_mpesa_settings')</a>
                     <a href="#" class="list-group-item text-center tw-font-bold tw-text-sm md:tw-text-base">@lang('purchase.purchases')</a>
                     <a href="#" class="list-group-item text-center tw-font-bold tw-text-sm md:tw-text-base">@lang('lang_v1.payment')</a>
                     <a href="#" class="list-group-item text-center tw-font-bold tw-text-sm md:tw-text-base">@lang('business.dashboard')</a>
@@ -54,6 +56,11 @@
                 <!-- tab 4 start -->
                 @include('business.partials.settings_sales')
                 @include('business.partials.settings_pos')
+                @include('business.partials.settings_supervisor')
+                <div class="pos-tab-content">
+                    <h4>@lang('payment.pos_mpesa_settings') @show_tooltip(__('payment.pos_mpesa_settings_help'))</h4>
+                    <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#pos_mpesa_settings_modal">@lang('payment.pos_mpesa_configure')</button>
+                </div>
                 <!-- tab 4 end -->
                 <!-- tab 5 start -->
                 @include('business.partials.settings_purchase')
@@ -95,6 +102,7 @@
         </div>
     </div>
 {!! Form::close() !!}
+@include('business.partials.pos_mpesa_settings_modal')
 </section>
 <!-- /.content -->
 @stop
@@ -112,6 +120,10 @@
     });
 
     $(document).ready(function(){
+        @if($errors->posMpesa->any())
+            $('#pos_mpesa_tab_link').trigger('click');
+            $('#pos_mpesa_settings_modal').modal('show');
+        @endif
 
     
         // If url has ?tab=modules, switch to Modules tab for quick access

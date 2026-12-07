@@ -266,6 +266,9 @@ Route::middleware(['setData', 'auth', 'SetSessionData', 'language', 'timezone', 
     Route::post('/test-sms', [BusinessController::class, 'testSmsConfiguration']);
     Route::get('/business/settings', [BusinessController::class, 'getBusinessSettings'])->name('business.getBusinessSettings');
     Route::post('/business/update', [BusinessController::class, 'postBusinessSettings'])->name('business.postBusinessSettings');
+    Route::post('/business/pos-mpesa', [\App\Http\Controllers\PosMpesaSettingsController::class, 'update'])->name('business.pos-mpesa.update');
+    Route::post('/business/pos-mpesa/c2b/{location}', [\App\Http\Controllers\PosMpesaC2bController::class, 'register'])->name('business.pos-mpesa.c2b');
+    Route::get('/pos/mpesa/receipts', [\App\Http\Controllers\PosMpesaC2bController::class, 'receipts'])->name('pos.mpesa.receipts');
     Route::get('/user/profile', [UserController::class, 'getProfile'])->name('user.getProfile');
     Route::post('/user/update', [UserController::class, 'updateProfile'])->name('user.updateProfile');
     Route::post('/user/update-password', [UserController::class, 'updatePassword'])->name('user.updatePassword');
@@ -372,6 +375,9 @@ Route::middleware(['setData', 'auth', 'SetSessionData', 'language', 'timezone', 
     Route::post('/sells/pos/get_payment_row', [SellPosController::class, 'getPaymentRow']);
     Route::post('/sells/pos/get-reward-details', [SellPosController::class, 'getRewardDetails']);
     Route::get('/sells/pos/get-recent-transactions', [SellPosController::class, 'getRecentTransactions']);
+    Route::get('/sells/pos/bc-post-status', [SellPosController::class, 'businessCentralPostStatus']);
+    Route::post('/sells/pos/supervisor-approval', [\App\Http\Controllers\PosSupervisorApprovalController::class, 'store'])
+        ->middleware('throttle:30,1')->name('pos.supervisor-approval');
     Route::get('/sells/pos/get-product-suggestion', [SellPosController::class, 'getProductSuggestion']);
     Route::get('/sells/pos/get-featured-products/{location_id}', [SellPosController::class, 'getFeaturedProducts']);
     Route::get('/reset-mapping', [SellController::class, 'resetMapping']);
@@ -915,6 +921,8 @@ Route::prefix('admin')->middleware(['auth', 'admin', 'AdminSidebarMenu'])->group
     // Settings
     Route::post('/settings/update', [AdminController::class, 'updateSettings'])->name('admin.settings.update');
     Route::post('/settings/business-central/companies', [AdminController::class, 'getBusinessCentralCompanies'])->name('admin.settings.business-central.companies');
+    Route::get('/settings/business-central/locations', [AdminController::class, 'businessCentralLocations'])->name('admin.settings.business-central.locations');
+    Route::get('/settings/business-central/sync-status', [AdminController::class, 'businessCentralSyncStatus'])->name('admin.settings.business-central.sync-status');
     Route::post('/settings/toggle-subscription-requirement', [AdminController::class, 'toggleSubscriptionRequirement'])->name('admin.settings.toggle-subscription-requirement');
     Route::post('/settings/update-subscription-mpesa', [AdminController::class, 'updateSubscriptionMpesaCredentials'])->name('admin.settings.update-subscription-mpesa');
     Route::get('/settings/preview-registration-email', [AdminController::class, 'previewRegistrationEmail'])->name('admin.settings.previewRegistrationEmail');
@@ -954,6 +962,10 @@ Route::prefix('admin')->middleware(['auth', 'admin', 'AdminSidebarMenu'])->group
 // ============================
 // Canonical M-Pesa callback endpoint used by STK pushes (keeps legacy name)
 Route::post('/mpesa/callback', [MpesaController::class, 'handleCallback'])->name('mpesa.callback');
+Route::post('/mpesa/c2b/{location}/validation', [\App\Http\Controllers\PosMpesaC2bController::class, 'validateIncoming'])
+    ->middleware('signed')->name('pos.mpesa.c2b.validation');
+Route::post('/mpesa/c2b/{location}/confirmation', [\App\Http\Controllers\PosMpesaC2bController::class, 'confirmIncoming'])
+    ->middleware('signed')->name('pos.mpesa.c2b.confirmation');
 Route::post('/payment/check-status', [MpesaController::class, 'checkPaymentStatus'])->name('payment.checkStatus');
 // MPESA log viewer for POS
 Route::get('/mpesa/logs', [MpesaLogController::class, 'paymentLogs'])->name('mpesa.logs');

@@ -1936,6 +1936,50 @@ $(document).ready(function() {
     //Delete Sale
     $(document).on('click', '.delete-sale', function(e) {
         e.preventDefault();
+        var link = $(this);
+        var is_suspended = link.hasClass('is_suspended');
+        var deleteSale = function(approval) {
+            $.ajax({
+                method: 'DELETE',
+                url: link.attr('href'),
+                data: approval ? { supervisor_approval: approval.token } : {},
+                dataType: 'json',
+                success: function(result) {
+                    if (result.success == true) {
+                        toastr.success(result.msg);
+                        if (typeof sell_table !== 'undefined') {
+                            sell_table.ajax.reload();
+                        }
+                        if (typeof pending_repair_table !== 'undefined') {
+                            pending_repair_table.ajax.reload();
+                        }
+                        if (typeof get_recent_transactions !== 'undefined') {
+                            get_recent_transactions('final', $('div#tab_final'));
+                            get_recent_transactions('draft', $('div#tab_draft'));
+                        }
+                        if (is_suspended) {
+                            $('.view_modal').modal('hide');
+                        }
+                    } else {
+                        toastr.error(result.msg);
+                    }
+                },
+                error: function(xhr) {
+                    toastr.error((xhr.responseJSON && xhr.responseJSON.msg) || LANG.something_went_wrong);
+                },
+            });
+        };
+        if (is_suspended && Number(link.data('supervisor-required')) === 1) {
+            if (typeof window.__pos_supervisor_approval !== 'function' || !$('#pos_supervisor_approval').length) {
+                toastr.error('Supervisor approval is unavailable. Please open POS and try again.');
+                return;
+            }
+            window.__pos_supervisor_approval('cancel', null, link.data('sale-id'), link.data('location-id'))
+                .then(function(approval) {
+                    if (approval) deleteSale(approval);
+                });
+            return;
+        }
         swal({
             title: LANG.sure,
             icon: 'warning',
@@ -1943,34 +1987,7 @@ $(document).ready(function() {
             dangerMode: true,
         }).then(willDelete => {
             if (willDelete) {
-                var href = $(this).attr('href');
-                var is_suspended = $(this).hasClass('is_suspended');
-                $.ajax({
-                    method: 'DELETE',
-                    url: href,
-                    dataType: 'json',
-                    success: function(result) {
-                        if (result.success == true) {
-                            toastr.success(result.msg);
-                            if (typeof sell_table !== 'undefined') {
-                                sell_table.ajax.reload();
-                            }
-                            if (typeof pending_repair_table !== 'undefined') {
-                                pending_repair_table.ajax.reload();
-                            }
-                            //Displays list of recent transactions
-                            if (typeof get_recent_transactions !== 'undefined') {
-                                get_recent_transactions('final', $('div#tab_final'));
-                                get_recent_transactions('draft', $('div#tab_draft'));
-                            }
-                            if (is_suspended) {
-                                $('.view_modal').modal('hide');
-                            }
-                        } else {
-                            toastr.error(result.msg);
-                        }
-                    },
-                });
+                deleteSale(null);
             }
         });
     });

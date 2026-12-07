@@ -106,6 +106,7 @@ return [
 
     // Subscription actions
     'select_plan' => 'Plan Seçin',
+    'select_plan_below' => 'Başlamak için aşağıdan bir plan seçin.',
     'choose_plan_text' => 'Listeden tercih ettiğiniz planı seçin.',
     'phone_number_format' => 'Telefon Numarası (254712345678 / 0712345678 / 0112345678)',
     'phone_number_example' => 'Biçim: 254712345678, 0712345678 veya 0112345678',
@@ -235,7 +236,7 @@ return [
     'canceled' => 'İptal edildi',
     
     // NEW TRANSLATIONS ADDED FOR THE ADMIN DASHBOARD
-    'updating' => '',
+    'updating' => 'Güncelleniyor...',
     'creating' => 'Oluşturuluyor',
     'settings_updated_successfully' => 'Ayarlar güncellendi başarıyla',
     'payment' => 'Ödeme',
@@ -579,6 +580,8 @@ return [
     'hourly' => 'Saatlik',
     'daily' => 'Günlük',
     'run_at' => 'Çalışma zamanı',
+    'business_id' => 'İşletme Kimliği',
+    'location_id' => 'Konum Kimliği',
     'last_run_at' => 'Son çalışma',
     'next_run_at' => 'Sonraki çalışma',
 

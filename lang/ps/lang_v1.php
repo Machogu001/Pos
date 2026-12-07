@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'default_direct_sale_unit' => 'د پلور زیاتولو اصلي واحد',
+    'default_pos_sale_unit' => 'د POS پلور اصلي واحد',
+    'default_page_sale_unit_help' => 'د پلور په نویو کرښو کې کارول کېږي که د محصول لپاره موجود وي؛ که نه، د پلور موجود اصلي واحد کارول کېږي.',
+    'some_error_in_input_field' => 'ناسم معلومات. داخل شوي معلومات وګورئ او بیا هڅه وکړئ.',
     'enable_editing_product_from_purchase' => 'فعال کړئ د محصول قیمت بدلول د خریدارۍ په وخت کې',
     'sales_commission_agent' => 'په کمیشن خرڅولو استازي',
     'sales_commission_agents' => 'په کمیشن خرڅولو استازی',

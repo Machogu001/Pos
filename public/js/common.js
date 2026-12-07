@@ -9,6 +9,10 @@ $(document).on('submit', 'form', function (e) {
     $(this).find('button[type="submit"]').attr('disabled', true);
 });
 $(document).ready(function () {
+    toastr.options.preventDuplicates = true;
+    toastr.options.timeOut = '3000';
+    toastr.options.closeOnHover = false;
+
     window.addEventListener('online', updateOnlineStatus);
     window.addEventListener('offline', updateOnlineStatus);
 
@@ -47,26 +51,26 @@ $(document).ready(function () {
         $.fn.datepicker.defaults.format = datepicker_date_format;
     }
 
-    //Toastr setting
-    toastr.options.preventDuplicates = true;
-    toastr.options.timeOut = '3000';
-
     //Play notification sound on success, error and warning
     toastr.options.onShown = function () {
+        var audio;
         if ($(this).hasClass('toast-success')) {
-            var audio = $('#success-audio')[0];
-            if (audio !== undefined) {
-                audio.play();
-            }
+            audio = $('#success-audio')[0];
         } else if ($(this).hasClass('toast-error')) {
-            var audio = $('#error-audio')[0];
-            if (audio !== undefined) {
-                audio.play();
-            }
+            audio = $('#error-audio')[0];
         } else if ($(this).hasClass('toast-warning')) {
-            var audio = $('#warning-audio')[0];
-            if (audio !== undefined) {
-                audio.play();
+            audio = $('#warning-audio')[0];
+        }
+        if (audio !== undefined) {
+            try {
+                var playback = audio.play();
+                if (playback && typeof playback.catch === 'function') {
+                    playback.catch(function (error) {
+                        console.warn('Notification sound could not be played:', error);
+                    });
+                }
+            } catch (error) {
+                console.warn('Notification sound could not be played:', error);
             }
         }
     };

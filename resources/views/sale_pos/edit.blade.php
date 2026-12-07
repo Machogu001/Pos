@@ -16,6 +16,7 @@
 		$is_rp_enabled = session('business.enable_rp') == 1 ? true : false;
 	@endphp
 	{!! Form::open(['url' => action([\App\Http\Controllers\SellPosController::class, 'update'], [$transaction->id]), 'method' => 'post', 'id' => 'edit_pos_sell_form' ]) !!}
+	@include('sale_pos.partials.supervisor_approval')
 	{{ method_field('PUT') }}
 	<div class="row mb-12">
 		<div class="col-md-12 tw-pt-0 tw-mb-14">
@@ -24,6 +25,9 @@
 					<div class="tw-shadow-[rgba(17,_17,_26,_0.1)_0px_0px_16px] tw-rounded-2xl tw-bg-white tw-mb-2 md:tw-mb-8 tw-p-2">
 						<div class="box-body pb-0">
 							{!! Form::hidden('location_id', $transaction->location_id, ['id' => 'location_id', 'data-receipt_printer_type' => !empty($location_printer_type) ? $location_printer_type : 'browser', 'data-default_payment_accounts' => $transaction->location->default_payment_accounts]); !!}
+							@if(isset($bc_edit_location_code))
+								<input type="hidden" name="bc_routing_location_code" value="{{ $bc_edit_location_code }}">
+							@endif
 							<!-- sub_type -->
 							{!! Form::hidden('sub_type', isset($sub_type) ? $sub_type : null) !!}
 							<input type="hidden" id="item_addition_method" value="{{$business_details->item_addition_method}}">
@@ -86,6 +90,7 @@
 @stop
 
 @section('javascript')
+	@include('sale_pos.partials.supervisor_approval_scripts')
 	<script src="{{ asset('js/pos.js?v=' . filemtime(public_path('js/pos.js'))) }}"></script>
 	<script src="{{ asset('js/printer.js?v=' . $asset_v) }}"></script>
 	<script src="{{ asset('js/product.js?v=' . $asset_v) }}"></script>

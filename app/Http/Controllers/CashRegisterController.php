@@ -69,6 +69,14 @@ class CashRegisterController extends Controller
     {
         //like:repair
         $sub_type = request()->get('sub_type');
+        $business_id = $request->session()->get('user.business_id');
+        $location_id = $request->input('location_id');
+        abort_unless(
+            BusinessLocation::where('business_id', $business_id)->active()->whereKey($location_id)->exists()
+                && \App\User::can_access_this_location($location_id, $business_id),
+            403,
+            __('lang_v1.no_location_access_found')
+        );
 
         try {
             $initial_amount = 0;
@@ -76,8 +84,6 @@ class CashRegisterController extends Controller
                 $initial_amount = $this->cashRegisterUtil->num_uf($request->input('amount'));
             }
             $user_id = $request->session()->get('user.id');
-            $business_id = $request->session()->get('user.business_id');
-
             $register = CashRegister::create([
                 'business_id' => $business_id,
                 'user_id' => $user_id,

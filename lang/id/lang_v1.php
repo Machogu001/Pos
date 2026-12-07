@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'default_direct_sale_unit' => 'Satuan bawaan untuk tambah penjualan',
+    'default_pos_sale_unit' => 'Satuan bawaan penjualan POS',
+    'default_page_sale_unit_help' => 'Digunakan untuk baris penjualan baru jika tersedia untuk produk; jika tidak, satuan penjualan bawaan yang ada digunakan.',
+    'some_error_in_input_field' => 'Masukan tidak valid. Periksa informasi yang dimasukkan dan coba lagi.',
     'enable_editing_product_from_purchase' => 'Aktifkan pengeditan harga produk dari layar pembelian',
     'sales_commission_agent' => 'Agen Komisi Penjualan',
     'sales_commission_agents' => 'Agen Komisi Penjualan',

@@ -4,11 +4,14 @@ namespace App\Http\Controllers;
 
 use App\Account;
 use App\BusinessLocation;
+use App\AdminSetting;
+use App\BusinessCentralLocationMapping;
 use App\InvoiceLayout;
 use App\InvoiceScheme;
 use App\SellingPriceGroup;
 use App\Utils\ModuleUtil;
 use App\Utils\Util;
+use App\Services\BusinessCentralClient;
 use App\VariationLocationDetails;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -146,6 +149,17 @@ class BusinessLocationController extends Controller
                                 ->get()
                                 ->pluck('name', 'id');
 
+        $bcLocation = null;
+        if (request()->filled('bc_location_code')) {
+            try {
+                $bcLocation = $this->availableBusinessCentralLocation($business_id, (string) request()->input('bc_location_code'));
+            } catch (\RuntimeException $e) {
+                \Log::warning('Could not prepare Business Central branch creation.', ['error' => $e->getMessage()]);
+
+                return response()->json(['message' => $e->getMessage()], 422);
+            }
+        }
+
         return view('business_location.create')
                     ->with(compact(
                         'invoice_layouts',
@@ -153,7 +167,8 @@ class BusinessLocationController extends Controller
                         'price_groups',
                         'payment_types',
                         'accounts',
-                        'existing_locations'
+                        'existing_locations',
+                        'bcLocation'
                     ));
     }
 
@@ -169,6 +184,7 @@ class BusinessLocationController extends Controller
             abort(403, 'Unauthorized action.');
         }
 
+        $bcCreationTransaction = false;
         try {
             $business_id = $request->session()->get('user.business_id');
 
@@ -177,6 +193,13 @@ class BusinessLocationController extends Controller
                 return $this->moduleUtil->expiredResponse();
             } elseif (! $this->moduleUtil->isQuotaAvailable('locations', $business_id)) {
                 return $this->moduleUtil->quotaExpiredResponse('locations', $business_id);
+            }
+
+            $bcLocation = null;
+            if ($request->filled('bc_location_code')) {
+                $bcLocation = $this->availableBusinessCentralLocation($business_id, (string) $request->input('bc_location_code'));
+                DB::beginTransaction();
+                $bcCreationTransaction = true;
             }
 
             $input = $request->only(['name', 'landmark', 'city', 'state', 'country', 'zip_code', 'invoice_scheme_id',
@@ -199,6 +222,15 @@ class BusinessLocationController extends Controller
             }
 
             $location = BusinessLocation::create($input);
+            if ($bcLocation !== null) {
+                BusinessCentralLocationMapping::create([
+                    'business_id' => $business_id,
+                    'pos_location_id' => $location->id,
+                    'bc_location_code' => $bcLocation['code'],
+                    'bc_location_id' => $bcLocation['id'],
+                    'enabled' => true,
+                ]);
+            }
 
             //Create a new permission related to the created location
             $permission = Permission::create(['name' => 'location.'.$location->id]);
@@ -259,18 +291,51 @@ class BusinessLocationController extends Controller
                 }
             }
 
+            if ($bcCreationTransaction) {
+                DB::commit();
+                $bcCreationTransaction = false;
+            }
             $output = ['success' => true,
                 'msg' => __('business.business_location_added_success'),
             ];
         } catch (\Exception $e) {
+            if ($bcCreationTransaction) {
+                DB::rollBack();
+            }
             \Log::emergency('File:'.$e->getFile().'Line:'.$e->getLine().'Message:'.$e->getMessage());
 
             $output = ['success' => false,
-                'msg' => __('messages.something_went_wrong'),
+                'msg' => $request->filled('bc_location_code') && $e instanceof \RuntimeException
+                    ? $e->getMessage()
+                    : __('messages.something_went_wrong'),
             ];
         }
 
         return $output;
+    }
+
+    private function availableBusinessCentralLocation(int $businessId, string $code): array
+    {
+        $settings = AdminSetting::first();
+        if (! $settings || (int) $settings->business_central_business_id !== $businessId) {
+            throw new \RuntimeException('The saved Business Central company is not configured for this business.');
+        }
+        $code = trim($code);
+        if ($code === '' || mb_strlen($code) > 20) {
+            throw new \RuntimeException('Select a valid Business Central location.');
+        }
+        $alreadyMapped = BusinessCentralLocationMapping::where('business_id', $businessId)->get()
+            ->contains(fn ($mapping) => strcasecmp(trim((string) $mapping->bc_location_code), $code) === 0);
+        if ($alreadyMapped) {
+            throw new \RuntimeException('This Business Central location is already mapped to a POS branch.');
+        }
+        $location = collect((new BusinessCentralClient($settings))->locationsWithBranchDimensions())
+            ->first(fn ($item) => strcasecmp(trim((string) ($item['code'] ?? '')), $code) === 0);
+        if (empty($location['id']) || empty($location['code'])) {
+            throw new \RuntimeException('The selected Business Central location was not found.');
+        }
+
+        return $location;
     }
 
     /**

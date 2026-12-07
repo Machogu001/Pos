@@ -106,6 +106,7 @@ return [
 
     // Subscription actions
     'select_plan' => 'Selectați Plan',
+    'select_plan_below' => 'Selectați un plan de mai jos pentru a începe.',
     'choose_plan_text' => 'Alegeți planul preferat din listă.',
     'phone_number_format' => 'Număr de telefon (254712345678 / 0712345678 / 0112345678)',
     'phone_number_example' => 'Format: 254712345678, 0712345678 sau 0112345678',
@@ -235,7 +236,7 @@ return [
     'canceled' => 'Anulat',
     
     // NEW TRANSLATIONS ADDED FOR THE ADMIN DASHBOARD
-    'updating' => '',
+    'updating' => 'Se actualizează...',
     'creating' => 'Crearea',
     'settings_updated_successfully' => 'Setările au fost actualizate cu succes',
     'payment' => 'Plată',
@@ -579,6 +580,8 @@ return [
     'hourly' => 'La fiecare oră',
     'daily' => 'Zilnic',
     'run_at' => 'Rulare la',
+    'business_id' => 'ID companie',
+    'location_id' => 'ID locație',
     'last_run_at' => 'Ultima rulare',
     'next_run_at' => 'Următoarea rulare',
 

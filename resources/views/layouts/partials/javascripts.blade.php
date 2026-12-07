@@ -280,9 +280,9 @@
     <script src="{{ asset('js/lang/en.js?v=' . filemtime($fallback_lang_path)) }}"></script>
 @endif
 
-<script src="{{ asset('js/functions.js?v=' . $asset_v) }}"></script>
-<script src="{{ asset('js/common.js?v=' . $asset_v) }}"></script>
-<script src="{{ asset('js/app.js?v=' . $asset_v) }}"></script>
+<script src="{{ asset('js/functions.js?v=' . $asset_v . '-' . filemtime(public_path('js/functions.js'))) }}"></script>
+<script src="{{ asset('js/common.js?v=' . $asset_v . '-' . filemtime(public_path('js/common.js'))) }}"></script>
+<script src="{{ asset('js/app.js?v=' . $asset_v . '-' . filemtime(public_path('js/app.js'))) }}"></script>
 <script src="{{ asset('js/help-tour.js?v=' . $asset_v) }}"></script>
 <script src="{{ asset('js/documents_and_note.js?v=' . $asset_v) }}"></script>
 <script src="{{ asset('js/ajax-forms.js?v=' . $asset_v) }}"></script>

@@ -28,6 +28,9 @@
 	{!! Form::open(['url' => action([\App\Http\Controllers\SellPosController::class, 'update'], ['po' => $transaction->id ]), 'method' => 'put', 'id' => 'edit_sell_form', 'files' => true ]) !!}
 
 	{!! Form::hidden('location_id', $transaction->location_id, ['id' => 'location_id', 'data-receipt_printer_type' => !empty($location_printer_type) ? $location_printer_type : 'browser', 'data-default_payment_accounts' => $transaction->location->default_payment_accounts]); !!}
+	@if(isset($bc_edit_location_code))
+		<input type="hidden" name="bc_routing_location_code" value="{{ $bc_edit_location_code }}">
+	@endif
 
 	@if($transaction->type == 'sales_order')
 	 	<input type="hidden" id="sale_type" value="{{$transaction->type}}">
@@ -315,6 +318,9 @@
 							{!! Form::text('search_product', null, ['class' => 'form-control mousetrap', 'id' => 'search_product', 'placeholder' => __('lang_v1.search_product_placeholder'),
 							'autofocus' => true,
 							]); !!}
+							@if(app(\App\Services\BusinessCentralSyncService::class)->syncsItemBarcodesFor((int) session('user.business_id')))
+								<input type="hidden" id="bc_barcode_scan_enabled" value="1">
+							@endif
 							<span class="input-group-btn">
 								<button type="button" class="btn btn-default bg-white btn-flat pos_add_quick_product" data-href="{{action([\App\Http\Controllers\ProductController::class, 'quickAdd'])}}" data-container=".quick_add_product_modal"><i class="fa fa-plus-circle text-primary fa-lg"></i></button>
 							</span>
@@ -718,8 +724,12 @@
 	</div>
 	@php
 		$is_enabled_download_pdf = config('constants.enable_download_pdf');
+		$bcInvoicePayments = $transaction->usesBusinessCentralPayments();
 	@endphp
-	@if($is_enabled_download_pdf && $transaction->type != 'sales_order')
+	@if($bcInvoicePayments)
+		<div class="alert alert-info" id="bc-invoice-payments">Payment is managed in Business Central. The customer ledger balance is synchronized automatically; use POS for over-the-counter payments.</div>
+	@endif
+	@if(!$bcInvoicePayments && $is_enabled_download_pdf && $transaction->type != 'sales_order')
 		@can('sell.payments')
 			@component('components.widget', ['class' => 'box-solid', 'title' => __('purchase.add_payment')])
 				<div class="well row">
@@ -752,7 +762,7 @@
 		@endcan
 	@endif
 
-	@if($transaction->type = 'sell')
+	@if(!$bcInvoicePayments && $transaction->type == 'sell')
 	@can('sell.payments')
 		@component('components.widget', ['class' => 'box-solid', 'title' => __('purchase.add_payment')])
 		<div class="row">

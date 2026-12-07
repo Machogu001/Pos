@@ -46,6 +46,9 @@ class Kernel extends ConsoleKernel
         $email = config('mail.username');
 
         $schedule->command('business-central:sync')->everyMinute()->withoutOverlapping(10);
+        // Delta runs skip BC records deleted or missed between syncs; one
+        // nightly full pass reconciles everything.
+        $schedule->command('business-central:sync --full')->dailyAt('03:15')->withoutOverlapping(60);
 
         if ($env === 'live') {
             //Scheduling backup, specify the time when the backup will get cleaned & time when it will run.
@@ -238,7 +241,7 @@ class Kernel extends ConsoleKernel
                     app(SubscriptionController::class)->activateSubscription($payment->fresh());
                 }
             }
-        })->everyFiveMinutes()->withoutOverlapping();
+        })->everyFiveMinutes()->name('mpesa-query-pending-subscription-payments')->withoutOverlapping();
 
         // Retry activation when payment confirmation succeeded but activation did not.
         $schedule->call(function () {
@@ -264,7 +267,7 @@ class Kernel extends ConsoleKernel
                         $controller->activateSubscription($payment);
                     }
                 });
-        })->everyFiveMinutes()->withoutOverlapping();
+        })->everyFiveMinutes()->name('mpesa-retry-subscription-activation')->withoutOverlapping();
     }
 
     /**

@@ -230,6 +230,22 @@ remaining unpaid balance for split payments. After payment confirmation,
 **Complete sale** saves the invoice. A failed receipt fetch or stock check is
 not a reason to repeat a confirmed STK payment.
 
+Web POS and mobile sales share the POS M-Pesa configuration in **Business
+Settings > POS M-Pesa credentials**, separate from subscription credentials.
+Configure the consumer key, secret, shortcode, passkey and a publicly reachable
+callback URL for the POS callback endpoint, then enable the POS M-Pesa
+configuration. Disabling it retains the saved credentials and branch mappings
+but new POS payments use the previous `.env` configuration. For Till (Buy Goods), assign the
+appropriate store number to each branch; an unmapped branch cannot send an STK
+prompt. PayBill uses its shortcode as PartyB. When POS credentials have not
+been configured, existing `.env` credentials are used. Credential fields are
+encrypted at rest and blank secret fields retain saved values. Outstanding
+payments retain their original credentials for status queries if settings
+change. Subscription payments also use `.env` when separate subscription
+credentials are not configured. If no complete configuration is available
+(including a callback URL), payment initiation reports an error without sending
+an STK prompt. Configure Safaricom and the callback URL before testing with real money.
+
 ### Web POS
 - `POST /web-session` with `{ target: "pos" | "home", path?: "/reports/profit-loss" }` — returns `{ url, expires_in }`, a single-use link (60 s) that signs the same user into the website and redirects to the POS screen (`pos`) or dashboard (`home`). For `home`, an optional local `path` opens that website page instead (absolute URLs, `//host` and login/logout paths are ignored). Requires `sell.create` or `direct_sell.access` for `pos`; `home` (full website) is limited to business admins (`permissions.is_admin`).
 - `GET /web-menu` — admins only. Returns `{ items: [{ title, url, children: [{ title, url }] }] }`, the website's sidebar menu filtered by the user's permissions and enabled modules, so the app can list it in its navigation drawer.

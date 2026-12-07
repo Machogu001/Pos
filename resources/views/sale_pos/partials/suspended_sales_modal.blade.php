@@ -37,13 +37,13 @@
 					              	<br>@lang('restaurant.service_staff'): {{$sale->service_staff->user_full_name}}
 					              @endif
 					            </div>
-								@if(auth()->user()->can('sell.update') || auth()->user()->can('direct_sell.update'))
+								@if(auth()->user()->canAccessSuspendedSale($sale))
 									<a href="{{action([\App\Http\Controllers\SellPosController::class, 'edit'], ['po' => $sale->id]).$subtype}}" class="small-box-footer bg-blue p-10">
 									@lang('sale.edit_sale') <i class="fa fa-arrow-circle-right"></i>
 									</a>
 								@endif
 								@if(auth()->user()->can('sell.delete') || auth()->user()->can('direct_sell.delete'))
-									<a href="{{action([\App\Http\Controllers\SellPosController::class, 'destroy'], ['po' => $sale->id])}}" class="small-box-footer delete-sale bg-red is_suspended">
+									<a href="{{action([\App\Http\Controllers\SellPosController::class, 'destroy'], ['po' => $sale->id])}}" class="small-box-footer delete-sale bg-red is_suspended" data-sale-id="{{$sale->id}}" data-location-id="{{$sale->location_id}}" data-supervisor-required="{{ $supervisor_required ? 1 : 0 }}">
 										@lang('messages.delete') <i class="fas fa-trash"></i>
 					            	</a>
 								@endif

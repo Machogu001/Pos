@@ -17,6 +17,54 @@ function notifyDashboardSaleFinalized(payload) {
 }
 $(document).ready(function() {
     customer_set = false;
+    var bcRoutingElement = document.getElementById('bc-branch-routing');
+    var bcRouting = bcRoutingElement ? JSON.parse(bcRoutingElement.textContent) : null;
+    var bcFallbackLocation = bcRouting ? String(bcRouting.fallbackId) : '';
+    var bcSwitchingLocation = false;
+
+    function bcCustomerLocation(code) {
+        var key = String(code || '').trim().toUpperCase();
+        return bcRouting && key ? bcRouting.locations[key] : null;
+    }
+
+    function bcSetSaleLocation(id, name) {
+        id = String(id || '');
+        if ($('select#select_location_id').length) {
+            bcSwitchingLocation = true;
+            $('select#select_location_id').val(id).trigger('change');
+            bcSwitchingLocation = false;
+        } else {
+            $('input#location_id').val(id);
+            var attributes = bcRouting.attributes[id] || {};
+            var priceGroup = attributes['data-default_price_group'] || 0;
+            $('#default_price_group').val(priceGroup);
+            if ($('#price_group option[value="' + priceGroup + '"]').length) {
+                $('#price_group').val(priceGroup).trigger('change');
+            }
+            $('input#suggestion_page').val(1);
+            $('div#product_list_body, #featured_products_box').empty();
+            get_product_suggestion_list(global_p_category_id, global_brand_id, id);
+            get_featured_products();
+        }
+        var code = Object.keys(bcRouting.locations).find(function(key) {
+            return String(bcRouting.locations[key].id) === id;
+        }) || '';
+        $('#bc_routing_location_code').val(code);
+        $('#bc-sale-branch-label').text('Sale branch: ' + (name || id));
+        $('input#search_product, input#bc_inline_product_search').val('');
+    }
+
+    function bcSetDefaultCustomerLocation() {
+        if (!bcRouting) return;
+        var location = $('#default_customer_id').val()
+            ? bcCustomerLocation(bcRouting.defaultCustomerLocation) : null;
+        if (location && !location.allowed) {
+            toastr.error('You do not have access to the default customer’s mapped sale branch.');
+            return;
+        }
+        bcSetSaleLocation(location ? location.id : bcFallbackLocation,
+            location ? location.name : bcRouting.fallbackName);
+    }
     //Prevent enter key function except texarea
     $('form').on('keyup keypress', function(e) {
         var keyCode = e.keyCode || e.which;
@@ -38,7 +86,15 @@ $(document).ready(function() {
     }
 
     $('select#select_location_id').change(function() {
-        reset_pos_form();
+        if (bcRouting && bcSwitchingLocation) {
+            set_location();
+        } else {
+            if (bcRouting) {
+                bcFallbackLocation = String($(this).val() || '');
+                bcRouting.fallbackName = $(this).find(':selected').text();
+            }
+            reset_pos_form();
+        }
 
         var default_price_group = $(this).find(':selected').data('default_price_group')
         if (default_price_group) {
@@ -151,6 +207,29 @@ $(document).ready(function() {
             );
         }
     });
+    $('#customer_id').on('select2:selecting', function(e) {
+        if (!bcRouting) return;
+        var data = e.params.args.data || {};
+        var location = bcCustomerLocation(data.bc_location_code);
+        if (location && !location.allowed) {
+            e.preventDefault();
+            toastr.error('You do not have access to this customer’s mapped sale branch.');
+            return;
+        }
+        var target = location ? String(location.id) : bcFallbackLocation;
+        if (target !== String($('input#location_id').val() || '')) {
+            if ($('tr.product_row').length && !window.confirm('Changing the sale branch removes the current items. Continue?')) {
+                e.preventDefault();
+                return;
+            }
+            $('tr.product_row').remove();
+            $('#modal_payment .remove_payment_row').each(function() {
+                $(this).closest('.payment_row').remove();
+            });
+            pos_total_row();
+            bcSetSaleLocation(target, location ? location.name : bcRouting.fallbackName);
+        }
+    });
     $('#customer_id').on('select2:select', function(e) {
         var data = e.params.data;
         if (data.pay_term_number) {
@@ -201,16 +280,19 @@ $(document).ready(function() {
                     if ($('#price_group').length > 0) {
                         price_group = $('#price_group').val();
                     }
+                    var searchLocation = $('input#location_id').val();
                     $.getJSON(
                         '/products/list',
                         {
                             price_group: price_group,
-                            location_id: $('input#location_id').val(),
+                            location_id: searchLocation,
                             term: request.term,
                             not_for_selling: 0,
                             search_fields: search_fields
                         },
-                        response
+                        function(data) {
+                            response(!bcRouting || searchLocation === $('input#location_id').val() ? data : []);
+                        }
                     );
                 },
                 minLength: 2,
@@ -248,9 +330,10 @@ $(document).ready(function() {
 
                         //Pre select lot number only if the searched term is same as the lot number
                         var purchase_line_id = ui.item.purchase_line_id && searched_term == ui.item.lot_number ? ui.item.purchase_line_id : null;
-                        pos_product_row(ui.item.variation_id, purchase_line_id);
+                        pos_product_row(ui.item.variation_id, purchase_line_id, null, 1, !!ui.item.bc_barcode_scan);
                     } else {
-                        alert(LANG.out_of_stock);
+                        showToast('warning', LANG.out_of_stock);
+                        window.playWarning();
                     }
                 },
             })
@@ -359,16 +442,19 @@ $(document).ready(function() {
                 if ($('#price_group').length > 0) {
                     price_group = $('#price_group').val();
                 }
+                var searchLocation = $('input#location_id').val();
                 $.getJSON(
                     '/products/list',
                     {
                         price_group: price_group,
-                        location_id: $('input#location_id').val(),
+                        location_id: searchLocation,
                         term: request.term,
                         not_for_selling: 0,
                         search_fields: search_fields
                     },
-                    response
+                    function(data) {
+                        response(!bcRouting || searchLocation === $('input#location_id').val() ? data : []);
+                    }
                 );
             },
             response: function(event, ui) {
@@ -417,12 +503,15 @@ $(document).ready(function() {
                             ? ui.item.purchase_line_id
                             : null;
                     //pos_product_row is synchronous, so the row exists after this call
-                    pos_product_row(ui.item.variation_id, purchase_line_id);
+                    pos_product_row(ui.item.variation_id, purchase_line_id, null, 1, !!ui.item.bc_barcode_scan);
 
                     //Item added: move the cursor to the qty column of its row
-                    __bc_inline_focus_qty(ui.item.variation_id);
+                    if (!ui.item.bc_barcode_scan) {
+                        __bc_inline_focus_qty(ui.item.variation_id);
+                    }
                 } else {
-                    alert(LANG.out_of_stock);
+                    showToast('warning', LANG.out_of_stock);
+                    window.playWarning();
                     $('#bc_inline_product_search').focus();
                 }
                 return false;
@@ -441,6 +530,77 @@ $(document).ready(function() {
             if (e.which == 13) {
                 e.preventDefault();
             }
+        });
+    }
+
+    if ($('#bc_barcode_scan_enabled').length) {
+        $('#search_product, #bc_inline_product_search').each(function() {
+            var input = this;
+            var pending = false;
+            var scans = [];
+
+            function processScan() {
+                if (pending || !scans.length) return;
+                var scan = scans.shift();
+                pending = true;
+                $.getJSON('/products/list', {
+                    bc_barcode_lookup: 1,
+                    term: scan.term,
+                    location_id: scan.location,
+                    price_group: scan.priceGroup
+                }).done(function(result) {
+                    if ($('input#location_id').val() !== scan.location ||
+                        $('select#customer_id').val() !== scan.customer ||
+                        ($('#price_group').val() || '') !== scan.priceGroup) {
+                        toastr.error('Sale details changed before barcode ' + scan.term + ' could be added. Scan it again.');
+                        return;
+                    }
+                    if (!result.found) {
+                        if (!input.value && !scans.length && document.activeElement === input) {
+                            input.value = scan.term;
+                            $(input).trigger($.Event('keydown', { keyCode: 13, which: 13 }));
+                        } else {
+                            toastr.error('No barcode match for ' + scan.term + '.');
+                        }
+                        return;
+                    }
+                    var autocomplete = $(input).autocomplete('instance');
+                    var activeElement = document.activeElement;
+                    var currentValue = input.value;
+                    var cursorStart = input.selectionStart;
+                    var cursorEnd = input.selectionEnd;
+                    autocomplete.requestIndex++;
+                    autocomplete.close();
+                    result.item.bc_barcode_scan = true;
+                    autocomplete._trigger('select', null, { item: result.item });
+                    input.value = currentValue;
+                    if (!$('.modal.in').length && activeElement && document.contains(activeElement)) {
+                        activeElement.focus();
+                        if (activeElement === input && cursorStart !== null && cursorEnd !== null) {
+                            input.setSelectionRange(cursorStart, cursorEnd);
+                        }
+                    }
+                }).fail(function(xhr) {
+                    toastr.error((xhr.responseJSON && xhr.responseJSON.message) || 'Barcode lookup failed for ' + scan.term + '. Please scan it again.');
+                }).always(function() {
+                    pending = false;
+                    processScan();
+                });
+            }
+
+            input.addEventListener('keydown', function(event) {
+                if (event.key !== 'Enter' || !input.value.trim()) return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                scans.push({
+                    term: input.value,
+                    location: $('input#location_id').val(),
+                    customer: $('select#customer_id').val(),
+                    priceGroup: $('#price_group').val() || ''
+                });
+                input.value = '';
+                processScan();
+            }, true);
         });
     }
 
@@ -670,14 +830,43 @@ $(document).ready(function() {
 
     //Remove row on click on remove row
     $('table#pos_table tbody').on('click', 'i.pos_remove_row', function() {
-        $(this)
-            .parents('tr')
-            .remove();
-        pos_total_row();
+        var row = $(this).closest('tr');
+        var lineId = row.find('input[name$="[transaction_sell_lines_id]"]').first().val();
+        if (!$('#pos_supervisor_approval').length) {
+            row.remove();
+            pos_total_row();
+            return;
+        }
+        if (typeof window.__pos_supervisor_approval !== 'function') {
+            toastr.error($('#pos_supervisor_approval').data('unavailable'));
+            return;
+        }
+        window.__pos_supervisor_approval('remove_line', lineId).then(function(approval) {
+            if (!approval) return;
+            if (lineId && approval.token) {
+                $('<input>', {
+                    type: 'hidden',
+                    name: 'pos_line_approvals[' + lineId + ']',
+                    value: approval.token,
+                }).appendTo(pos_form_obj);
+            }
+            row.remove();
+            pos_total_row();
+        });
     });
 
     //Cancel the invoice
     $('button#pos-cancel').click(function() {
+        if ($('#pos_supervisor_approval').length) {
+            if (typeof window.__pos_supervisor_approval !== 'function') {
+                toastr.error($('#pos_supervisor_approval').data('unavailable'));
+                return;
+            }
+            window.__pos_supervisor_approval('cancel').then(function(approval) {
+                if (approval) reset_pos_form();
+            });
+            return;
+        }
         swal({
             title: LANG.sure,
             icon: 'warning',
@@ -832,6 +1021,13 @@ $(document).ready(function() {
         }
 
         var pay_method = $(this).data('pay_method');
+        if ($('#payment_rows_div .mpesa_payment_id').filter(function () { return this.value !== ''; }).length) {
+            $('#modal_payment').modal('show');
+            if (__read_number($('#in_balance_due')) > 0) {
+                $('#mpesa_multipay').prop('checked', true).trigger('change');
+            }
+            return true;
+        }
 
         //If pay method is credit sale submit form
         if (pay_method == 'credit_sale') {
@@ -1021,12 +1217,19 @@ $(document).ready(function() {
 
                 var data = $(form).serialize();
                 data = data + '&status=final';
+                // Live Business Central posting status while the save runs.
+                var bc_status_token = 'bc' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+                data = data + '&bc_status_token=' + bc_status_token;
+                startBcPostStatusWatch(bc_status_token);
                 var url = $(form).attr('action');
                 $.ajax({
                     method: 'POST',
                     url: url,
                     data: data,
                     dataType: 'json',
+                    complete: function() {
+                        stopBcPostStatusWatch();
+                    },
                     success: function(result) {
                         if (result.success == 1) {
                             if (result.whatsapp_link) {
@@ -1734,6 +1937,10 @@ $(document).ready(function() {
     }, 60000);
 
     set_search_fields();
+    if (bcRouting) {
+        bcSetDefaultCustomerLocation();
+        $(document).on('sell_form_reset', bcSetDefaultCustomerLocation);
+    }
 });
 
 function set_payment_type_dropdown() {
@@ -1767,6 +1974,7 @@ function get_featured_products() {
             url: '/sells/pos/get-featured-products/' + location_id,
             dataType: 'html',
             success: function(result) {
+                if ($('#bc-branch-routing').length && String(location_id) !== String($('#location_id').val())) return;
                 if (result) {
                     $('#feature_product_div').removeClass('hide');
                     $('#featured_products_box').html(result);
@@ -1812,6 +2020,7 @@ function get_product_suggestion_list(category_id, brand_id, location_id, url = n
         },
         dataType: 'html',
         success: function(result) {
+            if ($('#bc-branch-routing').length && String(location_id) !== String($('#location_id').val())) return;
             $('div#product_list_body').append(result);
             $('#suggestion_page_loader').fadeOut(700);
         },
@@ -1837,13 +2046,15 @@ function get_recent_transactions(status, element_obj) {
 }
 
 //variation_id is null when weighing_scale_barcode is used.
-function pos_product_row(variation_id = null, purchase_line_id = null, weighing_scale_barcode = null, quantity = 1) {
+function pos_product_row(variation_id = null, purchase_line_id = null, weighing_scale_barcode = null, quantity = 1, increment_existing = false) {
 
     //Get item addition method
     var item_addtn_method = 0;
     var add_via_ajax = true;
 
-    if (variation_id != null && $('#item_addition_method').length) {
+    if (increment_existing) {
+        item_addtn_method = 1;
+    } else if (variation_id != null && $('#item_addition_method').length) {
         item_addtn_method = $('#item_addition_method').val();
     }
 
@@ -1949,6 +2160,7 @@ function pos_product_row(variation_id = null, purchase_line_id = null, weighing_
                 is_sales_order: is_sales_order,
                 disable_qty_alert: disable_qty_alert,
                 is_draft: is_draft,
+                default_sale_unit_page: $('#default_sale_unit_page').val(),
                 bc_line_layout: $('#bc_inline_product_search').length > 0 ? 1 : 0
             },
             dataType: 'json',
@@ -1980,7 +2192,7 @@ function pos_product_row(variation_id = null, purchase_line_id = null, weighing_
                     pos_total_row();
 
                     //Check if multipler is present then multiply it when a new row is added.
-                    if(__getUnitMultiplier(this_row) > 1){
+                    if(__getUnitMultiplier(this_row) != 1){
                         this_row.find('select.sub_unit').trigger('change');
                     }
 
@@ -2269,6 +2481,12 @@ function reset_pos_form(){
 	if(sell_form[0]){
 		sell_form[0].reset();
 	}
+    $('#payment_rows_div .payment_row').each(function () {
+        if (window.resetMpesaRowState) {
+            window.resetMpesaRowState(this, { clearPhone: true });
+        }
+    });
+    $('#mpesa_multipay').prop('checked', false);
 	set_default_customer();
 	set_location();
 
@@ -2453,6 +2671,50 @@ function round_row_to_iraqi_dinnar(row) {
         __write_number(element, unit_price);
         element.change();
     }
+}
+
+//Live Business Central posting status shown while a sale is finalizing, so
+//cashiers see what BC is doing (lot allocation, posting, line count, elapsed
+//time) instead of a silent spinner. Shows nothing when BC is not involved.
+var bc_post_status_timer = null;
+var bc_post_status_started = null;
+function startBcPostStatusWatch(token) {
+    stopBcPostStatusWatch();
+    bc_post_status_started = Date.now();
+    var el = $('#bc_post_status_overlay');
+    if (el.length === 0) {
+        el = $(
+            '<div id="bc_post_status_overlay" style="position:fixed;top:64px;right:16px;' +
+            'z-index:20000;background:#0f3b67;color:#fff;padding:12px 18px;border-radius:12px;' +
+            'box-shadow:0 6px 24px rgba(0,0,0,.3);font-size:14px;font-weight:600;display:none;max-width:420px;' +
+            'white-space:normal;line-height:1.35;">' +
+            '<i class="fa fa-spinner fa-spin" style="margin-right:8px;"></i>' +
+            '<span class="bc-post-status-text"></span></div>'
+        );
+        $('body').append(el);
+    }
+    bc_post_status_timer = setInterval(function() {
+        $.get('/sells/pos/bc-post-status', { token: token }, function(status) {
+            if (!bc_post_status_timer || !status || status.state === 'idle') {
+                return;
+            }
+            var elapsed = Math.round((Date.now() - bc_post_status_started) / 1000);
+            var text = status.step || 'Synchronizing with Business Central';
+            if (status.state === 'posting' && status.line_count) {
+                text += ' \u2014 ' + status.line_count + (status.line_count == 1 ? ' line' : ' lines');
+            }
+            text += ' \u2026 ' + elapsed + 's';
+            el.find('.bc-post-status-text').text(text);
+            el.show();
+        }, 'json');
+    }, 1000);
+}
+function stopBcPostStatusWatch() {
+    if (bc_post_status_timer) {
+        clearInterval(bc_post_status_timer);
+        bc_post_status_timer = null;
+    }
+    $('#bc_post_status_overlay').hide();
 }
 
 function pos_print(receipt) {

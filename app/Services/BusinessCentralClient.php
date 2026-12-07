@@ -6,7 +6,9 @@ use App\AdminSetting;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
+use Throwable;
 
 class BusinessCentralClient
 {
@@ -17,11 +19,38 @@ class BusinessCentralClient
      */
     protected const PDF_TIMEOUT = 300;
 
+    /**
+     * Guards against recursing into the company re-resolution while it is
+     * already reading the companies collection.
+     */
+    protected bool $refreshingCompanyId = false;
+
     public function __construct(protected AdminSetting $settings)
     {
     }
 
     public function getCollection(string $resource, array $query = [], ?string $absoluteUrl = null): array
+    {
+        try {
+            return $this->fetchCollection($resource, $query, $absoluteUrl);
+        } catch (RuntimeException $exception) {
+            $staleCompanyId = trim((string) $this->settings->business_central_company_id);
+            if (! $this->refreshStaleCompanyId($exception)) {
+                throw $exception;
+            }
+            if ($absoluteUrl !== null) {
+                $absoluteUrl = str_ireplace(
+                    [$staleCompanyId, rawurlencode($staleCompanyId)],
+                    rawurlencode((string) $this->settings->business_central_company_id),
+                    $absoluteUrl
+                );
+            }
+
+            return $this->fetchCollection($resource, $query, $absoluteUrl);
+        }
+    }
+
+    protected function fetchCollection(string $resource, array $query = [], ?string $absoluteUrl = null): array
     {
         $rows = [];
         $url = $absoluteUrl ?: $this->resourceUrl($resource);
@@ -39,6 +68,67 @@ class BusinessCentralClient
         } while ($url);
 
         return $rows;
+    }
+
+    /**
+     * Recreating or restoring a BC company keeps its name but changes its
+     * GUID, which breaks every stored company reference at once. When BC
+     * reports the stored company GUID as unknown, re-resolve the company by
+     * its stored name (or the only company on the server) and persist the
+     * fresh GUID so synchronization heals without manual reconfiguration.
+     */
+    protected function refreshStaleCompanyId(RuntimeException $exception): bool
+    {
+        if ($this->refreshingCompanyId) {
+            return false;
+        }
+        $message = $exception->getMessage();
+        if (stripos($message, 'company') === false || stripos($message, 'does not exist') === false) {
+            return false;
+        }
+        $staleId = trim((string) $this->settings->business_central_company_id);
+        if ($staleId === '') {
+            return false;
+        }
+
+        $this->refreshingCompanyId = true;
+        try {
+            $companies = $this->companies();
+        } catch (Throwable $companiesException) {
+            return false;
+        } finally {
+            $this->refreshingCompanyId = false;
+        }
+
+        $storedName = trim((string) $this->settings->business_central_company_name);
+        $match = null;
+        foreach ($companies as $company) {
+            $name = trim((string) ($company['name'] ?? ''));
+            if ($storedName !== '' && strcasecmp($name, $storedName) === 0) {
+                $match = $company;
+                break;
+            }
+        }
+        if ($match === null && $storedName === '' && count($companies) === 1) {
+            $match = $companies[0];
+        }
+
+        $newId = trim((string) ($match['id'] ?? ''));
+        if ($newId === '' || strcasecmp($newId, $staleId) === 0) {
+            return false;
+        }
+
+        $this->settings->business_central_company_id = $newId;
+        if ($this->settings->exists) {
+            $this->settings->save();
+        }
+        Log::warning('The stored Business Central company GUID no longer exists; it was re-resolved by company name.', [
+            'company_name' => $storedName,
+            'stale_company_id' => $staleId,
+            'new_company_id' => $newId,
+        ]);
+
+        return true;
     }
 
     public function companies(): array
@@ -133,7 +223,29 @@ class BusinessCentralClient
             $query['$filter'] = "locationCode eq '".str_replace("'", "''", $locationCode)."' and remainingQuantity ne 0";
         }
 
-        return $this->getCollection('posInventoryEntries', $query, $url);
+        try {
+            return $this->getCollection('posInventoryEntries', $query, $url);
+        } catch (RuntimeException $exception) {
+            // Manually published OData web services disappear when a BC
+            // environment is rebuilt; the extension's API route registers
+            // automatically, so retry there before giving up.
+            try {
+                $fallbackUrl = $this->bremacPosEntityUrl('posInventoryEntries');
+            } catch (RuntimeException $fallbackException) {
+                throw $exception;
+            }
+            if ($fallbackUrl === $url) {
+                throw $exception;
+            }
+            $rows = $this->getCollection('posInventoryEntries', $query, $fallbackUrl);
+            Log::warning('The configured Business Central inventory URL failed; inventory was read through the BreMac POS extension API instead.', [
+                'configured_url' => $url,
+                'fallback_url' => $fallbackUrl,
+                'error' => mb_substr($exception->getMessage(), 0, 300),
+            ]);
+
+            return $rows;
+        }
     }
 
     public function itemUnits(): array
@@ -141,6 +253,13 @@ class BusinessCentralClient
         return $this->getCollection('posItemUnits', [
             '$select' => 'id,itemNumber,code,qtyPerUnitOfMeasure,lastModifiedDateTime',
         ], $this->bremacPosEntityUrl('posItemUnits'));
+    }
+
+    public function itemBarcodes(): array
+    {
+        return $this->getCollection('posItemBarcodes', [
+            '$select' => 'id,number,barCodeNo',
+        ], $this->bremacPosEntityUrl('posItemBarcodes'));
     }
 
     /**
@@ -152,6 +271,22 @@ class BusinessCentralClient
         return $this->getCollection('posCustomerLocations', [
             '$select' => 'id,number,locationCode,lastModifiedDateTime',
         ], $this->bremacPosEntityUrl('posCustomerLocations'));
+    }
+
+    public function locationsWithBranchDimensions(): array
+    {
+        return $this->getCollection('posLocations', [
+            '$select' => 'id,code,name,branchCode',
+        ], $this->bremacPosEntityUrl('posLocations'));
+    }
+
+    public function customerInvoiceLedger(string $customerNumber, string $invoiceNumber): array
+    {
+        return $this->getCollection('posCustomerInvoiceLedgers', [
+            '$filter' => "customerNumber eq '".str_replace("'", "''", $customerNumber)
+                ."' and documentNumber eq '".str_replace("'", "''", $invoiceNumber)."'",
+            '$select' => 'customerNumber,documentNumber,amount,remainingAmount,open',
+        ], $this->bremacPosEntityUrl('posCustomerInvoiceLedgers'));
     }
 
     /**
@@ -205,9 +340,19 @@ class BusinessCentralClient
             return $this->getCollection('salespeople', [], $url);
         }
 
-        return $this->getCollection('salespeoplePurchasers', [
-            '$select' => 'id,code,displayName,email,phoneNo,blocked',
-        ]);
+        // The BreMac POS extension API registers automatically with the
+        // extension, so it survives environment rebuilds that drop manually
+        // published OData web services. Older extension versions without the
+        // posSalespeople page fall back to the standard v2.0 collection.
+        try {
+            return $this->getCollection('posSalespeople', [
+                '$select' => 'id,code,displayName,email,phoneNo,blocked,lastModifiedDateTime',
+            ], $this->bremacPosEntityUrl('posSalespeople'));
+        } catch (RuntimeException $e) {
+            return $this->getCollection('salespeoplePurchasers', [
+                '$select' => 'id,code,displayName,email,phoneNo,blocked',
+            ]);
+        }
     }
 
     public function hasSalesCodeunit(): bool
@@ -215,19 +360,32 @@ class BusinessCentralClient
         return trim((string) $this->settings->business_central_sales_codeunit_url) !== '';
     }
 
-    public function postSale(array $payload): array
+    public function postSale(array $payload, bool $usePosLocation = false): array
+    {
+        // Posting (with lot allocation) can exceed the default timeout under
+        // load; BC keeps processing even if this connection drops, and the
+        // caller verifies the posted invoice on connection errors.
+        return $this->callSalesCodeunit(
+            $usePosLocation ? 'PostSaleV5' : 'PostSaleV4',
+            ['saleJson' => json_encode($payload, JSON_THROW_ON_ERROR)],
+            'post POS sale',
+            120
+        );
+    }
+
+    public function applyConfirmedMpesaPayment(array $payload): array
     {
         return $this->callSalesCodeunit(
-            'PostSaleV4',
-            ['saleJson' => json_encode($payload, JSON_THROW_ON_ERROR)],
-            'post POS sale'
+            ! empty($payload['changeAmount']) ? 'ApplyConfirmedMpesaPaymentV2' : 'ApplyConfirmedMpesaPayment',
+            ['paymentJson' => json_encode($payload, JSON_THROW_ON_ERROR)],
+            'apply confirmed M-Pesa payment to BC invoice',
+            120
         );
     }
 
     /**
-     * Asks BC to authorize and register a reprint of a posted invoice without
-     * rendering the report again. BC enforces its reprint rules and increments
-     * the invoice's "No. Printed" counter; a refusal throws.
+     * Asks BC to authorize a reprint without rendering the report. The report
+     * render registers the print and increments "No. Printed" exactly once.
      */
     public function authorizeSalesInvoiceReprint(string $invoiceId): array
     {
@@ -239,24 +397,25 @@ class BusinessCentralClient
     }
 
     /**
-     * Registers the reprint in BC before rendering a fresh PDF so report
-     * fields such as "No. Printed" contain the newly assigned copy number.
+     * Authorizes the reprint in BC before rendering a fresh PDF. Rendering the
+     * report performs the standard print registration exactly once.
      */
-    public function reprintSalesInvoiceReportPdf(string $invoiceId): string
+    public function reprintSalesInvoiceReportPdf(string $invoiceId, ?int &$renderedReportId = null): string
     {
         $this->authorizeSalesInvoiceReprint($invoiceId);
 
-        return $this->salesInvoiceReportPdf($invoiceId);
+        return $this->salesInvoiceReportPdf($invoiceId, $renderedReportId);
     }
 
     /**
      * Renders the posted sales invoice through the BC report-selection
      * pipeline (the Print action), returning the exact BC report PDF.
      */
-    public function salesInvoiceReportPdf(string $invoiceId): string
+    public function salesInvoiceReportPdf(string $invoiceId, ?int &$renderedReportId = null): string
     {
         $registeredReportId = (int) ($this->settings->business_central_invoice_report_id ?? 0);
         $unregisteredReportId = (int) ($this->settings->business_central_unregistered_invoice_report_id ?? 0);
+        $renderedReportId = null;
         if ($unregisteredReportId > 0) {
             //BC picks the report from the customer's Registered flag.
             $result = $this->callSalesCodeunit(
@@ -270,6 +429,7 @@ class BusinessCentralClient
                 self::PDF_TIMEOUT
             );
         } elseif ($registeredReportId > 0) {
+            $renderedReportId = $registeredReportId;
             $result = $this->callSalesCodeunit(
                 'GetPostedInvoicePdfV2',
                 ['invoiceId' => trim($invoiceId), 'reportId' => (string) $registeredReportId],
@@ -283,6 +443,16 @@ class BusinessCentralClient
                 'render posted sales invoice report PDF',
                 self::PDF_TIMEOUT
             );
+        }
+
+        if (array_key_exists('reportId', $result)) {
+            $reportId = filter_var($result['reportId'], FILTER_VALIDATE_INT);
+            if ($reportId === false || $reportId < 0
+                || ($unregisteredReportId > 0 && ! in_array($reportId, [$registeredReportId, $unregisteredReportId], true))
+                || ($unregisteredReportId === 0 && $registeredReportId > 0 && $reportId !== $registeredReportId)) {
+                throw new RuntimeException('Business Central returned an invalid invoice report ID.');
+            }
+            $renderedReportId = $reportId;
         }
 
         $pdf = base64_decode((string) ($result['pdfBase64'] ?? ''), true);

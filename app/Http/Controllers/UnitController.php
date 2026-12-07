@@ -7,6 +7,7 @@ use App\Product;
 use App\Unit;
 use App\Utils\Util;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 use Yajra\DataTables\Facades\DataTables;
 
 class UnitController extends Controller
@@ -92,13 +93,15 @@ class UnitController extends Controller
             abort(403, 'Unauthorized action.');
         }
 
-        try {
-            $business_id = $request->session()->get('user.business_id');
-            $input = $request->validate([
-                'default_purchase_unit_id' => 'nullable|integer',
-                'default_sale_unit_id' => 'nullable|integer',
-            ]);
+        $business_id = $request->session()->get('user.business_id');
+        $input = $request->validate([
+            'default_purchase_unit_id' => 'nullable|integer',
+            'default_sale_unit_id' => 'nullable|integer',
+            'default_direct_sale_unit_id' => ['nullable', 'integer', Rule::exists('units', 'id')->where('business_id', $business_id)->whereNull('deleted_at')],
+            'default_pos_sale_unit_id' => ['nullable', 'integer', Rule::exists('units', 'id')->where('business_id', $business_id)->whereNull('deleted_at')],
+        ]);
 
+        try {
             $default_purchase_unit_id = ! empty($input['default_purchase_unit_id']) ? (int) $input['default_purchase_unit_id'] : null;
             $default_sale_unit_id = ! empty($input['default_sale_unit_id']) ? (int) $input['default_sale_unit_id'] : null;
 
@@ -120,6 +123,11 @@ class UnitController extends Controller
             $common_settings = is_array($business->common_settings) ? $business->common_settings : [];
             $common_settings['default_purchase_unit_id'] = $default_purchase_unit_id;
             $common_settings['default_sale_unit_id'] = $default_sale_unit_id;
+            foreach (['default_direct_sale_unit_id', 'default_pos_sale_unit_id'] as $setting) {
+                if ($request->exists($setting)) {
+                    $common_settings[$setting] = ! empty($input[$setting]) ? (int) $input[$setting] : null;
+                }
+            }
 
             $business->common_settings = Business::normalizeCommonSettings($common_settings);
             $business->save();

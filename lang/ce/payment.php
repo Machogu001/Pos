@@ -106,6 +106,7 @@ return [
 
     // Subscription actions
     'select_plan' => '选择计划',
+    'select_plan_below' => '请选择下方的计划以开始使用。',
     'choose_plan_text' => '从列表中选择您的首选计划。',
     'phone_number_format' => '电话号码 (254712345678 / 0712345678 / 0112345678)',
     'phone_number_example' => '格式：254712345678、0712345678 或 0112345678',
@@ -235,7 +236,7 @@ return [
     'canceled' => '已取消',
     
     // NEW TRANSLATIONS ADDED FOR THE ADMIN DASHBOARD
-    'updating' => '',
+    'updating' => '正在更新...',
     'creating' => '正在创建',
     'settings_updated_successfully' => '设置已更新成功',
     'payment' => '付款',
@@ -579,6 +580,8 @@ return [
     'hourly' => 'Hourly',
     'daily' => 'Daily',
     'run_at' => 'Run at',
+    'business_id' => '企业 ID',
+    'location_id' => '地点 ID',
     'last_run_at' => 'Last run',
     'next_run_at' => 'Next run',
 

@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'default_direct_sale_unit' => '新增销售默认单位',
+    'default_pos_sale_unit' => 'POS销售默认单位',
+    'default_page_sale_unit_help' => '如果产品支持该单位，新销售行将使用该单位；否则使用现有的默认销售单位。',
+    'some_error_in_input_field' => '输入无效。请检查输入的信息并重试。',
     'enable_editing_product_from_purchase' => '启用从采购屏幕编辑产品价格',
     'sales_commission_agent' => '销售佣金代理',
     'sales_commission_agents' => '销售佣金代理',

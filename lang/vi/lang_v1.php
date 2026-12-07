@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'default_direct_sale_unit' => 'Đơn vị mặc định khi thêm bán hàng',
+    'default_pos_sale_unit' => 'Đơn vị mặc định khi bán hàng POS',
+    'default_page_sale_unit_help' => 'Được dùng cho dòng bán hàng mới nếu sản phẩm có đơn vị này; nếu không, đơn vị bán hàng mặc định hiện có sẽ được sử dụng.',
+    'some_error_in_input_field' => 'Dữ liệu không hợp lệ. Hãy kiểm tra thông tin đã nhập và thử lại.',
     'enable_editing_product_from_purchase' => 'Cho phép chỉnh sửa giá sản phẩm từ màn hình mua hàng',
     'sales_commission_agent' => 'Đại diện bán hàng',
     'sales_commission_agents' => 'Đại diện bán hàng',

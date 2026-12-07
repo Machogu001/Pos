@@ -106,6 +106,7 @@ return [
 
     // Subscription actions
     'select_plan' => 'ເລືອກແຜນ',
+    'select_plan_below' => 'ເລືອກແຜນດ້ານລຸ່ມເພື່ອເລີ່ມຕົ້ນ.',
     'choose_plan_text' => 'ເລືອກແຜນການທີ່ທ່ານຕ້ອງການຈາກບັນຊີລາຍຊື່.',
     'phone_number_format' => 'ເບີໂທລະສັບ (254712345678 / 0712345678 / 0112345678)',
     'phone_number_example' => 'ຮູບແບບ: 254712345678, 0712345678, ຫຼື 0112345678',
@@ -235,7 +236,7 @@ return [
     'canceled' => 'ຍົກເລີກ',
     
     // NEW TRANSLATIONS ADDED FOR THE ADMIN DASHBOARD
-    'updating' => '',
+    'updating' => 'ກຳລັງອັບເດດ...',
     'creating' => 'ການສ້າງ',
     'settings_updated_successfully' => 'ອັບເດດການຕັ້ງຄ່າສຳເລັດແລ້ວ',
     'payment' => 'ການຈ່າຍເງິນ',
@@ -579,6 +580,8 @@ return [
     'hourly' => 'ທຸກໆຊົ່ວໂມງ',
     'daily' => 'ປະຈຳວັນ',
     'run_at' => 'ຮັນເວລາ',
+    'business_id' => 'ລະຫັດທຸລະກິດ',
+    'location_id' => 'ລະຫັດສະຖານທີ່',
     'last_run_at' => 'ຮັນລ່າສຸດ',
     'next_run_at' => 'ຮັນຕໍ່ໄປ',
 

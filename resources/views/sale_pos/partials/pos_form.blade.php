@@ -37,6 +37,9 @@
 				'disabled' => is_null($default_location)? true : false,
 				'autofocus' => is_null($default_location)? false : true,
 				]); !!}
+                @if(app(\App\Services\BusinessCentralSyncService::class)->syncsItemBarcodesFor((int) session('user.business_id')))
+                    <input type="hidden" id="bc_barcode_scan_enabled" value="1">
+                @endif
 				<span class="input-group-btn">
 
 					<!-- Show button for weighing scale modal -->

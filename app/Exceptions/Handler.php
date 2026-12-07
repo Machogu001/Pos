@@ -39,6 +39,10 @@ class Handler extends ExceptionHandler
         'current_password',
         'password',
         'password_confirmation',
+        'pos_supervisor_pin',
+        'consumer_key',
+        'consumer_secret',
+        'passkey',
     ];
 
     /**

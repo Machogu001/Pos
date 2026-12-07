@@ -106,6 +106,7 @@ return [
 
     // Subscription actions
     'select_plan' => 'Chọn gói',
+    'select_plan_below' => 'Chọn một gói bên dưới để bắt đầu.',
     'choose_plan_text' => 'Chọn gói ưa thích của bạn từ danh sách.',
     'phone_number_format' => 'Số điện thoại (254712345678 / 0712345678 / 0112345678)',
     'phone_number_example' => 'Định dạng: 254712345678, 0712345678 hoặc 0112345678',
@@ -235,7 +236,7 @@ return [
     'canceled' => 'Đã hủy',
     
     // NEW TRANSLATIONS ADDED FOR THE ADMIN DASHBOARD
-    'updating' => '',
+    'updating' => 'Đang cập nhật...',
     'creating' => 'Đang tạo',
     'settings_updated_successfully' => 'Đã cập nhật cài đặt thành công',
     'payment' => 'Thanh toán',
@@ -579,6 +580,8 @@ return [
     'hourly' => 'Mỗi giờ',
     'daily' => 'Hàng ngày',
     'run_at' => 'Chạy lúc',
+    'business_id' => 'ID doanh nghiệp',
+    'location_id' => 'ID địa điểm',
     'last_run_at' => 'Lần chạy cuối',
     'next_run_at' => 'Lần chạy tiếp theo',
 

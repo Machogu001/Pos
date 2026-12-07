@@ -106,6 +106,7 @@ return [
 
     // Subscription actions
     'select_plan' => 'پلان غوره کړئ',
+    'select_plan_below' => 'د پیل لپاره لاندې یو پلان وټاکئ.',
     'choose_plan_text' => 'د لیست څخه خپل غوره پلان غوره کړئ.',
     'phone_number_format' => 'د تلیفون شمیره (254712345678 / 0712345678 / 0112345678)',
     'phone_number_example' => 'بڼه: 254712345678، 0712345678، یا 0112345678',
@@ -235,7 +236,7 @@ return [
     'canceled' => 'لغوه شو',
     
     // NEW TRANSLATIONS ADDED FOR THE ADMIN DASHBOARD
-    'updating' => '',
+    'updating' => 'د اوسمهالولو په حال کې...',
     'creating' => 'جوړول',
     'settings_updated_successfully' => 'ترتیبات په بریالیتوب سره تازه شول',
     'payment' => 'تادیه',
@@ -579,6 +580,8 @@ return [
     'hourly' => 'هره ساعته',
     'daily' => 'ورځني',
     'run_at' => 'پرمهال چلول',
+    'business_id' => 'د سوداګرۍ پېژندپاڼه',
+    'location_id' => 'د ځای پېژندپاڼه',
     'last_run_at' => 'وروستی چلول',
     'next_run_at' => 'راتلونکی چلول',
 

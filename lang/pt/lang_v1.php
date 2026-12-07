@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'default_direct_sale_unit' => 'Unidade padrão para adicionar venda',
+    'default_pos_sale_unit' => 'Unidade padrão para venda no POS',
+    'default_page_sale_unit_help' => 'Usada em novas linhas de venda quando disponível para o produto; caso contrário, usa-se a unidade de venda padrão existente.',
+    'some_error_in_input_field' => 'Entrada inválida. Verifique as informações inseridas e tente novamente.',
     'enable_editing_product_from_purchase' => 'Ativar a edição do preço do produto a partir da tela de compra',
     'sales_commission_agent' => 'Agente Comercial',
     'sales_commission_agents' => 'Agentes comerciais',

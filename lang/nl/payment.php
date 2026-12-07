@@ -106,6 +106,7 @@ return [
 
     // Subscription actions
     'select_plan' => 'Selecteer abonnement',
+    'select_plan_below' => 'Selecteer hieronder een abonnement om aan de slag te gaan.',
     'choose_plan_text' => 'Kies het abonnement van uw voorkeur uit de lijst.',
     'phone_number_format' => 'Telefoonnummer (254712345678 / 0712345678 / 0112345678)',
     'phone_number_example' => 'Formaat: 254712345678, 0712345678 of 0112345678',
@@ -235,7 +236,7 @@ return [
     'canceled' => 'Geannuleerd',
     
     // NEW TRANSLATIONS ADDED FOR THE ADMIN DASHBOARD
-    'updating' => '',
+    'updating' => 'Bezig met bijwerken...',
     'creating' => 'Aangemaakt',
     'settings_updated_successfully' => 'Instellingen bijgewerkt succesvol',
     'payment' => 'Betaling',
@@ -579,6 +580,8 @@ return [
     'hourly' => 'Elk uur',
     'daily' => 'Dagelijks',
     'run_at' => 'Uitvoeren om',
+    'business_id' => 'Bedrijfs-ID',
+    'location_id' => 'Locatie-ID',
     'last_run_at' => 'Laatste uitvoering',
     'next_run_at' => 'Volgende uitvoering',
 

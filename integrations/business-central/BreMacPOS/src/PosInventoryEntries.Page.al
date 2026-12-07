@@ -1,4 +1,4 @@
-page 50242 "BreMac POS Inventory Entries"
+page 50602 "BreMac POS Inventory Entries"
 {
     PageType = API;
     APIPublisher = 'bremac';

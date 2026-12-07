@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'default_direct_sale_unit' => 'Unité par défaut pour ajouter une vente',
+    'default_pos_sale_unit' => 'Unité par défaut pour une vente en caisse',
+    'default_page_sale_unit_help' => 'Utilisée pour les nouvelles lignes de vente si elle est disponible pour le produit ; sinon, l’unité de vente par défaut existante est utilisée.',
+    'some_error_in_input_field' => 'Saisie invalide. Vérifiez les informations saisies et réessayez.',
     'enable_editing_product_from_purchase' => "Activer l'édition du prix du produit à partir de l'écran d'achat",
     'sales_commission_agent' => 'Agent de la Commission des ventes',
     'sales_commission_agents' => 'Agents de la Commission',

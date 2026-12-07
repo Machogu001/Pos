@@ -1,4 +1,4 @@
-page 50244 "BreMac POS Item Units"
+page 50604 "BreMac POS Item Units"
 {
     PageType = API;
     APIPublisher = 'bremac';

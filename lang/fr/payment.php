@@ -106,6 +106,7 @@ return [
 
     // Subscription actions
     'select_plan' => 'Sélectionner le forfait',
+    'select_plan_below' => 'Sélectionnez un forfait ci-dessous pour commencer.',
     'choose_plan_text' => 'Choisissez votre forfait préféré dans la liste.',
     'phone_number_format' => 'Numéro de téléphone (254712345678 / 0712345678 / 0112345678)',
     'phone_number_example' => 'Format : 254712345678, 0712345678 ou 0112345678',
@@ -235,7 +236,7 @@ return [
     'canceled' => 'Annulé',
     
     // NEW TRANSLATIONS ADDED FOR THE ADMIN DASHBOARD
-    'updating' => '',
+    'updating' => 'Mise à jour...',
     'creating' => 'Création',
     'settings_updated_successfully' => 'Paramètres mis à jour avec succès',
     'payment' => 'Paiement',
@@ -579,6 +580,8 @@ return [
     'hourly' => 'Toutes les heures',
     'daily' => 'Quotidien',
     'run_at' => 'Exécuter à',
+    'business_id' => 'ID de l’entreprise',
+    'location_id' => 'ID de l’emplacement',
     'last_run_at' => 'Dernière exécution',
     'next_run_at' => 'Prochaine exécution',
 

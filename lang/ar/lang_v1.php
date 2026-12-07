@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'default_direct_sale_unit' => 'وحدة إضافة البيع الافتراضية',
+    'default_pos_sale_unit' => 'وحدة بيع نقطة البيع الافتراضية',
+    'default_page_sale_unit_help' => 'تُستخدم لبنود البيع الجديدة عند توفرها للمنتج؛ وإلا تُستخدم وحدة البيع الافتراضية الحالية.',
+    'some_error_in_input_field' => 'المدخلات غير صالحة. تحقق من المعلومات المدخلة وحاول مرة أخرى.',
     'enable_editing_product_from_purchase' => 'تمكين تعديل سعر المنتج من شاشة الشراء',
     'sales_commission_agent' => 'السماسرة',
     'sales_commission_agents' => 'السماسرة',

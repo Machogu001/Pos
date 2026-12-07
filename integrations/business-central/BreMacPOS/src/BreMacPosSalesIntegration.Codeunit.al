@@ -1,14 +1,22 @@
-codeunit 50243 "BreMac POS Sales Integration"
+codeunit 50603 "BreMac POS Sales Integration"
 {
     Permissions = tabledata Customer = R,
         tabledata "Custom Report Selection" = R,
+        tabledata "Default Dimension" = R,
+        tabledata "Cust. Ledger Entry" = RM,
+        tabledata "General Ledger Setup" = R,
         tabledata Item = R,
+        tabledata "Item Ledger Entry" = R,
         tabledata "Item Unit of Measure" = R,
         tabledata Location = R,
+        tabledata "No. Series" = R,
+        tabledata "No. Series Line" = RM,
         tabledata "Report Selections" = R,
+        tabledata "Reservation Entry" = RIMD,
         tabledata "Sales Header" = RIMD,
         tabledata "Sales Line" = RIMD,
         tabledata "Sales Invoice Header" = RM,
+        tabledata "Sales Shipment Header" = R,
         tabledata "Salesperson/Purchaser" = R;
 
     procedure PostSale(SaleJson: Text): Text
@@ -16,7 +24,7 @@ codeunit 50243 "BreMac POS Sales Integration"
         DraftNo: Code[20];
         ResponseJson: Text;
     begin
-        ExecutePostSale(SaleJson, DraftNo, ResponseJson);
+        ExecutePostSale(SaleJson, DraftNo, ResponseJson, false);
         exit(ResponseJson);
     end;
 
@@ -33,6 +41,210 @@ codeunit 50243 "BreMac POS Sales Integration"
     procedure PostSaleV4(SaleJson: Text): Text
     begin
         exit(PostSale(SaleJson));
+    end;
+
+    procedure PostSaleV5(SaleJson: Text): Text
+    var
+        DraftNo: Code[20];
+        ResponseJson: Text;
+    begin
+        ExecutePostSale(SaleJson, DraftNo, ResponseJson, true);
+        exit(ResponseJson);
+    end;
+
+    procedure GetLocationBranchDimension(LocationCode: Code[10]): Code[20]
+    var
+        GeneralLedgerSetup: Record "General Ledger Setup";
+        DefaultDimension: Record "Default Dimension";
+    begin
+        GeneralLedgerSetup.Get();
+        if GeneralLedgerSetup."Global Dimension 1 Code" = '' then
+            exit('');
+        if DefaultDimension.Get(Database::Location, LocationCode, GeneralLedgerSetup."Global Dimension 1 Code") then
+            exit(DefaultDimension."Dimension Value Code");
+        exit('');
+    end;
+
+    procedure ApplyConfirmedMpesaPaymentV2(PaymentJson: Text): Text
+    begin
+        exit(ApplyConfirmedMpesaPayment(PaymentJson));
+    end;
+
+    procedure ApplyConfirmedMpesaPayment(PaymentJson: Text): Text
+    var
+        Payload: JsonObject;
+        Result: JsonObject;
+        Invoice: Record "Sales Invoice Header";
+        InvoiceEntry: Record "Cust. Ledger Entry";
+        PaymentEntry: Record "Cust. Ledger Entry";
+        PaymentMethod: Record "Payment Method";
+        SourceCodeSetup: Record "Source Code Setup";
+        JournalLine: Record "Gen. Journal Line" temporary;
+        JournalPost: Codeunit "Gen. Jnl.-Post Line";
+        Receipt: Code[20];
+        MethodCode: Code[10];
+        Amount: Decimal;
+        ChangeAmount: Decimal;
+        ChangeMethodCode: Code[10];
+        AlreadyPosted: Boolean;
+        Response: Text;
+    begin
+        Payload.ReadFrom(PaymentJson);
+        FindPostedInvoiceById(GetRequiredText(Payload, 'invoiceId'), Invoice);
+        Invoice.TestField("Currency Code", '');
+        if StrLen(GetRequiredText(Payload, 'receiptNumber')) > MaxStrLen(Receipt) then
+            Error('The M-Pesa receipt number exceeds the BC document number length.');
+        Receipt := GetRequiredText(Payload, 'receiptNumber');
+        MethodCode := CopyStr(GetRequiredText(Payload, 'paymentMethodCode'), 1, MaxStrLen(MethodCode));
+        Amount := GetRequiredDecimal(Payload, 'amount');
+        if Amount <= 0 then
+            Error('The confirmed M-Pesa payment amount must be positive.');
+        ChangeAmount := GetOptionalDecimal(Payload, 'changeAmount');
+        if (ChangeAmount < 0) or (ChangeAmount > Amount) then
+            Error('Cash change must be between zero and the confirmed M-Pesa receipt amount.');
+        if ChangeAmount > 0 then begin
+            ChangeMethodCode := CopyStr(GetRequiredText(Payload, 'changePaymentMethodCode'), 1, MaxStrLen(ChangeMethodCode));
+            PaymentMethod.Get(ChangeMethodCode);
+            PaymentMethod.TestField("Bal. Account No.");
+        end;
+
+        PaymentEntry.LockTable();
+        PaymentEntry.SetRange("Document Type", PaymentEntry."Document Type"::Payment);
+        PaymentEntry.SetRange("Document No.", Receipt);
+        if PaymentEntry.FindFirst() then begin
+            AlreadyPosted := true;
+            if PaymentEntry.Count() <> 1 then
+                Error('M-Pesa receipt %1 has multiple BC payment entries. Reconcile it in BC before retrying.', Receipt);
+            PaymentEntry.TestField("Customer No.", Invoice."Bill-to Customer No.");
+            PaymentEntry.TestField("External Document No.", Invoice."No.");
+            PaymentEntry.TestField(Reversed, false);
+            PaymentEntry.CalcFields(Amount, "Remaining Amount");
+            if Round(PaymentEntry.Amount + Amount, 0.01) <> 0 then
+                Error('M-Pesa receipt %1 already exists with a different amount.', Receipt);
+            if Round(PaymentEntry."Remaining Amount", 0.01) <> 0 then
+                Error('M-Pesa receipt %1 is not fully applied. Reconcile it in BC before retrying.', Receipt);
+        end else begin
+            InvoiceEntry.SetRange("Customer No.", Invoice."Bill-to Customer No.");
+            InvoiceEntry.SetRange("Document Type", InvoiceEntry."Document Type"::Invoice);
+            InvoiceEntry.SetRange("Document No.", Invoice."No.");
+            InvoiceEntry.FindFirst();
+            InvoiceEntry.CalcFields("Remaining Amount");
+            if (Amount - ChangeAmount > 0) and
+                (not InvoiceEntry.Open or (Amount - ChangeAmount > Round(InvoiceEntry."Remaining Amount", 0.01))) then
+                Error('M-Pesa payment exceeds the remaining balance of invoice %1.', Invoice."No.");
+            PaymentMethod.Get(MethodCode);
+            PaymentMethod.TestField("Bal. Account No.");
+            SourceCodeSetup.Get();
+            JournalLine.Init();
+            JournalLine.Validate("Posting Date", GetRequiredDate(Payload, 'postingDate'));
+            JournalLine.Validate("Document Type", JournalLine."Document Type"::Payment);
+            JournalLine."Document No." := Receipt;
+            JournalLine."External Document No." := Invoice."No.";
+            JournalLine.Validate("Account Type", JournalLine."Account Type"::Customer);
+            JournalLine.Validate("Account No.", Invoice."Bill-to Customer No.");
+            JournalLine.Validate("Currency Code", '');
+            JournalLine.Validate("Payment Method Code", MethodCode);
+            case PaymentMethod."Bal. Account Type" of
+                PaymentMethod."Bal. Account Type"::"Bank Account":
+                    JournalLine.Validate("Bal. Account Type", JournalLine."Bal. Account Type"::"Bank Account");
+                PaymentMethod."Bal. Account Type"::"G/L Account":
+                    JournalLine.Validate("Bal. Account Type", JournalLine."Bal. Account Type"::"G/L Account");
+                else
+                    Error('The M-Pesa payment method must balance to a bank or G/L account.');
+            end;
+            JournalLine.Validate("Bal. Account No.", PaymentMethod."Bal. Account No.");
+            JournalLine.Validate(Amount, -Amount);
+            if Amount - ChangeAmount > 0 then begin
+                JournalLine.Validate("Applies-to Doc. Type", JournalLine."Applies-to Doc. Type"::Invoice);
+                JournalLine.Validate("Applies-to Doc. No.", Invoice."No.");
+                if ChangeAmount > 0 then begin
+                    InvoiceEntry.Get(InvoiceEntry."Entry No.");
+                    InvoiceEntry.CalcFields("Remaining Amount");
+                    InvoiceEntry.Validate("Amount to Apply", Amount - ChangeAmount);
+                    InvoiceEntry.Modify(true);
+                end;
+            end;
+            JournalLine.Validate("Shortcut Dimension 1 Code", Invoice."Shortcut Dimension 1 Code");
+            JournalLine.Validate("Shortcut Dimension 2 Code", Invoice."Shortcut Dimension 2 Code");
+            JournalLine."Dimension Set ID" := Invoice."Dimension Set ID";
+            JournalLine."Source Code" := SourceCodeSetup."General Journal";
+            JournalLine.Description := CopyStr('POS M-Pesa ' + Receipt, 1, MaxStrLen(JournalLine.Description));
+            JournalPost.RunWithCheck(JournalLine);
+        end;
+        VerifyOrPostMpesaCashRefund(Invoice, Receipt, ChangeAmount, ChangeMethodCode,
+            GetRequiredDate(Payload, 'postingDate'), AlreadyPosted);
+        Result.Add('success', true);
+        Result.Add('receiptNumber', Receipt);
+        Result.Add('invoiceNumber', Invoice."No.");
+        Result.WriteTo(Response);
+        exit(Response);
+    end;
+
+    local procedure VerifyOrPostMpesaCashRefund(Invoice: Record "Sales Invoice Header"; Receipt: Code[20]; ChangeAmount: Decimal; MethodCode: Code[10]; PostingDate: Date; AlreadyPosted: Boolean)
+    var
+        RefundEntry: Record "Cust. Ledger Entry";
+        PaymentEntry: Record "Cust. Ledger Entry";
+        PaymentMethod: Record "Payment Method";
+        SourceCodeSetup: Record "Source Code Setup";
+        JournalLine: Record "Gen. Journal Line" temporary;
+        JournalPost: Codeunit "Gen. Jnl.-Post Line";
+    begin
+        RefundEntry.SetRange("Document Type", RefundEntry."Document Type"::Refund);
+        RefundEntry.SetRange("Document No.", Receipt);
+        if RefundEntry.FindFirst() then begin
+            if RefundEntry.Count() <> 1 then
+                Error('M-Pesa receipt %1 has multiple cash refunds. Reconcile it in BC.', Receipt);
+            RefundEntry.TestField("Customer No.", Invoice."Bill-to Customer No.");
+            RefundEntry.TestField("External Document No.", Invoice."No.");
+            RefundEntry.TestField(Reversed, false);
+            RefundEntry.CalcFields(Amount, "Remaining Amount");
+            if (Round(RefundEntry.Amount - ChangeAmount, 0.01) <> 0) or (Round(RefundEntry."Remaining Amount", 0.01) <> 0) then
+                Error('The existing cash refund for M-Pesa receipt %1 does not match the applied change.', Receipt);
+            exit;
+        end;
+        if ChangeAmount = 0 then
+            exit;
+        if AlreadyPosted then
+            Error('M-Pesa receipt %1 is already posted without its expected cash refund. Reconcile it in BC.', Receipt);
+        PaymentEntry.SetRange("Document Type", PaymentEntry."Document Type"::Payment);
+        PaymentEntry.SetRange("Document No.", Receipt);
+        PaymentEntry.SetRange("Customer No.", Invoice."Bill-to Customer No.");
+        PaymentEntry.FindFirst();
+        PaymentEntry.CalcFields("Remaining Amount");
+        if Round(PaymentEntry."Remaining Amount" + ChangeAmount, 0.01) <> 0 then
+            Error('The unapplied M-Pesa receipt balance does not match the cash change. No refund was posted.');
+        PaymentMethod.Get(MethodCode);
+        PaymentMethod.TestField("Bal. Account No.");
+        SourceCodeSetup.Get();
+        JournalLine.Init();
+        JournalLine.Validate("Posting Date", PostingDate);
+        JournalLine.Validate("Document Type", JournalLine."Document Type"::Refund);
+        JournalLine."Document No." := Receipt;
+        JournalLine."External Document No." := Invoice."No.";
+        JournalLine.Validate("Account Type", JournalLine."Account Type"::Customer);
+        JournalLine.Validate("Account No.", Invoice."Bill-to Customer No.");
+        JournalLine.Validate("Payment Method Code", MethodCode);
+        case PaymentMethod."Bal. Account Type" of
+            PaymentMethod."Bal. Account Type"::"Bank Account":
+                JournalLine.Validate("Bal. Account Type", JournalLine."Bal. Account Type"::"Bank Account");
+            PaymentMethod."Bal. Account Type"::"G/L Account":
+                JournalLine.Validate("Bal. Account Type", JournalLine."Bal. Account Type"::"G/L Account");
+            else
+                Error('The cash change payment method must balance to a bank or G/L cash account.');
+        end;
+        JournalLine.Validate("Bal. Account No.", PaymentMethod."Bal. Account No.");
+        JournalLine.Validate(Amount, ChangeAmount);
+        JournalLine.Validate("Applies-to Doc. Type", JournalLine."Applies-to Doc. Type"::Payment);
+        JournalLine.Validate("Applies-to Doc. No.", Receipt);
+        JournalLine.Validate("Shortcut Dimension 1 Code", Invoice."Shortcut Dimension 1 Code");
+        JournalLine.Validate("Shortcut Dimension 2 Code", Invoice."Shortcut Dimension 2 Code");
+        JournalLine."Dimension Set ID" := Invoice."Dimension Set ID";
+        JournalLine."Source Code" := SourceCodeSetup."General Journal";
+        JournalLine.Description := CopyStr('POS M-Pesa cash change ' + Receipt, 1, MaxStrLen(JournalLine.Description));
+        JournalPost.RunWithCheck(JournalLine);
+        PaymentEntry.CalcFields("Remaining Amount");
+        if Round(PaymentEntry."Remaining Amount", 0.01) <> 0 then
+            Error('The M-Pesa cash refund was not fully applied.');
     end;
 
     procedure GetPostedInvoicePdf(InvoiceId: Text): Text
@@ -69,25 +281,21 @@ codeunit 50243 "BreMac POS Sales Integration"
     end;
 
     /// <summary>
-    /// Authorizes and registers a reprint of a posted sales invoice before
-    /// POS requests a fresh rendered PDF, so fields such as "No. Printed"
-    /// contain the newly assigned copy number. Raise an Error from the
-    /// OnBeforeAuthorizePostedInvoiceReprint
+    /// Authorizes a reprint before POS renders the report. The report's
+    /// standard "Sales Inv.-Printed" processing increments "No. Printed";
+    /// incrementing it here as well causes one copy number to be skipped.
+    /// Raise an Error from the OnBeforeAuthorizePostedInvoiceReprint
     /// subscriber (or from a "Sales Inv.-Printed" subscriber) to refuse the
     /// reprint; the POS then shows the error and prints nothing.
     /// </summary>
     procedure AuthorizePostedInvoiceReprint(InvoiceId: Text): Text
     var
         SalesInvoiceHeader: Record "Sales Invoice Header";
-        SalesInvPrinted: Codeunit "Sales Inv.-Printed";
         Response: JsonObject;
         ResponseText: Text;
     begin
         FindPostedInvoiceById(InvoiceId, SalesInvoiceHeader);
         OnBeforeAuthorizePostedInvoiceReprint(SalesInvoiceHeader);
-        // Registers the print exactly like the posted invoice Print action:
-        // increments "No. Printed" and runs the standard print subscribers.
-        SalesInvPrinted.Run(SalesInvoiceHeader);
         Response.Add('success', true);
         Response.Add('id', Format(SalesInvoiceHeader.SystemId));
         Response.Add('number', SalesInvoiceHeader."No.");
@@ -233,7 +441,7 @@ codeunit 50243 "BreMac POS Sales Integration"
             SalesInvoiceHeader."Bill-to Customer No.");
         if not TempBlob.HasValue() then
             Error('Business Central rendered an empty report PDF for posted invoice %1.', SalesInvoiceHeader."No.");
-        exit(BuildPdfResponse(SalesInvoiceHeader, TempBlob));
+        exit(BuildPdfResponse(SalesInvoiceHeader, TempBlob, 0));
     end;
 
     local procedure PostedInvoiceReportPdfResponse(SalesInvoiceHeader: Record "Sales Invoice Header"; ReportId: Integer): Text
@@ -250,10 +458,10 @@ codeunit 50243 "BreMac POS Sales Integration"
         Report.SaveAs(ReportId, '', ReportFormat::Pdf, PdfOutStream, InvoiceRecordRef);
         if not TempBlob.HasValue() then
             Error('Business Central rendered an empty PDF with report %1 for posted invoice %2.', ReportId, SalesInvoiceHeader."No.");
-        exit(BuildPdfResponse(SalesInvoiceHeader, TempBlob));
+        exit(BuildPdfResponse(SalesInvoiceHeader, TempBlob, ReportId));
     end;
 
-    local procedure BuildPdfResponse(SalesInvoiceHeader: Record "Sales Invoice Header"; var TempBlob: Codeunit "Temp Blob"): Text
+    local procedure BuildPdfResponse(SalesInvoiceHeader: Record "Sales Invoice Header"; var TempBlob: Codeunit "Temp Blob"; ReportId: Integer): Text
     var
         Base64Convert: Codeunit "Base64 Convert";
         PdfInStream: InStream;
@@ -264,12 +472,13 @@ codeunit 50243 "BreMac POS Sales Integration"
         Response.Add('success', true);
         Response.Add('id', Format(SalesInvoiceHeader.SystemId));
         Response.Add('number', SalesInvoiceHeader."No.");
+        Response.Add('reportId', ReportId);
         Response.Add('pdfBase64', Base64Convert.ToBase64(PdfInStream));
         Response.WriteTo(ResponseText);
         exit(ResponseText);
     end;
 
-    local procedure ExecutePostSale(SaleJson: Text; var DraftNo: Code[20]; var ResponseJson: Text)
+    local procedure ExecutePostSale(SaleJson: Text; var DraftNo: Code[20]; var ResponseJson: Text; UsePosLocation: Boolean)
     var
         Customer: Record Customer;
         Location: Record Location;
@@ -281,7 +490,10 @@ codeunit 50243 "BreMac POS Sales Integration"
         CustomerNumber: Code[20];
         ExternalDocumentNumber: Code[35];
         LocationCode: Code[10];
+        AllocateTracking: Boolean;
         BranchCode: Text;
+        BranchDimension: Code[20];
+        PosUserName: Text;
         PostingDate: Date;
         SalespersonCode: Code[20];
     begin
@@ -291,23 +503,33 @@ codeunit 50243 "BreMac POS Sales Integration"
         SalespersonCode := CopyStr(GetRequiredText(Payload, 'salespersonCode'), 1, MaxStrLen(SalespersonCode));
         LocationCode := CopyStr(GetRequiredText(Payload, 'locationCode'), 1, MaxStrLen(LocationCode));
         PostingDate := GetRequiredDate(Payload, 'postingDate');
+        AllocateTracking := GetOptionalBoolean(Payload, 'allocateItemTracking');
+        PosUserName := GetOptionalText(Payload, 'posUserName');
         Lines := GetRequiredArray(Payload, 'lines');
 
         Customer.Get(CustomerNumber);
         // The customer's assigned BC Location Code wins; the POS-mapped
         // location is only the fallback for customers without one.
-        if Customer."Location Code" <> '' then
+        if not UsePosLocation and (Customer."Location Code" <> '') then
             LocationCode := Customer."Location Code";
         Salesperson.Get(SalespersonCode);
         Salesperson.TestField(Blocked, false);
         Location.Get(LocationCode);
-        // The Branch Code goes hand in hand with the chosen location.
-        BranchCode := GetBranchCodeFromLocation(Location);
 
         if FindPostedInvoice(ExternalDocumentNumber, CustomerNumber, SalesInvoiceHeader) then begin
             ResponseJson := PostedInvoiceResponse(SalesInvoiceHeader);
             exit;
         end;
+
+        // The Branch Code goes hand in hand with the chosen location.
+        if UsePosLocation then begin
+            BranchDimension := Customer."Global Dimension 1 Code";
+            if BranchDimension = '' then
+                BranchDimension := GetLocationBranchDimension(LocationCode);
+            if BranchDimension = '' then
+                Error('Customer %1 and location %2 do not have a default branch dimension.', CustomerNumber, LocationCode);
+        end else
+            BranchCode := GetBranchCodeFromLocation(Location);
 
         DeleteExistingDraft(ExternalDocumentNumber, CustomerNumber);
         SalesHeader.Init();
@@ -321,18 +543,28 @@ codeunit 50243 "BreMac POS Sales Integration"
         SalesHeader.Validate("Salesperson Code", SalespersonCode);
         SalesHeader.Validate("Location Code", LocationCode);
         SalesHeader."Location Code" := LocationCode;
-        ApplyBranchCodeToHeader(SalesHeader, BranchCode);
+        // The POS cashier's name travels on "Your Reference" so every posted
+        // document links back to the user who made the sale.
+        if PosUserName <> '' then
+            SalesHeader.Validate("Your Reference", CopyStr(PosUserName, 1, MaxStrLen(SalesHeader."Your Reference")));
+        if UsePosLocation then
+            SalesHeader.Validate("Shortcut Dimension 1 Code", BranchDimension)
+        else
+            ApplyBranchCodeToHeader(SalesHeader, BranchCode);
         SalesHeader.Ship := true;
         SalesHeader.Invoice := true;
         SalesHeader.Modify(true);
         SalesHeader.Get(SalesHeader."Document Type"::Order, DraftNo);
         SalesHeader.TestField("Location Code", LocationCode);
 
-        InsertLines(SalesHeader, Lines, LocationCode, BranchCode);
+        InsertLines(SalesHeader, Lines, LocationCode, BranchCode, BranchDimension);
         SalesHeader.Get(SalesHeader."Document Type"::Order, DraftNo);
         SalesHeader."Location Code" := LocationCode;
         SalesHeader.Modify(false);
         SalesHeader.TestField("Location Code", LocationCode);
+        if AllocateTracking then
+            AllocateItemTracking(SalesHeader);
+        EnsurePostingNumbersAvailable(SalesHeader);
         SalesHeader.SendToPosting(Codeunit::"Sales-Post");
 
         if not FindPostedInvoice(ExternalDocumentNumber, CustomerNumber, SalesInvoiceHeader) then
@@ -342,7 +574,7 @@ codeunit 50243 "BreMac POS Sales Integration"
         DraftNo := '';
     end;
 
-    local procedure InsertLines(SalesHeader: Record "Sales Header"; Lines: JsonArray; LocationCode: Code[10]; BranchCode: Text)
+    local procedure InsertLines(SalesHeader: Record "Sales Header"; Lines: JsonArray; LocationCode: Code[10]; BranchCode: Text; BranchDimension: Code[20])
     var
         Item: Record Item;
         ItemUnitOfMeasure: Record "Item Unit of Measure";
@@ -395,6 +627,8 @@ codeunit 50243 "BreMac POS Sales Integration"
             SalesLine.Validate("No.", ItemNumber);
             SalesLine.Validate("Unit of Measure Code", UnitOfMeasureCode);
             SalesLine.Validate("Location Code", LocationCode);
+            if BranchDimension <> '' then
+                SalesLine.ValidateShortcutDimCode(1, BranchDimension);
             SalesLine.Validate(Quantity, Quantity);
             SalesLine.Validate("Unit Price", UnitPrice);
             if DiscountPercent <> 0 then
@@ -411,6 +645,220 @@ codeunit 50243 "BreMac POS Sales Integration"
         end;
     end;
 
+    /// <summary>
+    /// Allocates item tracking (lot/serial/package) for every tracked item on
+    /// the draft order before posting, mirroring the host environment's FEFO
+    /// allocation: open positive ledger entries with the earliest expiration
+    /// date are consumed first, then undated stock in entry order. Items
+    /// without an Item Tracking Code are left untouched, so untracked
+    /// environments post exactly as before.
+    /// </summary>
+    local procedure AllocateItemTracking(SalesHeader: Record "Sales Header")
+    var
+        Item: Record Item;
+        SalesLine: Record "Sales Line";
+    begin
+        SalesLine.SetRange("Document Type", SalesHeader."Document Type");
+        SalesLine.SetRange("Document No.", SalesHeader."No.");
+        SalesLine.SetRange(Type, SalesLine.Type::Item);
+        if not SalesLine.FindSet() then
+            exit;
+        repeat
+            if (SalesLine."No." <> '') and (SalesLine."Quantity (Base)" > 0) then begin
+                Item.Get(SalesLine."No.");
+                if Item."Item Tracking Code" <> '' then
+                    AllocateLineTracking(SalesLine);
+            end;
+        until SalesLine.Next() = 0;
+    end;
+
+    local procedure AllocateLineTracking(SalesLine: Record "Sales Line")
+    var
+        ReservationEntry: Record "Reservation Entry";
+        LastEntryNo: Integer;
+        RemainingQty: Decimal;
+    begin
+        ClearLineTracking(SalesLine);
+        // Serialize entry-number assignment so concurrent POS postings never
+        // collide on the same Reservation Entry number.
+        ReservationEntry.LockTable();
+        if ReservationEntry.FindLast() then
+            LastEntryNo := ReservationEntry."Entry No.";
+        RemainingQty := SalesLine."Quantity (Base)";
+        RemainingQty := AllocateFromLedger(SalesLine, RemainingQty, true, LastEntryNo);
+        if RemainingQty > 0 then
+            RemainingQty := AllocateFromLedger(SalesLine, RemainingQty, false, LastEntryNo);
+        if RemainingQty > 0 then
+            Error(
+                'Business Central could not allocate item tracking for item %1 at location %2: %3 of %4 units have no available tracked stock.',
+                SalesLine."No.", SalesLine."Location Code", RemainingQty, SalesLine."Quantity (Base)");
+    end;
+
+    local procedure AllocateFromLedger(SalesLine: Record "Sales Line"; RemainingQty: Decimal; RequireExpiration: Boolean; var LastEntryNo: Integer): Decimal
+    var
+        ItemLedgerEntry: Record "Item Ledger Entry";
+        TakeQty: Decimal;
+    begin
+        if RemainingQty <= 0 then
+            exit(RemainingQty);
+        ItemLedgerEntry.SetCurrentKey("Expiration Date", "Entry No.");
+        ItemLedgerEntry.SetAscending("Expiration Date", true);
+        ItemLedgerEntry.SetRange("Item No.", SalesLine."No.");
+        ItemLedgerEntry.SetRange("Location Code", SalesLine."Location Code");
+        ItemLedgerEntry.SetRange(Open, true);
+        ItemLedgerEntry.SetRange(Positive, true);
+        ItemLedgerEntry.SetFilter("Remaining Quantity", '>%1', 0);
+        if RequireExpiration then
+            ItemLedgerEntry.SetFilter("Expiration Date", '<>%1', 0D)
+        else
+            ItemLedgerEntry.SetRange("Expiration Date", 0D);
+        if not ItemLedgerEntry.FindSet() then
+            exit(RemainingQty);
+        repeat
+            TakeQty := ItemLedgerEntry."Remaining Quantity";
+            if TakeQty > RemainingQty then
+                TakeQty := RemainingQty;
+            if TakeQty > 0 then begin
+                InsertTrackingEntry(SalesLine, ItemLedgerEntry, TakeQty, LastEntryNo);
+                RemainingQty -= TakeQty;
+            end;
+        until (ItemLedgerEntry.Next() = 0) or (RemainingQty <= 0);
+        exit(RemainingQty);
+    end;
+
+    local procedure InsertTrackingEntry(SalesLine: Record "Sales Line"; ItemLedgerEntry: Record "Item Ledger Entry"; TakeQty: Decimal; var LastEntryNo: Integer)
+    var
+        ReservationEntry: Record "Reservation Entry";
+    begin
+        LastEntryNo += 1;
+        ReservationEntry.Init();
+        ReservationEntry."Entry No." := LastEntryNo;
+        ReservationEntry.Positive := false;
+        ReservationEntry."Item No." := SalesLine."No.";
+        ReservationEntry."Variant Code" := SalesLine."Variant Code";
+        ReservationEntry."Location Code" := SalesLine."Location Code";
+        ReservationEntry."Reservation Status" := ReservationEntry."Reservation Status"::Surplus;
+        ReservationEntry."Source Type" := Database::"Sales Line";
+        ReservationEntry."Source Subtype" := SalesLine."Document Type".AsInteger();
+        ReservationEntry."Source ID" := SalesLine."Document No.";
+        ReservationEntry."Source Ref. No." := SalesLine."Line No.";
+        ReservationEntry."Lot No." := ItemLedgerEntry."Lot No.";
+        ReservationEntry."Serial No." := ItemLedgerEntry."Serial No.";
+        ReservationEntry."Package No." := ItemLedgerEntry."Package No.";
+        ReservationEntry."Expiration Date" := ItemLedgerEntry."Expiration Date";
+        ReservationEntry."Created By" := CopyStr(UserId(), 1, MaxStrLen(ReservationEntry."Created By"));
+        ReservationEntry."Creation Date" := Today();
+        ReservationEntry."Shipment Date" := Today();
+        ReservationEntry."Qty. per Unit of Measure" := 1;
+        ReservationEntry.Quantity := -TakeQty;
+        ReservationEntry."Quantity (Base)" := -TakeQty;
+        ReservationEntry."Qty. to Handle (Base)" := -TakeQty;
+        ReservationEntry."Qty. to Invoice (Base)" := -TakeQty;
+        ReservationEntry."Item Tracking" := TrackingTypeFor(ReservationEntry);
+        ReservationEntry.Insert(true);
+    end;
+
+    local procedure TrackingTypeFor(ReservationEntry: Record "Reservation Entry"): Enum "Item Tracking Entry Type"
+    var
+        HasLot: Boolean;
+        HasPackage: Boolean;
+        HasSerial: Boolean;
+    begin
+        HasLot := ReservationEntry."Lot No." <> '';
+        HasSerial := ReservationEntry."Serial No." <> '';
+        HasPackage := ReservationEntry."Package No." <> '';
+        if HasLot and HasSerial and HasPackage then
+            exit(Enum::"Item Tracking Entry Type"::"Lot and Serial and Package No.");
+        if HasLot and HasSerial then
+            exit(Enum::"Item Tracking Entry Type"::"Lot and Serial No.");
+        if HasLot and HasPackage then
+            exit(Enum::"Item Tracking Entry Type"::"Lot and Package No.");
+        if HasSerial and HasPackage then
+            exit(Enum::"Item Tracking Entry Type"::"Serial and Package No.");
+        if HasLot then
+            exit(Enum::"Item Tracking Entry Type"::"Lot No.");
+        if HasSerial then
+            exit(Enum::"Item Tracking Entry Type"::"Serial No.");
+        if HasPackage then
+            exit(Enum::"Item Tracking Entry Type"::"Package No.");
+        exit(Enum::"Item Tracking Entry Type"::None);
+    end;
+
+    local procedure ClearLineTracking(SalesLine: Record "Sales Line")
+    var
+        ReservationEntry: Record "Reservation Entry";
+    begin
+        ReservationEntry.SetRange("Source Type", Database::"Sales Line");
+        ReservationEntry.SetRange("Source Subtype", SalesLine."Document Type".AsInteger());
+        ReservationEntry.SetRange("Source ID", SalesLine."Document No.");
+        ReservationEntry.SetRange("Source Ref. No.", SalesLine."Line No.");
+        if not ReservationEntry.IsEmpty() then
+            ReservationEntry.DeleteAll();
+    end;
+
+    /// <summary>
+    /// Posting fails when the next number of the posted-invoice or
+    /// posted-shipment series is already assigned to a record (typical after
+    /// a company restore). When the upcoming number collides, the series is
+    /// advanced past every used number so posting continues with the next
+    /// free one; collision-free series are left completely untouched.
+    /// </summary>
+    local procedure EnsurePostingNumbersAvailable(var SalesHeader: Record "Sales Header")
+    var
+        HeaderModified: Boolean;
+    begin
+        if EnsureFreePostedInvoiceNo(SalesHeader) then
+            HeaderModified := true;
+        if EnsureFreePostedShipmentNo(SalesHeader) then
+            HeaderModified := true;
+        if HeaderModified then
+            SalesHeader.Modify();
+    end;
+
+    local procedure EnsureFreePostedInvoiceNo(var SalesHeader: Record "Sales Header"): Boolean
+    var
+        SalesInvoiceHeader: Record "Sales Invoice Header";
+        NoSeries: Codeunit "No. Series";
+        CandidateNo: Code[20];
+        Attempts: Integer;
+    begin
+        if (SalesHeader."Posting No." <> '') or (SalesHeader."Posting No. Series" = '') then
+            exit(false);
+        CandidateNo := NoSeries.PeekNextNo(SalesHeader."Posting No. Series", SalesHeader."Posting Date");
+        if (CandidateNo = '') or (not SalesInvoiceHeader.Get(CandidateNo)) then
+            exit(false);
+        repeat
+            Attempts += 1;
+            if Attempts > 10000 then
+                Error('No free posted invoice number was found in number series %1; update the series in Business Central.', SalesHeader."Posting No. Series");
+            CandidateNo := NoSeries.GetNextNo(SalesHeader."Posting No. Series", SalesHeader."Posting Date");
+        until not SalesInvoiceHeader.Get(CandidateNo);
+        SalesHeader."Posting No." := CandidateNo;
+        exit(true);
+    end;
+
+    local procedure EnsureFreePostedShipmentNo(var SalesHeader: Record "Sales Header"): Boolean
+    var
+        SalesShipmentHeader: Record "Sales Shipment Header";
+        NoSeries: Codeunit "No. Series";
+        CandidateNo: Code[20];
+        Attempts: Integer;
+    begin
+        if (SalesHeader."Shipping No." <> '') or (SalesHeader."Shipping No. Series" = '') then
+            exit(false);
+        CandidateNo := NoSeries.PeekNextNo(SalesHeader."Shipping No. Series", SalesHeader."Posting Date");
+        if (CandidateNo = '') or (not SalesShipmentHeader.Get(CandidateNo)) then
+            exit(false);
+        repeat
+            Attempts += 1;
+            if Attempts > 10000 then
+                Error('No free posted shipment number was found in number series %1; update the series in Business Central.', SalesHeader."Shipping No. Series");
+            CandidateNo := NoSeries.GetNextNo(SalesHeader."Shipping No. Series", SalesHeader."Posting Date");
+        until not SalesShipmentHeader.Get(CandidateNo);
+        SalesHeader."Shipping No." := CandidateNo;
+        exit(true);
+    end;
+
     local procedure DeleteExistingDraft(ExternalDocumentNumber: Code[35]; CustomerNumber: Code[20])
     var
         SalesHeader: Record "Sales Header";
@@ -418,8 +866,17 @@ codeunit 50243 "BreMac POS Sales Integration"
         SalesHeader.SetRange("Document Type", SalesHeader."Document Type"::Order);
         SalesHeader.SetRange("External Document No.", ExternalDocumentNumber);
         SalesHeader.SetRange("Sell-to Customer No.", CustomerNumber);
-        if SalesHeader.FindFirst() then
+        if SalesHeader.FindFirst() then begin
+            // Deleting a draft that already carries posting numbers makes BC
+            // insert empty "avoid gap in No. Series" posted documents that
+            // copy the header fields. Blank the external reference first so
+            // those fillers can never be mistaken for the posted POS sale.
+            if (SalesHeader."Posting No." <> '') or (SalesHeader."Shipping No." <> '') then begin
+                SalesHeader."External Document No." := '';
+                SalesHeader.Modify();
+            end;
             SalesHeader.Delete(true);
+        end;
     end;
 
     local procedure FindPostedInvoice(ExternalDocumentNumber: Code[35]; CustomerNumber: Code[20]; var SalesInvoiceHeader: Record "Sales Invoice Header"): Boolean
@@ -427,6 +884,15 @@ codeunit 50243 "BreMac POS Sales Integration"
         SalesInvoiceHeader.Reset();
         SalesInvoiceHeader.SetRange("External Document No.", ExternalDocumentNumber);
         SalesInvoiceHeader.SetRange("Sell-to Customer No.", CustomerNumber);
+        if not SalesInvoiceHeader.FindSet() then
+            exit(false);
+        // Skip zero-amount gap-filler documents left behind by deleted
+        // drafts; the posted POS sale always carries its amount.
+        repeat
+            SalesInvoiceHeader.CalcFields("Amount Including VAT");
+            if SalesInvoiceHeader."Amount Including VAT" <> 0 then
+                exit(true);
+        until SalesInvoiceHeader.Next() = 0;
         exit(SalesInvoiceHeader.FindFirst());
     end;
 
@@ -492,6 +958,17 @@ codeunit 50243 "BreMac POS Sales Integration"
         if not ObjectValue.Get(PropertyName, Token) then
             exit(0);
         exit(Token.AsValue().AsDecimal());
+    end;
+
+    local procedure GetOptionalBoolean(ObjectValue: JsonObject; PropertyName: Text): Boolean
+    var
+        Token: JsonToken;
+    begin
+        if not ObjectValue.Get(PropertyName, Token) then
+            exit(false);
+        if Token.AsValue().IsNull() then
+            exit(false);
+        exit(Token.AsValue().AsBoolean());
     end;
 
     local procedure GetRequiredArray(ObjectValue: JsonObject; PropertyName: Text): JsonArray

@@ -79,7 +79,8 @@ class SellController extends Controller
     {
         $is_admin = $this->businessUtil->is_admin(auth()->user());
 
-        if (! $is_admin && ! auth()->user()->hasAnyPermission(['sell.view', 'sell.create', 'direct_sell.access', 'direct_sell.view', 'view_own_sell_only', 'view_commission_agent_sell', 'access_shipping', 'access_own_shipping', 'access_commission_agent_shipping', 'so.view_all', 'so.view_own'])) {
+        if (! $is_admin && ! (request()->suspended && auth()->user()->isPosSupervisor())
+            && ! auth()->user()->hasAnyPermission(['sell.view', 'sell.create', 'direct_sell.access', 'direct_sell.view', 'view_own_sell_only', 'view_commission_agent_sell', 'access_shipping', 'access_own_shipping', 'access_commission_agent_shipping', 'so.view_all', 'so.view_own'])) {
             abort(403, 'Unauthorized action.');
         }
 
@@ -98,6 +99,7 @@ class SellController extends Controller
             $sale_type = ! empty(request()->input('sale_type')) ? request()->input('sale_type') : 'sell';
 
             $sells = $this->transactionUtil->getListSells($business_id, $sale_type);
+            $sells->addSelect('transactions.is_suspend', 'transactions.location_id');
             $sells->addSelect([
                 'business_central_invoice_available' => BusinessCentralMapping::selectRaw('1')
                     ->whereColumn('business_central_mappings.local_id', 'transactions.id')
@@ -117,6 +119,13 @@ class SellController extends Controller
             if ($permitted_locations != 'all') {
                 $sells->whereIn('transactions.location_id', $permitted_locations);
             }
+            if (! $is_admin && ! auth()->user()->isPosSupervisor()) {
+                $sells->where(function ($query) {
+                    $query->where('transactions.is_suspend', 0)
+                        ->orWhereNull('transactions.is_suspend')
+                        ->orWhere('transactions.created_by', request()->session()->get('user.id'));
+                });
+            }
 
             //Add condition for created_by,used in sales representative sales report
             if (request()->has('created_by')) {
@@ -127,7 +136,8 @@ class SellController extends Controller
             }
 
             $partial_permissions = ['view_own_sell_only', 'view_commission_agent_sell', 'access_own_shipping', 'access_commission_agent_shipping'];
-            if (! auth()->user()->can('direct_sell.view')) {
+            if (! auth()->user()->can('direct_sell.view')
+                && ! (request()->suspended && ($is_admin || auth()->user()->isPosSupervisor()))) {
                 $sells->where(function ($q) {
                     if (auth()->user()->hasAnyPermission(['view_own_sell_only', 'access_own_shipping'])) {
                         $q->where('transactions.created_by', request()->session()->get('user.id'));
@@ -149,7 +159,7 @@ class SellController extends Controller
                 }
             }
 
-            if (! $is_admin && ! $only_shipments && $sale_type != 'sales_order') {
+            if (! $is_admin && ! request()->suspended && ! $only_shipments && $sale_type != 'sales_order') {
                 $payment_status_arr = [];
                 if (auth()->user()->can('view_paid_sells_only')) {
                     $payment_status_arr[] = 'paid';
@@ -314,6 +324,9 @@ class SellController extends Controller
             $sells->groupBy('transactions.id');
 
             if (! empty(request()->suspended)) {
+                if (! $is_admin && ! auth()->user()->isPosSupervisor()) {
+                    $sells->where('transactions.created_by', request()->session()->get('user.id'));
+                }
                 $transaction_sub_type = request()->get('transaction_sub_type');
                 if (! empty($transaction_sub_type)) {
                     $sells->where('transactions.sub_type', $transaction_sub_type);
@@ -333,10 +346,12 @@ class SellController extends Controller
 
                 $sales = $sells->where('transactions.is_suspend', 1)
                             ->with($with)
-                            ->addSelect('transactions.is_suspend', 'transactions.res_table_id', 'transactions.res_waiter_id', 'transactions.additional_notes')
+                            ->addSelect('transactions.is_suspend', 'transactions.business_id', 'transactions.location_id',
+                                'transactions.created_by', 'transactions.res_table_id', 'transactions.res_waiter_id', 'transactions.additional_notes')
                             ->get();
 
-                return view('sale_pos.partials.suspended_sales_modal')->with(compact('sales', 'is_tables_enabled', 'is_service_staff_enabled', 'transaction_sub_type'));
+                $supervisor_required = \App\Business::findOrFail($business_id)->requiresPosSupervisor();
+                return view('sale_pos.partials.suspended_sales_modal')->with(compact('sales', 'is_tables_enabled', 'is_service_staff_enabled', 'transaction_sub_type', 'supervisor_required'));
             }
 
             $with[] = 'payment_lines';
@@ -358,6 +373,7 @@ class SellController extends Controller
                 $sells->addSelect('transactions.is_recurring', 'transactions.recur_parent_id');
             }
             $sales_order_statuses = Transaction::sales_order_statuses();
+            $supervisor_required = \App\Business::findOrFail($business_id)->requiresPosSupervisor();
             $datatable = Datatables::of($sells)
                 ->orderColumn('payment_methods', function ($query, $order) {
                     $direction = strtolower((string) $order) === 'asc' ? 'asc' : 'desc';
@@ -369,7 +385,7 @@ class SellController extends Controller
                 })
                 ->addColumn(
                     'action',
-                    function ($row) use ($only_shipments, $is_admin, $sale_type) {
+                    function ($row) use ($only_shipments, $is_admin, $sale_type, $supervisor_required) {
                         $html = '<div class="btn-group">
                                     <button type="button" class="tw-dw-btn tw-dw-btn-xs tw-dw-btn-outline  tw-dw-btn-info tw-w-max dropdown-toggle" 
                                         data-toggle="dropdown" aria-expanded="false">'.
@@ -397,7 +413,10 @@ class SellController extends Controller
                                 }
                             }
 
-                            $delete_link = '<li><a href="'.action([\App\Http\Controllers\SellPosController::class, 'destroy'], [$row->id]).'" class="delete-sale"><i class="fas fa-trash"></i> '.__('messages.delete').'</a></li>';
+                            $suspended_attributes = $row->is_suspend
+                                ? ' is_suspended" data-sale-id="'.(int) $row->id.'" data-location-id="'.(int) $row->location_id.'" data-supervisor-required="'.(int) $supervisor_required
+                                : '';
+                            $delete_link = '<li><a href="'.action([\App\Http\Controllers\SellPosController::class, 'destroy'], [$row->id]).'" class="delete-sale'.$suspended_attributes.'"><i class="fas fa-trash"></i> '.__('messages.delete').'</a></li>';
                             if ($row->is_direct_sale == 0) {
                                 if (auth()->user()->can('sell.delete')) {
                                     $html .= $delete_link;
@@ -458,7 +477,7 @@ class SellController extends Controller
                                 if (auth()->user()->can('sell.payments') ||
                                     auth()->user()->can('edit_sell_payment') ||
                                     auth()->user()->can('delete_sell_payment')) {
-                                    if ($row->payment_status != 'paid') {
+                                    if ($row->payment_status != 'paid' && ! $row->usesBusinessCentralPayments()) {
                                         $html .= '<li><a href="'.action([\App\Http\Controllers\TransactionPaymentController::class, 'addPayment'], [$row->id]).'" class="add_payment_modal"><i class="fas fa-money-bill-alt"></i> '.__('purchase.add_payment').'</a></li>';
                                     }
 
@@ -517,7 +536,9 @@ class SellController extends Controller
                 ->editColumn(
                     'payment_status',
                     function ($row) {
-                        $payment_status = Transaction::getPaymentStatus($row);
+                        $payment_status = $row->usesBusinessCentralPayments()
+                            ? $row->businessCentralPaymentStatus()
+                            : Transaction::getPaymentStatus($row);
 
                         return (string) view('sell.partials.payment_status', ['payment_status' => $payment_status, 'id' => $row->id]);
                     }
@@ -527,7 +548,9 @@ class SellController extends Controller
                     '<span class="service-type-label" data-orig-value="{{$types_of_service_name}}" data-status-name="{{$types_of_service_name}}">{{$types_of_service_name}}</span>'
                 )
                 ->addColumn('total_remaining', function ($row) {
-                    $total_remaining = $row->final_total - $row->total_paid;
+                    $total_remaining = $row->usesBusinessCentralPayments()
+                        ? ($row->bc_invoice_remaining_amount ?? $row->final_total)
+                        : $row->final_total - $row->total_paid;
                     $total_remaining_html = '<span class="payment_due" data-orig-value="'.$total_remaining.'">'.$this->transactionUtil->num_f($total_remaining, true).'</span>';
 
                     return $total_remaining_html;
@@ -651,8 +674,9 @@ class SellController extends Controller
         $payment_types = $this->transactionUtil->payment_types(null, true, $business_id);
 
 
+        $pos_settings = ['require_pos_supervisor' => \App\Business::findOrFail($business_id)->requiresPosSupervisor()];
         return view('sell.index')
-        ->with(compact('business_locations', 'customers', 'is_woocommerce', 'sales_representative', 'is_cmsn_agent_enabled', 'commission_agents', 'service_staffs', 'is_tables_enabled', 'is_service_staff_enabled', 'is_types_service_enabled', 'shipping_statuses', 'sources', 'payment_types'));
+        ->with(compact('business_locations', 'customers', 'is_woocommerce', 'sales_representative', 'is_cmsn_agent_enabled', 'commission_agents', 'service_staffs', 'is_tables_enabled', 'is_service_staff_enabled', 'is_types_service_enabled', 'shipping_statuses', 'sources', 'payment_types', 'pos_settings'));
     }
 
     /**
@@ -682,6 +706,13 @@ class SellController extends Controller
         } elseif (! $this->moduleUtil->isQuotaAvailable('invoices', $business_id)) {
             return $this->moduleUtil->quotaExpiredResponse('invoices', $business_id, action([\App\Http\Controllers\SellController::class, 'index']));
         }
+
+        $bcService = app(BusinessCentralSyncService::class);
+        $bc_inline_entry = $bcService->enabledFor((int) $business_id);
+        $bc_branch_routing = $bcService->routesCustomerLocationsFor((int) $business_id);
+        $bc_branch_locations = $bc_branch_routing
+            ? $bcService->saleLocationOptions((int) $business_id, auth()->user()->permitted_locations())
+            : [];
 
         $walk_in_customer = $this->contactUtil->getWalkInCustomer($business_id);
 
@@ -775,9 +806,6 @@ class SellController extends Controller
 
         $change_return = $this->dummyPaymentLine;
 
-        //Business Central style inline item entry on the items table
-        $bc_inline_entry = app(BusinessCentralSyncService::class)->enabledFor((int) $business_id);
-
         //Data for the BC-style General section
         $bc_salesperson_code = null;
         $bc_location_codes = [];
@@ -820,7 +848,9 @@ class SellController extends Controller
                 'change_return',
                 'bc_inline_entry',
                 'bc_salesperson_code',
-                'bc_location_codes'
+                'bc_location_codes',
+                'bc_branch_routing',
+                'bc_branch_locations'
             ));
     }
 
@@ -867,6 +897,9 @@ class SellController extends Controller
         }
 
         $sell = $query->firstOrFail();
+        if ($sell->is_suspend && ! $user->canAccessSuspendedSale($sell)) {
+            abort(403, 'Unauthorized action.');
+        }
         $business_id = $sell->business_id;
         $taxes = TaxRate::where('business_id', $business_id)
                             ->pluck('name', 'id');
@@ -1271,8 +1304,12 @@ class SellController extends Controller
         //Added check because $users is of no use if enable_contact_assign if false
         $users = config('constants.enable_contact_assign') ? User::forDropdown($business_id, false, false, false, true) : [];
 
+        $bcService = app(BusinessCentralSyncService::class);
+        $bc_edit_location_code = $bcService->routesCustomerLocationsFor((int) $business_id)
+            ? ($transaction->bc_sale_location_code ?: $bcService->mappedSaleLocationCode((int) $business_id, (int) $transaction->location_id) ?: '')
+            : null;
         return view('sell.edit')
-            ->with(compact('business_details', 'taxes', 'sell_details', 'transaction', 'commission_agent', 'types', 'customer_groups', 'pos_settings', 'waiters', 'invoice_schemes', 'default_invoice_schemes', 'redeem_details', 'edit_discount', 'edit_price', 'shipping_statuses', 'warranties', 'statuses', 'sales_orders', 'payment_types', 'accounts', 'payment_lines', 'change_return', 'is_order_request_enabled', 'customer_due', 'users'));
+            ->with(compact('business_details', 'taxes', 'sell_details', 'transaction', 'commission_agent', 'types', 'customer_groups', 'pos_settings', 'waiters', 'invoice_schemes', 'default_invoice_schemes', 'redeem_details', 'edit_discount', 'edit_price', 'shipping_statuses', 'warranties', 'statuses', 'sales_orders', 'payment_types', 'accounts', 'payment_lines', 'change_return', 'is_order_request_enabled', 'customer_due', 'users', 'bc_edit_location_code'));
     }
 
     /**

@@ -2345,7 +2345,7 @@ class ProductUtil extends Util
         }
 
         //Include search
-        if (! empty($search_term)) {
+        if (! empty($search_term) || ($search_term === '0' && $search_type === 'exact' && in_array('bc_barcode', $search_fields))) {
 
             //Search with like condition
             if ($search_type == 'like') {
@@ -2360,6 +2360,10 @@ class ProductUtil extends Util
 
                     if (in_array('sub_sku', $search_fields)) {
                         $query->orWhere('sub_sku', 'like', '%'.$search_term.'%');
+                    }
+
+                    if (in_array('bc_barcode', $search_fields)) {
+                        $query->orWhere('products.bc_barcode', 'like', '%'.$search_term.'%');
                     }
 
                     if (in_array('lot', $search_fields)) {
@@ -2394,6 +2398,10 @@ class ProductUtil extends Util
 
                     if (in_array('sub_sku', $search_fields)) {
                         $query->orWhere('sub_sku', $search_term);
+                    }
+
+                    if (in_array('bc_barcode', $search_fields)) {
+                        $query->orWhere('products.bc_barcode', $search_term);
                     }
 
                     if (in_array('lot', $search_fields)) {

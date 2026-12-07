@@ -2295,61 +2295,33 @@ class Util
      */
     public function giveLocationPermissions($user, $request)
     {
-        $permitted_locations = $user->permitted_locations();
-        $permissions = $request->input('access_all_locations');
-        $location_permissions = $request->input('location_permissions');
-        $revoked_permissions = [];
-
-        //during api call if access_all_locations = 1 then generate location permissions
-        if (($permissions != 'access_all_locations') && $permissions == 1) {
-            $permissions = 'access_all_locations';
-            $location_ids = $request->input('location_permissions');
-            $location_permissions = [];
-            if (! empty($location_ids)) {
-                foreach ($location_ids as $location_id) {
-                    $location_permissions[] = 'location.'.$location_id;
-                }
-            }
+        $all = in_array($request->input('access_all_locations'), ['access_all_locations', 1, '1'], true);
+        $selected = $request->input('location_permissions', []);
+        if (! is_array($selected)) {
+            throw new \InvalidArgumentException('Invalid location permissions.');
         }
 
-        //If not access all location then revoke permission
-        if ($permitted_locations == 'all' && $permissions != 'access_all_locations') {
-            $user->revokePermissionTo('access_all_locations');
+        $valid = BusinessLocation::where('business_id', $user->business_id)
+            ->pluck('id')->map(fn ($id) => 'location.'.$id)->all();
+        if (! $all && array_diff($selected, $valid)) {
+            throw new \InvalidArgumentException('Invalid location permissions for this business.');
         }
 
-        //Include location permissions
-        if (empty($permissions) && ! empty($location_permissions)) {
-            $permissions = [];
-            foreach ($location_permissions as $location_permission) {
-                $permissions[] = $location_permission;
-            }
-
-            if (is_array($permitted_locations)) {
-                foreach ($permitted_locations as $key => $value) {
-                    if (! in_array('location.'.$value, $permissions)) {
-                        $revoked_permissions[] = 'location.'.$value;
-                    }
-                }
-            }
+        $previous = $user->permissions()
+            ->where(function ($query) {
+                $query->where('name', 'access_all_locations')->orWhere('name', 'like', 'location.%');
+            })->get();
+        if ($previous->isNotEmpty()) {
+            $user->revokePermissionTo($previous);
+        }
+        if ($all) {
+            $user->givePermissionTo('access_all_locations');
+        } elseif ($selected) {
+            $user->givePermissionTo($selected);
         }
 
-        if (! empty($revoked_permissions)) {
-            $user->revokePermissionTo($revoked_permissions);
-        }
-
-        if (! empty($permissions)) {
-            $user->givePermissionTo($permissions);
-        } else {
-            //if no location permission given revoke previous permissions
-            if (! empty($permitted_locations)) {
-                $revoked_permissions = [];
-                foreach ($permitted_locations as $key => $value) {
-                    $revoke_permissions[] = 'location.'.$value;
-                }
-
-                $user->revokePermissionTo($revoke_permissions);
-            }
-        }
+        $user->location_access_restricted = ! $all;
+        $user->save();
     }
 
 
