@@ -44,7 +44,7 @@ return [
     'purchase.update' => 'Edit purchase & Stock Adjustment',
     'purchase.delete' => 'Delete purchase & Stock Adjustment',
 
-    'sell.view' => 'View POS sell',
+    'sell.view' => 'View all sales, including POS sales',
     'sell.create' => 'Add POS sell',
     'sell.update' => 'Edit POS sell',
     'sell.delete' => 'Delete POS sell',

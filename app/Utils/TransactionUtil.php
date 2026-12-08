@@ -5873,12 +5873,6 @@ protected function mapPurchaseSellForStocktakeReduction($business_id, $sell_line
                 ->leftJoin(
                     'transactions AS SR',
                     'transactions.id',
-                    'transactions.business_id',
-                    'transactions.sub_type',
-                    'transactions.bc_invoice_amount',
-                    'transactions.bc_invoice_remaining_amount',
-                    'transactions.bc_invoice_open',
-                    'transactions.bc_invoice_payment_synced_at',
                     '=',
                     'SR.return_parent_id'
                 )
@@ -5892,6 +5886,12 @@ protected function mapPurchaseSellForStocktakeReduction($business_id, $sell_line
                 ->where('transactions.type', $sale_type)
                 ->select(
                     'transactions.id',
+                    'transactions.business_id',
+                    'transactions.sub_type',
+                    'transactions.bc_invoice_amount',
+                    'transactions.bc_invoice_remaining_amount',
+                    'transactions.bc_invoice_open',
+                    'transactions.bc_invoice_payment_synced_at',
                     'transactions.transaction_date',
                     'transactions.type',
                     'transactions.is_direct_sale',

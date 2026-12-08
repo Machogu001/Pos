@@ -395,6 +395,122 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             ->assertOk()->assertSee('OTHER-SUSPENDED');
     }
 
+    public function test_sales_list_joins_returns_by_parent_and_selects_bc_invoice_fields(): void
+    {
+        $business = $this->configureIntegration();
+        $query = app(\App\Utils\TransactionUtil::class)->getListSells($business->id)->toBase();
+        $join = collect($query->joins)->first(fn ($join) => $join->table === 'transactions AS SR');
+        $this->assertSame('transactions.id', $join->wheres[0]['first']);
+        $this->assertSame('=', $join->wheres[0]['operator']);
+        $this->assertSame('SR.return_parent_id', $join->wheres[0]['second']);
+        $this->assertContains('transactions.bc_invoice_amount', $query->columns);
+        $this->assertContains('transactions.business_id', $query->columns);
+    }
+
+    public function test_all_sales_permission_and_admin_can_see_other_users_pos_and_direct_sales(): void
+    {
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $own = $makeSale('OWN-SALE-VISIBILITY');
+        $pos = $makeSale('OTHER-POS-VISIBILITY');
+        $direct = $makeSale('OTHER-DIRECT-VISIBILITY');
+        $suspended = $makeSale('OTHER-SUSPENDED-VISIBILITY');
+        $otherUser = User::factory()->create(['business_id' => $business->id]);
+        $cashier = User::findOrFail($business->owner_id);
+        $pos->update(['created_by' => $otherUser->id, 'is_direct_sale' => 0]);
+        $direct->update(['created_by' => $otherUser->id, 'is_direct_sale' => 1]);
+        $suspended->update(['created_by' => $otherUser->id, 'is_direct_sale' => 0, 'is_suspend' => 1]);
+        $otherLocation = DB::table('business_locations')->where('id', $own->location_id)->first();
+        $otherLocation = (array) $otherLocation;
+        unset($otherLocation['id']);
+        $otherLocation['name'] = 'Restricted';
+        $otherLocationId = DB::table('business_locations')->insertGetId($otherLocation);
+        $restricted = $makeSale('OTHER-LOCATION-VISIBILITY');
+        $restricted->update(['created_by' => $otherUser->id, 'location_id' => $otherLocationId]);
+        $otherBusiness = $business->replicate();
+        $otherBusiness->name = 'Separate business';
+        $otherBusiness->save();
+        $foreign = $makeSale('OTHER-BUSINESS-VISIBILITY');
+        $foreign->update(['business_id' => $otherBusiness->id, 'created_by' => $otherUser->id]);
+        foreach (['view_own_sell_only', 'location.'.$own->location_id] as $permission) {
+            $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($permission));
+        }
+        $util = \Mockery::mock(\App\Utils\TransactionUtil::class)->makePartial();
+        $util->shouldReceive('isModuleEnabled')->andReturn(false);
+        $util->shouldReceive('getListSells')->andReturnUsing(function ($businessId) {
+            return Transaction::leftJoin('contacts', 'transactions.contact_id', '=', 'contacts.id')
+                ->where('transactions.business_id', $businessId)->where('transactions.type', 'sell')
+                ->select('transactions.id', 'transactions.invoice_no', 'transactions.invoice_no as invoice_no_text',
+                    'transactions.transaction_date', 'transactions.final_total', 'transactions.type', 'contacts.name');
+        });
+        $this->app->instance(\App\Utils\TransactionUtil::class, $util);
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class)->makePartial();
+        $module->shouldReceive('isModuleInstalled')->andReturn(false);
+        $module->shouldReceive('isModuleEnabled')->andReturn(false);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+        \Illuminate\Support\Facades\Route::middleware('web')->get('/test-all-sales-list', [\App\Http\Controllers\SellController::class, 'index']);
+        $session = ['user.business_id' => $business->id, 'user.id' => $cashier->id];
+        $url = 'http://localhost/test-all-sales-list';
+        $headers = ['X-Requested-With' => 'XMLHttpRequest'];
+        $this->actingAs($cashier)->withSession($session)->get($url, $headers)
+            ->assertOk()->assertSee('OWN-SALE-VISIBILITY')->assertDontSee('OTHER-POS-VISIBILITY')->assertDontSee('OTHER-DIRECT-VISIBILITY');
+        $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('sell.view'));
+        $this->actingAs($cashier->fresh())->withSession($session)->get($url, $headers)
+            ->assertOk()->assertSee('OTHER-POS-VISIBILITY')->assertSee('OTHER-DIRECT-VISIBILITY')
+            ->assertDontSee('OTHER-SUSPENDED-VISIBILITY')->assertDontSee('OTHER-LOCATION-VISIBILITY')->assertDontSee('OTHER-BUSINESS-VISIBILITY');
+        $cashier->revokePermissionTo('sell.view');
+        $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('direct_sell.view'));
+        $this->actingAs($cashier->fresh())->withSession($session)->get($url, $headers)
+            ->assertOk()->assertSee('OTHER-POS-VISIBILITY')->assertSee('OTHER-DIRECT-VISIBILITY')->assertDontSee('OTHER-LOCATION-VISIBILITY');
+        $cashier->revokePermissionTo('direct_sell.view');
+        $cashier->assignRole(\Spatie\Permission\Models\Role::create(['name' => 'Admin#'.$business->id, 'guard_name' => 'web']));
+        $this->actingAs($cashier->fresh())->withSession($session)->get($url, $headers)
+            ->assertOk()->assertSee('OTHER-POS-VISIBILITY')->assertSee('OTHER-DIRECT-VISIBILITY')->assertSee('OTHER-LOCATION-VISIBILITY')->assertDontSee('OTHER-BUSINESS-VISIBILITY');
+    }
+
+    public function test_recent_completed_pos_sales_respect_all_sales_permission_and_location_access(): void
+    {
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $own = $makeSale('RECENT-OWN');
+        $other = $makeSale('RECENT-OTHER');
+        $suspended = $makeSale('RECENT-SUSPENDED');
+        $draft = $makeSale('RECENT-DRAFT');
+        $otherUser = User::factory()->create(['business_id' => $business->id]);
+        $cashier = User::findOrFail($business->owner_id);
+        $own->update(['is_direct_sale' => 0]);
+        $other->update(['is_direct_sale' => 0, 'created_by' => $otherUser->id]);
+        $suspended->update(['is_direct_sale' => 0, 'created_by' => $otherUser->id, 'is_suspend' => 1]);
+        $draft->update(['is_direct_sale' => 0, 'created_by' => $otherUser->id, 'status' => 'draft']);
+        $location = (array) DB::table('business_locations')->where('id', $own->location_id)->first();
+        unset($location['id']);
+        $location['name'] = 'Restricted recent';
+        $restrictedLocation = DB::table('business_locations')->insertGetId($location);
+        $restricted = $makeSale('RECENT-RESTRICTED');
+        $restricted->update(['is_direct_sale' => 0, 'created_by' => $otherUser->id, 'location_id' => $restrictedLocation]);
+        $other->update(['payment_status' => 'due']);
+        foreach (['sell.create', 'location.'.$own->location_id] as $permission) {
+            $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($permission));
+        }
+        \Illuminate\Support\Facades\Route::middleware('web')->get('/test-recent-sales', [\App\Http\Controllers\SellPosController::class, 'getRecentTransactions']);
+        $session = ['user.business_id' => $business->id, 'user.id' => $cashier->id];
+        $url = 'http://localhost/test-recent-sales?status=final';
+        $this->actingAs($cashier)->withSession($session)->get($url)->assertOk()->assertSee('RECENT-OWN')->assertDontSee('RECENT-OTHER');
+        $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('sell.view'));
+        $this->actingAs($cashier->fresh())->withSession($session)->get($url)
+            ->assertOk()->assertSee('RECENT-OWN')->assertSee('RECENT-OTHER')->assertDontSee('RECENT-SUSPENDED')->assertDontSee('RECENT-RESTRICTED');
+        $this->get('http://localhost/test-recent-sales?status=draft')->assertOk()->assertDontSee('RECENT-DRAFT');
+        $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('view_paid_sells_only'));
+        $this->actingAs($cashier->fresh())->withSession($session)->get($url)->assertOk()->assertDontSee('RECENT-OTHER');
+        $cashier->revokePermissionTo('view_paid_sells_only');
+        $cashier->revokePermissionTo('sell.view');
+        $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('direct_sell.view'));
+        $this->actingAs($cashier->fresh())->withSession($session)->get($url)->assertOk()->assertSee('RECENT-OTHER');
+        $cashier->revokePermissionTo('direct_sell.view');
+        $cashier->assignRole(\Spatie\Permission\Models\Role::create(['name' => 'Admin#'.$business->id, 'guard_name' => 'web']));
+        $this->actingAs($cashier->fresh())->withSession($session)->get($url)->assertOk()->assertSee('RECENT-OTHER')->assertSee('RECENT-RESTRICTED');
+    }
+
     public function test_saved_pos_line_cannot_be_removed_without_a_matching_supervisor_approval(): void
     {
         $business = $this->configureIntegration();

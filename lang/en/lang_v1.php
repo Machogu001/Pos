@@ -1449,7 +1449,7 @@ return [
     'customer_with_no_sell_six_month' => 'View customers with no sell from six months only',
     'customer_with_no_sell_one_year' => 'View customers with no sell from one year only',
     'customer_permissions_tooltip' => 'To view all customers with no sell from a specific time <b>View all customer</b> permission is required otherwise it will filter with only cusromers created by the logged in user',
-    'sell_permissions_tooltip' => 'To view sells on the basis of payment status <b> View all sell</b> permission is required otherwise it will filter with only sells created by the logged in user',
+    'sell_permissions_tooltip' => 'View all sales, including POS sales, with <b>View all sell</b> or <b>View all sales, including POS sales</b>. Location and payment-status restrictions still apply.',
     'access_pending_shipments_only' => 'Access pending shipments only',
     'access_all_sell_return' => 'Access all sell return',
     'access_own_sell_return' => 'Access own sell return',

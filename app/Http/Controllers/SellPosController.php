@@ -2897,19 +2897,46 @@ class SellPosController extends Controller
         $user_id = $request->session()->get('user.id');
         $transaction_status = $request->get('status');
 
-        $register = $this->cashRegisterUtil->getCurrentCashRegister($user_id);
-
         $query = Transaction::where('business_id', $business_id)
-            ->where('transactions.created_by', $user_id)
             ->where('transactions.type', 'sell')
             ->where('is_direct_sale', 0);
 
-        if ($transaction_status == 'final') {
-            //Commented as credit sales not showing
-            // if (!empty($register->id)) {
-            //     $query->leftjoin('cash_register_transactions as crt', 'transactions.id', '=', 'crt.transaction_id')
-            //     ->where('crt.cash_register_id', $register->id);
-            // }
+        $user = $request->user();
+        $is_admin = $this->businessUtil->is_admin($user);
+        $can_view_all = $transaction_status === 'final'
+            && ($is_admin || $user->hasAnyPermission(['sell.view', 'direct_sell.view']));
+        if (! $can_view_all) {
+            $query->where('transactions.created_by', $user_id);
+        }
+        $locations = $user->permitted_locations();
+        if ($locations !== 'all') {
+            $query->whereIn('transactions.location_id', $locations);
+        }
+        if (! $is_admin && ! $user->isPosSupervisor()) {
+            $query->where(function ($query) use ($user_id) {
+                $query->where('transactions.is_suspend', 0)
+                    ->orWhereNull('transactions.is_suspend')
+                    ->orWhere('transactions.created_by', $user_id);
+            });
+        }
+        if ($can_view_all && ! $is_admin) {
+            $statuses = [];
+            foreach (['view_paid_sells_only' => 'paid', 'view_due_sells_only' => 'due', 'view_partial_sells_only' => 'partial'] as $permission => $status) {
+                if ($user->can($permission)) {
+                    $statuses[] = $status;
+                }
+            }
+            if ($statuses && $user->can('view_overdue_sells_only')) {
+                $query->where(function ($query) use ($statuses) {
+                    $query->whereIn('transactions.payment_status', $statuses)->orWhere(function ($query) {
+                        $query->OverDue();
+                    });
+                });
+            } elseif ($statuses) {
+                $query->whereIn('transactions.payment_status', $statuses);
+            } elseif ($user->can('view_overdue_sells_only')) {
+                $query->OverDue();
+            }
         }
 
         if ($transaction_status == 'quotation') {
