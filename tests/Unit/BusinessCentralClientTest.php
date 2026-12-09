@@ -193,6 +193,65 @@ class BusinessCentralClientTest extends TestCase
         ));
     }
 
+    public function test_bc_errors_preserve_full_messages_from_soap_and_json_responses(): void
+    {
+        $message = str_repeat('Check the posting setup for this item. ', 45)
+            ."\nField <Item No.> must match A&B. Exact BC error ends here.";
+        $escaped = htmlspecialchars($message, ENT_XML1);
+        $responses = [
+            ['<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><soap:Fault><faultstring>'.$escaped.'</faultstring></soap:Fault></soap:Body></soap:Envelope>', 500],
+            ['<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><s:Fault><s:Reason><s:Text xml:lang="en">'.$escaped.'</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>', 500],
+            ['<Envelope><Body><return_value>'.htmlspecialchars(json_encode(['success' => false, 'message' => $message]), ENT_XML1).'</return_value></Body></Envelope>', 200],
+            ['<Envelope><Body><return_value>'.htmlspecialchars(json_encode(['success' => false, 'error' => ['message' => ['value' => $message]]]), ENT_XML1).'</return_value></Body></Envelope>', 200],
+            [json_encode(['error' => ['message' => ['value' => $message]]]), 500],
+            [$message, 503],
+        ];
+        $sequence = Http::fakeSequence();
+        foreach ($responses as [$body, $status]) {
+            $sequence->push($body, $status);
+        }
+        $settings = $this->settings();
+        $settings->business_central_sales_codeunit_url = 'https://bc.test/Codeunit/Sales';
+        $client = new BusinessCentralClient($settings);
+        foreach ($responses as $index => [$body, $status]) {
+            try {
+                $client->postSale([]);
+                $this->fail('A BC error response must not succeed.');
+            } catch (\RuntimeException $e) {
+                $prefix = 'Business Central could not post POS sale'
+                    .($index >= 4 ? ' (HTTP '.$status.')' : '').': ';
+                $this->assertSame($prefix.$message, $e->getMessage());
+                $wrapped = new \App\Exceptions\BusinessCentralSaleSyncFailed('POS sale failed: '.$e->getMessage(), 0, $e);
+                $this->assertSame($message, \App\Exceptions\BusinessCentralResponseException::messageForUser($wrapped));
+            }
+        }
+        Http::assertSentCount(count($responses));
+    }
+
+    public function test_rest_errors_preserve_localized_bc_messages_without_truncation(): void
+    {
+        $message = str_repeat('The customer posting group is not configured. ', 35).'<Customer Posting Group>';
+        Http::fake(fn () => Http::response(['error' => ['message' => ['lang' => 'en', 'value' => $message]]], 400));
+        try {
+            (new BusinessCentralClient($this->settings()))->getCollection('items');
+            $this->fail('BC API failures must surface the BC error.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringStartsWith('Business Central could not ', $e->getMessage());
+            $this->assertStringEndsWith($message, $e->getMessage());
+            $this->assertStringContainsString('(HTTP 400)', $e->getMessage());
+        }
+    }
+
+    public function test_malformed_codeunit_results_identify_bc_instead_of_a_generic_json_error(): void
+    {
+        Http::fake(fn () => Http::response('<Envelope><Body><return_value>{invalid</return_value></Body></Envelope>'));
+        $settings = $this->settings();
+        $settings->business_central_sales_codeunit_url = 'https://bc.test/Codeunit/Sales';
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Business Central returned invalid result JSON while attempting to post POS sale.');
+        (new BusinessCentralClient($settings))->postSale([]);
+    }
+
     public function test_branch_routing_does_not_retry_with_an_older_codeunit_operation(): void
     {
         Http::fake([

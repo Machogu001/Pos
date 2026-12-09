@@ -248,7 +248,12 @@
 		@endif
 
 		@php
-			$allow_decimal = false;
+			$selected_unit = !empty($product->sub_unit_id) && isset($sub_units[$product->sub_unit_id])
+				? $sub_units[$product->sub_unit_id]
+				: (count($sub_units) ? reset($sub_units) : null);
+			$allow_decimal = $selected_unit !== null
+				? !empty($selected_unit['allow_decimal'])
+				: !empty($product->unit_allow_decimal);
 		@endphp
 		@foreach($sub_units as $key => $value)
         	@if(!empty($product->sub_unit_id) && $product->sub_unit_id == $key)
@@ -274,8 +279,8 @@
 			@else 
 				data-decimal=0 
 				data-rule-abs_digit="true" 
-				data-msg-abs_digit="@lang('lang_v1.decimal_value_not_allowed')" 
 			@endif
+			data-msg-abs_digit="@lang('lang_v1.decimal_value_not_allowed')"
 			data-rule-required="true" 
 			data-msg-required="@lang('validation.custom-messages.this_field_is_required')" 
 			@if($product->enable_stock && empty($pos_settings['allow_overselling']) && empty($is_sales_order) )

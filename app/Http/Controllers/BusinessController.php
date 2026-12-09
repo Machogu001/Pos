@@ -824,6 +824,19 @@ class BusinessController extends Controller
             abort(403, 'Unauthorized action.');
         }
 
+        $request->validate([
+            'common_settings.change_return_method' => ['nullable', \Illuminate\Validation\Rule::in(
+                array_keys($this->moduleUtil->payment_types(null, false, $request->session()->get('user.business_id')))
+            )],
+            'common_settings.default_account_mappings.change_return' => [
+                'nullable', 'integer',
+                \Illuminate\Validation\Rule::exists('accounts', 'id')->where(function ($query) use ($request) {
+                    $query->where('business_id', $request->session()->get('user.business_id'))
+                        ->where('is_closed', 0)->whereNull('deleted_at');
+                }),
+            ],
+        ]);
+
         try {
             $notAllowed = $this->businessUtil->notAllowedInDemo();
             if (! empty($notAllowed)) {

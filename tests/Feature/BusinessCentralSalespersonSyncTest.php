@@ -632,9 +632,14 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         unset($input['pos_line_approvals']);
         $input['is_suspend'] = 0;
         $input['is_credit_sale'] = 1;
+        $this->actingAs($cashier)->withSession($session)->putJson($url, $input)
+            ->assertOk()->assertJson(['success' => 0, 'msg' => __('payment.pos_credit_sale_disabled')]);
+        Http::assertNothingSent();
+        $business->update(['pos_settings' => json_encode(['require_pos_supervisor' => 0, 'disable_credit_sale_button' => 0])]);
         $response = $this->actingAs($cashier)->withSession($session)->putJson($url, $input)
             ->assertOk()->assertJson(['success' => 0, 'integration' => 'business_central']);
-        $this->assertStringContainsString('BC rejected completion', $response->json('msg'));
+        $this->assertSame('BC rejected completion', $response->json('msg'));
+        $response->assertJsonFragment(['business_central_notice' => 'Sale was not completed in POS.']);
         $this->assertTrue((bool) $sale->fresh()->is_suspend);
         Http::assertSentCount(1);
     }
@@ -1288,6 +1293,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('access_all_locations'));
         $this->getJson($url)->assertOk()->assertJsonPath('found', true)
             ->assertJsonPath('item.variation_id', $line->variation_id);
+        $this->getJson($url.'&weighing_barcode_lookup=1')->assertOk()->assertJsonPath('item.variation_id', $line->variation_id);
         $this->getJson(str_replace('000123', '123', $url))->assertOk()->assertJsonPath('found', false);
         $searchUrl = 'http://localhost/test-bc-barcode-search?term=000123&location_id='.$sale->location_id.'&search_fields[]=name&search_fields[]=sku&not_for_selling=0';
         $this->getJson($searchUrl)->assertOk()->assertJsonPath('0.variation_id', $line->variation_id);
@@ -1298,6 +1304,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'tax_type' => 'exclusive', 'barcode_type' => 'C128', 'created_by' => $business->owner_id,
         ]);
         $this->getJson($url)->assertStatus(409);
+        $this->getJson($url.'&weighing_barcode_lookup=1')->assertStatus(409);
         $conflict->update(['sku' => 'OTHER', 'bc_barcode' => '000123']);
         $this->getJson($url)->assertStatus(409);
         $conflict->update(['bc_barcode' => null]);
@@ -1318,6 +1325,152 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->getJson($url)->assertOk()->assertJsonPath('found', false);
         $product->product_locations()->attach($sale->location_id);
         $this->getJson($searchUrl)->assertOk()->assertExactJson([]);
+    }
+
+    public function test_ean13_scale_scans_extract_quantity_while_ordinary_barcodes_stay_unchanged(): void
+    {
+        [$business, $sale, $line, $url] = $this->createScaleBarcodeFixture();
+        $this->getJson($url)->assertOk()->assertJsonPath('found', true)
+            ->assertJsonPath('item.variation_id', $line->variation_id)->assertJsonPath('quantity', 25);
+        $product = $line->product;
+        $product->update(['sku' => '2110011000253', 'barcode_type' => 'C128']);
+        Variation::findOrFail($line->variation_id)->update(['sub_sku' => '2110011000253']);
+        $response = $this->getJson($url)->assertOk()->assertJsonPath('item.variation_id', $line->variation_id);
+        $this->assertArrayNotHasKey('quantity', $response->json());
+        $business->update(['pos_settings' => json_encode(['enable_weighing_scale' => 0])]);
+        $this->getJson($url)->assertOk()->assertExactJson(['found' => false]);
+    }
+
+    public function test_variable_scale_labels_find_the_same_prefixed_item_with_each_labels_quantity(): void
+    {
+        [$business, $sale, $line, $url] = $this->createScaleBarcodeFixture();
+        $settings = $business->weighing_scale_setting;
+        $settings['product_sku_prefix'] = 'ITM';
+        $business->update(['weighing_scale_setting' => $settings]);
+        $line->product->update(['sku' => 'ITM10011', 'bc_barcode' => '2110011000253']);
+        Variation::findOrFail($line->variation_id)->update(['sub_sku' => 'ITM10011']);
+        AdminSetting::first()->update([
+            'business_central_enabled' => true, 'business_central_item_barcodes_enabled' => true,
+        ]);
+        foreach (['2110011000253' => 25, '2110011000406' => 40] as $barcode => $quantity) {
+            $this->getJson(str_replace('2110011000253', $barcode, $url).'&bc_barcode_lookup=1')->assertOk()
+                ->assertJsonPath('found', true)->assertJsonPath('item.variation_id', $line->variation_id)
+                ->assertJsonPath('item.sub_sku', 'ITM10011')->assertJsonPath('quantity', $quantity);
+        }
+        $this->assertSame('ITM10011', $line->product->fresh()->sku);
+    }
+
+    public function test_ean13_scale_scans_validate_checksum_layout_product_type_and_location(): void
+    {
+        [$business, $sale, $line, $url] = $this->createScaleBarcodeFixture();
+        $this->getJson(str_replace('2110011000253', '2110011000254', $url))->assertStatus(422)
+            ->assertJsonPath('message', __('lang_v1.weighing_ean13_checksum_invalid'));
+        $line->product->update(['barcode_type' => 'C128']);
+        $this->getJson($url)->assertStatus(422)->assertJsonPath('message', __('lang_v1.sku_not_match', ['sku' => '10011']));
+        $line->product->update(['barcode_type' => 'EAN-13']);
+        $line->product->product_locations()->detach($sale->location_id);
+        $this->getJson($url)->assertStatus(422)->assertJsonPath('message', __('lang_v1.weighing_scan_unavailable'));
+        $line->product->product_locations()->attach($sale->location_id);
+        $settings = $business->weighing_scale_setting;
+        $settings['qty_length_decimal'] = 0;
+        $business->update(['weighing_scale_setting' => $settings]);
+        $this->getJson($url)->assertStatus(422)->assertJsonPath('message', __('lang_v1.weighing_ean13_layout_invalid'));
+        $owner = User::findOrFail($business->owner_id);
+        $owner->revokePermissionTo('access_all_locations');
+        $this->actingAs($owner);
+        $this->getJson($url)->assertStatus(403);
+    }
+
+    public function test_scale_total_quantity_digits_follow_the_base_unit_and_allow_custom_lengths(): void
+    {
+        [$business, $sale, $line, $url] = $this->createScaleBarcodeFixture();
+        $settings = array_replace($business->weighing_scale_setting, [
+            'quantity_length_includes_decimals' => 1, 'qty_length_decimal' => 2, 'product_sku_prefix' => 'ITM',
+        ]);
+        $business->update(['weighing_scale_setting' => $settings]);
+        $line->product->update(['sku' => 'ITM10011']);
+        Variation::findOrFail($line->variation_id)->update(['sub_sku' => 'ITM10011']);
+        $line->product->unit->update(['allow_decimal' => false]);
+        $this->getJson($url)->assertOk()->assertJsonPath('quantity', 25);
+
+        $line->product->update(['sku' => 'ITM10010']);
+        Variation::findOrFail($line->variation_id)->update(['sub_sku' => 'ITM10010']);
+        $line->product->unit->update(['allow_decimal' => true]);
+        foreach (['2110010002104' => 0.210, '2110010008502' => 0.850] as $barcode => $quantity) {
+            $this->getJson(str_replace('2110011000253', $barcode, $url))->assertOk()
+                ->assertJsonPath('item.variation_id', $line->variation_id)->assertJsonPath('quantity', $quantity);
+        }
+
+        $settings['product_sku_length'] = 5;
+        $business->update(['weighing_scale_setting' => $settings]);
+        $line->product->update(['sku' => 'ITM010010']);
+        Variation::findOrFail($line->variation_id)->update(['sub_sku' => 'ITM010010']);
+        $this->getJson(str_replace('2110011000253', '21010010008500', $url))->assertOk()
+            ->assertJsonPath('item.variation_id', $line->variation_id)->assertJsonPath('quantity', 0.850);
+    }
+
+    public function test_ean13_scale_row_preserves_measured_quantity_and_base_unit_not_sale_default(): void
+    {
+        [$business, $sale, $line] = $this->createScaleBarcodeFixture();
+        $settings = $business->weighing_scale_setting;
+        $settings['product_sku_prefix'] = 'ITM';
+        $business->update(['weighing_scale_setting' => $settings]);
+        $line->product->update(['sku' => 'ITM10011']);
+        Variation::findOrFail($line->variation_id)->update(['sub_sku' => 'ITM10011']);
+        $product = $line->product;
+        $caseUnit = Unit::create([
+            'business_id' => $business->id, 'actual_name' => 'Case', 'short_name' => 'CASE',
+            'allow_decimal' => false, 'created_by' => $business->owner_id,
+        ]);
+        ProductUnitConversion::create([
+            'business_id' => $business->id, 'product_id' => $product->id, 'unit_id' => $caseUnit->id,
+            'qty_per_base' => 12, 'is_sale_default' => true,
+        ]);
+        $util = $this->partialMock(ProductUtil::class);
+        $util->shouldReceive('getDetailsFromVariation')->andReturnUsing(fn () => (object) [
+            'product_id' => $product->id, 'variation_id' => $line->variation_id, 'unit_id' => $product->unit_id,
+            'unit' => $product->unit->short_name, 'unit_allow_decimal' => true,
+            'product_name' => $product->name, 'sub_sku' => $product->sku, 'product_type' => 'single',
+            'enable_stock' => false, 'enable_sr_no' => false, 'qty_available' => 1000,
+            'default_sell_price' => 15, 'sell_price_inc_tax' => 15, 'tax_id' => null, 'warranty_id' => null,
+        ]);
+        $util->shouldReceive('getProductDiscount')->andReturn(null);
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-scale-row/{variation_id}/{location_id}',
+            [\App\Http\Controllers\SellPosController::class, 'getProductRow']
+        );
+        $url = 'http://localhost/test-scale-row/'.$line->variation_id.'/'.$sale->location_id
+            .'?product_row=0&weighing_scale_barcode=2110011000253&quantity=1';
+        $row = $this->getJson($url)->assertOk()->assertJsonPath('success', true)->json('html_content');
+        $this->assertMatchesRegularExpression('/class="form-control pos_quantity[^>]*value="25(?:\.0+)?"/s', $row);
+        $this->assertMatchesRegularExpression('/<option value="'.$product->unit_id.'"[^>]*selected/', $row);
+        $this->assertMatchesRegularExpression('/class="base_unit_multiplier"[^>]*value="1(?:\.0+)?"/', $row);
+
+        $settings = $business->weighing_scale_setting;
+        $settings['qty_length'] = 1;
+        $settings['qty_length_decimal'] = 2;
+        $business->update(['weighing_scale_setting' => $settings]);
+        // Same label under the explicitly changed layout is 0.025, never 25.3.
+        $decimalRow = $this->getJson($url)->assertOk()->assertJsonPath('success', true)->json('html_content');
+        $this->assertMatchesRegularExpression('/class="form-control pos_quantity[^>]*value="0\.025"/s', $decimalRow);
+        $this->getJson(str_replace('2110011000253', '2110011000254', $url))->assertOk()
+            ->assertJsonPath('success', false)->assertJsonPath('msg', __('lang_v1.weighing_ean13_checksum_invalid'));
+
+        $settings['quantity_length_includes_decimals'] = 1;
+        $settings['qty_length'] = 4;
+        $business->update(['weighing_scale_setting' => $settings]);
+        $product->unit->update(['allow_decimal' => true]);
+        $weightRow = $this->getJson($url)->assertOk()->assertJsonPath('success', true)->json('html_content');
+        $this->assertMatchesRegularExpression('/class="form-control pos_quantity[^>]*value="0\.025"/s', $weightRow);
+        $product->unit->update(['allow_decimal' => false]);
+        $pieceRow = $this->getJson($url)->assertOk()->assertJsonPath('success', true)->json('html_content');
+        $this->assertMatchesRegularExpression('/class="form-control pos_quantity[^>]*value="25(?:\.0+)?"/s', $pieceRow);
+
+        $settings['label_prefix'] = '021';
+        $business->update(['weighing_scale_setting' => $settings]);
+        $customRow = $this->getJson(str_replace('2110011000253', '02110011000253', $url))
+            ->assertOk()->assertJsonPath('success', true)->json('html_content');
+        $this->assertMatchesRegularExpression('/class="form-control pos_quantity[^>]*value="25(?:\.0+)?"/s', $customRow);
     }
 
     public function test_sale_pages_prefer_available_units_and_keep_the_base_price(): void
@@ -1347,11 +1500,12 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         ]]);
 
         $productUtil = $this->partialMock(ProductUtil::class);
-        $productUtil->shouldReceive('getDetailsFromVariation')->andReturn((object) [
+        $details = (object) [
             'product_id' => $product->id,
             'variation_id' => $line->variation_id,
             'unit_id' => $baseUnit->id,
             'unit' => $baseUnit->short_name,
+            'unit_allow_decimal' => $baseUnit->allow_decimal,
             'product_name' => $product->name,
             'sub_sku' => $product->sku,
             'product_type' => 'single',
@@ -1362,7 +1516,8 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'sell_price_inc_tax' => 15,
             'tax_id' => null,
             'warranty_id' => null,
-        ]);
+        ];
+        $productUtil->shouldReceive('getDetailsFromVariation')->andReturn($details);
         $productUtil->shouldReceive('getProductDiscount')->andReturn(null);
 
         \Log::shouldReceive('emergency')->andReturnUsing(function ($message) {
@@ -1388,6 +1543,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertMatchesRegularExpression('/<option value="'.$wholesaleUnit->id.'"[^>]*selected/', $direct);
         $this->assertMatchesRegularExpression('/class="hidden_base_unit_sell_price" value="15(?:\.0+)?"/', $direct);
         $this->assertMatchesRegularExpression('/class="base_unit_multiplier"[^>]*value="100(?:\.0+)?"/', $direct);
+        $this->assertMatchesRegularExpression('/class="form-control pos_quantity[^>]*data-decimal=0[^>]*data-rule-abs_digit="true"/s', $direct);
 
         $pos = $this->getJson($url.'?'.http_build_query([
             'product_row' => 0,
@@ -1395,6 +1551,8 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'default_sale_unit_page' => 'pos',
         ]))->assertOk()->json('html_content');
         $this->assertMatchesRegularExpression('/<option value="'.$baseUnit->id.'"[^>]*selected/', $pos);
+        $this->assertMatchesRegularExpression('/class="form-control pos_quantity[^>]*data-decimal=1/s', $pos);
+        $this->assertDoesNotMatchRegularExpression('/class="form-control pos_quantity[^>]*data-rule-abs_digit/s', $pos);
 
         ProductUnitConversion::where('product_id', $product->id)->update(['is_sale_default' => false]);
         $baseConversion = ProductUnitConversion::create([
@@ -1429,6 +1587,15 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         ]))->assertOk()->json('html_content');
         $this->assertStringNotContainsString('value="'.$wholesaleUnit->id.'"', $fallback);
         $this->assertStringContainsString('value="'.$baseUnit->id.'"', $fallback);
+
+        $baseConversion->delete();
+        $product->update(['sub_unit_ids' => [$wholesaleUnit->id]]);
+        $withoutSelector = $this->getJson($url.'?product_row=0')->assertOk()->json('html_content');
+        $this->assertStringNotContainsString('class="form-control input-sm sub_unit"', $withoutSelector);
+        $this->assertMatchesRegularExpression('/class="form-control pos_quantity[^>]*data-decimal=1/s', $withoutSelector);
+        $details->unit_allow_decimal = false;
+        $wholeFallback = $this->getJson($url.'?product_row=0')->assertOk()->json('html_content');
+        $this->assertMatchesRegularExpression('/class="form-control pos_quantity[^>]*data-decimal=0[^>]*data-rule-abs_digit="true"/s', $wholeFallback);
     }
 
     public function test_pos_product_row_reports_zero_stock_without_masking_missing_products(): void
@@ -2155,10 +2322,12 @@ class BusinessCentralSalespersonSyncTest extends TestCase
 
     public function test_bc_missing_branch_dimension_is_reported_and_strict_sales_are_rolled_back(): void
     {
+        $message = 'Customer C001 and location BUNGOMA do not have a default branch dimension.'
+            .str_repeat(' Check the BC dimension setup before posting. ', 30)."\nField <Dimension Code> must be set.";
         Http::fake([
             'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration' => Http::response(
                 '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
-                .'<soap:Fault><faultstring>Customer C001 and location BUNGOMA do not have a default branch dimension.</faultstring></soap:Fault>'
+                .'<soap:Fault><faultstring>'.htmlspecialchars($message, ENT_XML1).'</faultstring></soap:Fault>'
                 .'</soap:Body></soap:Envelope>', 500, ['Content-Type' => 'text/xml']
             ),
         ]);
@@ -2201,7 +2370,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'contact_id' => $fixture->contact_id, 'location_id' => $fixture->location_id,
             'bc_routing_location_code' => 'HQ',
             'discount_type' => 'fixed', 'discount_amount' => 0, 'tax_rate_id' => null,
-            'final_total' => 15, 'payment' => [['amount' => 15, 'method' => 'cash']],
+            'final_total' => 15, 'payment' => [['amount' => 15, 'cash_tendered' => 15, 'method' => 'cash']],
             'products' => [[
                 'product_id' => $line->product_id, 'variation_id' => $line->variation_id,
                 'quantity' => 1, 'unit_price' => 15, 'unit_price_inc_tax' => 15,
@@ -2210,16 +2379,16 @@ class BusinessCentralSalespersonSyncTest extends TestCase
                 'product_type' => 'single', 'product_unit_id' => $line->product->unit_id,
             ]],
         ];
-        $message = 'Customer C001 and location BUNGOMA do not have a default branch dimension.';
         $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-bc-branch-error', $input)
             ->assertOk()->assertJson(['success' => 0, 'integration' => 'business_central'])
-            ->assertJsonFragment(['msg' => 'Sale was not saved in POS because Business Central rejected it: Business Central could not post POS sale: '.$message]);
+            ->assertJsonFragment(['msg' => $message, 'business_central_notice' => 'Sale was not saved in POS.']);
         $input['is_direct_sale'] = 1;
         $input['is_save_and_print'] = 1;
         $this->actingAs($owner)->withSession($session)->post('http://localhost/test-bc-branch-error', $input)
             ->assertRedirect()->assertSessionHas('status.integration', 'business_central')
             ->assertSessionHas('status.success', 0)
-            ->assertSessionHas('status.msg', 'Sale was not saved in POS because Business Central rejected it: Business Central could not post POS sale: '.$message);
+            ->assertSessionHas('status.msg', $message)
+            ->assertSessionHas('status.business_central_notice', 'Sale was not saved in POS.');
         $this->assertDatabaseMissing('transactions', ['invoice_no' => 'BRANCH-ERROR']);
         Http::assertSentCount(2);
 
@@ -2232,9 +2401,8 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             ->assertRedirect(action([\App\Http\Controllers\SellController::class, 'index']))
             ->assertSessionHas('status.integration', 'business_central')
             ->assertSessionHas('status.toast_type', 'warning')
-            ->assertSessionHas('status.msg', function ($value) use ($message) {
-                return str_contains($value, $message) && str_contains($value, 'Sale saved in POS');
-            });
+            ->assertSessionHas('status.msg', $message)
+            ->assertSessionHas('status.business_central_notice', 'Sale saved in POS. Business Central synchronization will retry automatically.');
         $this->assertDatabaseHas('transactions', ['invoice_no' => 'BRANCH-RETRY']);
 
         $bcRequests = Http::recorded(fn ($request) => str_contains($request->url(), 'bc.test'))->count();
@@ -2416,6 +2584,9 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'business_central_company_id' => $settings->business_central_company_id,
             'business_central_mpesa_payment_method' => 'MPESA',
             'business_central_payment_methods' => ['cash' => 'CASH', 'card' => 'CARD', 'custom_pay_1' => 'MOBILE'],
+            'business_central_change_methods' => [
+                'mpesa' => ['enabled' => 0],
+            ],
             'business_central_mpesa_auto_post_enabled' => 1,
             'business_central_vat_enabled' => 1,
             'business_central_vat_catalog_group' => 'LOCAL',
@@ -2430,6 +2601,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             ->assertOk()->assertJson(['success' => true]);
         $this->assertSame('MPESA', AdminSetting::first()->business_central_mpesa_payment_method);
         $this->assertSame(['cash' => 'CASH', 'card' => 'CARD', 'custom_pay_1' => 'MOBILE'], AdminSetting::first()->business_central_payment_methods);
+        $this->assertEquals($input['business_central_change_methods'], AdminSetting::first()->business_central_change_methods);
         $business->update(['custom_labels' => json_encode(['payments' => ['custom_pay_1' => 'Mobile wallet']])]);
         $template = file_get_contents(resource_path('views/admin/dashboard.blade.php'));
         $this->assertSame(1, preg_match('/@foreach \(\$businessCentralPaymentTypes.*?@endforeach/s', $template, $fields));
@@ -2443,6 +2615,9 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertStringContainsString('name="business_central_payment_methods[custom_pay_1]" value="MOBILE"', $html);
         $this->assertStringNotContainsString('business_central_payment_methods[advance]', $html);
         $this->assertStringNotContainsString('business_central_payment_methods[mpesa]', $html);
+        $this->assertStringContainsString('name="business_central_change_methods[mpesa][enabled]"', $template);
+        $this->assertStringNotContainsString('id="bc_change_code_', $template);
+        $this->assertStringNotContainsString('id="bc_change_enabled_{{', $template);
         $this->assertTrue(AdminSetting::first()->business_central_mpesa_auto_post_enabled);
         $this->assertTrue(AdminSetting::first()->business_central_vat_enabled);
         $this->assertSame('LOCAL', AdminSetting::first()->business_central_vat_catalog_group);
@@ -2467,6 +2642,17 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $invalidPaymentInput['business_central_mpesa_payment_method'] = 'TOO-LONG-CODE';
         $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $invalidPaymentInput)
             ->assertUnprocessable()->assertJsonValidationErrors('business_central_mpesa_payment_method');
+        $invalid = array_replace($input, ['business_central_change_methods' => ['cash' => ['enabled' => 1, 'code' => 'TOO-LONG-CODE']]]);
+        $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $invalid)->assertUnprocessable();
+        foreach ([
+            ['cash' => ['enabled' => 1]],
+            ['card' => ['enabled' => 1]],
+            ['mpesa' => ['enabled' => 1, 'code' => 'OLDCHANGE']],
+        ] as $invalidChange) {
+            $this->actingAs($owner)->postJson('http://localhost/test-bc-settings',
+                array_replace($input, ['business_central_change_methods' => $invalidChange])
+            )->assertUnprocessable();
+        }
         $this->assertDatabaseHas('business_central_location_mappings', [
             'pos_location_id' => $otherId, 'bc_location_code' => 'STORE',
         ]);
@@ -2629,6 +2815,284 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $mapping = BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $sale->id)->first();
         $this->assertSame('synced', $mapping->status);
         $this->assertSame('INV-2', $mapping->bc_number);
+    }
+
+    public function test_pos_cash_checkout_requires_tender_and_saves_the_calculated_change(): void
+    {
+        \Illuminate\Support\Facades\Event::fake([\App\Events\SellCreatedOrModified::class]);
+        Http::fake();
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $fixture = ($this->createSaleFixture($business))('CASH-FIXTURE');
+        $line = $fixture->sell_lines->first();
+        $line->product->update(['enable_stock' => false]);
+        $owner = User::findOrFail($business->owner_id);
+        foreach (['sell.create', 'access_all_locations'] as $name) {
+            $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($name));
+        }
+        \App\CashRegister::create([
+            'business_id' => $business->id, 'user_id' => $owner->id,
+            'location_id' => $fixture->location_id, 'status' => 'open',
+        ]);
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class)->makePartial();
+        $module->shouldReceive('isSubscribed', 'isQuotaAvailable')->andReturn(true);
+        $module->shouldReceive('isModuleEnabled')->andReturn(false);
+        $module->shouldReceive('getModuleData')->andReturn([]);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+        $notification = \Mockery::mock(\App\Utils\NotificationUtil::class);
+        $notification->shouldReceive('autoSendNotification')->andReturn(null);
+        $this->app->instance(\App\Utils\NotificationUtil::class, $notification);
+        $audit = \Mockery::mock(\App\Services\SellPostingAuditService::class);
+        $audit->shouldReceive('reconcileTransaction')->andReturn([]);
+        $this->app->instance(\App\Services\SellPostingAuditService::class, $audit);
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-pos-cash-checkout', [\App\Http\Controllers\SellPosController::class, 'store']
+        );
+        $session = [
+            'user.business_id' => $business->id, 'user.id' => $owner->id,
+            'business.accounting_method' => 'fifo',
+            'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
+        ];
+        $input = [
+            'status' => 'final', 'invoice_no' => 'CASH-CHECKOUT',
+            'contact_id' => $fixture->contact_id, 'location_id' => $fixture->location_id,
+            'discount_type' => 'fixed', 'discount_amount' => 0, 'tax_rate_id' => null,
+            'final_total' => 15, 'payment_status' => 'paid', 'change_return' => 99,
+            'payment' => [['amount' => '', 'method' => 'cash'], 'change_return' => ['method' => 'cash']],
+            'products' => [[
+                'product_id' => $line->product_id, 'variation_id' => $line->variation_id,
+                'quantity' => 1, 'unit_price' => 15, 'unit_price_inc_tax' => 15,
+                'line_discount_type' => 'fixed', 'line_discount_amount' => 0,
+                'item_tax' => 0, 'tax_id' => null, 'enable_stock' => 0,
+                'product_type' => 'single', 'product_unit_id' => $line->product->unit_id,
+            ]],
+        ];
+        foreach (['' => 'payment.cash_amount_required', '14' => 'payment.cash_balance_required'] as $amount => $message) {
+            $input['payment'][0]['amount'] = $amount;
+            $input['payment'][0]['cash_tendered'] = $amount;
+            $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+                ->assertOk()->assertJson(['success' => 0, 'msg' => __($message)]);
+            $this->assertDatabaseMissing('transactions', ['invoice_no' => 'CASH-CHECKOUT']);
+        }
+        $input['payment'][0]['amount'] = '15';
+        unset($input['payment'][0]['cash_tendered']);
+        $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+            ->assertOk()->assertJson(['success' => 0, 'msg' => __('payment.cash_amount_required')]);
+        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'CASH-CHECKOUT']);
+        $input['payment'][0]['amount'] = '20';
+        $input['payment'][0]['cash_tendered'] = '20';
+        $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $sale = Transaction::where('invoice_no', 'CASH-CHECKOUT')->firstOrFail();
+        $this->assertEquals(20, $sale->payment_lines()->where('is_return', 0)->firstOrFail()->amount);
+        $this->assertEquals(5, $sale->payment_lines()->where('is_return', 1)->firstOrFail()->amount);
+        $this->assertSame('paid', $sale->payment_status);
+
+        $changeAccount = \App\Account::create([
+            'name' => 'Change payouts', 'business_id' => $business->id,
+            'account_number' => 'CHANGE', 'created_by' => $owner->id,
+        ]);
+        $business->update(['common_settings' => [
+            'change_return_method' => 'card',
+            'default_account_mappings' => ['change_return' => $changeAccount->id],
+        ]]);
+        $input['invoice_no'] = 'CONFIGURED-CHANGE-CHECKOUT';
+        unset($input['payment']['change_return']);
+        $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $configured = Transaction::where('invoice_no', $input['invoice_no'])->firstOrFail();
+        $configuredReturn = $configured->payment_lines()->where('is_return', 1)->firstOrFail();
+        $this->assertSame('cash', $configuredReturn->method);
+        $this->assertEquals($changeAccount->id, $configuredReturn->account_id);
+        $changeAccount->update(['is_closed' => 1]);
+        $input['invoice_no'] = 'INVALID-CHANGE-CHECKOUT';
+        $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+            ->assertOk()->assertJson(['success' => 0, 'msg' => __('business.change_return_account_invalid')]);
+        $this->assertDatabaseMissing('transactions', ['invoice_no' => $input['invoice_no']]);
+        $business->update(['common_settings' => []]);
+
+        $input['invoice_no'] = 'SPLIT-CASH-CHECKOUT';
+        $input['payment'] = [
+            ['amount' => '5', 'method' => 'card'],
+            ['amount' => '20', 'method' => 'cash', 'cash_tendered' => '20'],
+            'change_return' => ['method' => 'cash'],
+        ];
+        $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $split = Transaction::where('invoice_no', 'SPLIT-CASH-CHECKOUT')->firstOrFail();
+        $this->assertEquals(5, $split->payment_lines()->where('method', 'card')->firstOrFail()->amount);
+        $this->assertEquals(20, $split->payment_lines()->where('method', 'cash')->where('is_return', 0)->firstOrFail()->amount);
+        $this->assertEquals(10, $split->payment_lines()->where('is_return', 1)->firstOrFail()->amount);
+        $this->assertSame('paid', $split->payment_status);
+
+        $input['invoice_no'] = 'CARD-ONLY-CHECKOUT';
+        $input['change_return'] = 0;
+        $input['payment'] = [['amount' => '15', 'method' => 'card'], 'change_return' => ['method' => 'cash']];
+        $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $card = Transaction::where('invoice_no', 'CARD-ONLY-CHECKOUT')->firstOrFail();
+        $this->assertEquals(15, $card->payment_lines()->where('method', 'card')->firstOrFail()->amount);
+
+        $receipt = \App\MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $fixture->location_id,
+            'phone_number' => '254712345678', 'amount' => 20, 'payment_type' => 'sell',
+            'transaction_status' => 'paid', 'mpesa_receipt_number' => 'CHECKOUTCHANGE',
+            'c2b_receipt_id' => 'CHECKOUTCHANGE', 'account_reference' => 'CHECKOUTCHANGE',
+        ]);
+        $manualLine = [
+            'method' => 'mpesa', 'amount' => '20', 'mpesa_payment_id' => $receipt->id,
+            'mpesa_receipt_number' => $receipt->mpesa_receipt_number,
+            'mpesa_phone' => $receipt->phone_number, 'mpesa_status' => 'paid',
+        ];
+        $input['invoice_no'] = 'MANUAL-MPESA-CHECKOUT';
+        $input['payment'] = [$manualLine, 'change_return' => ['method' => 'cash']];
+        $input['change_return'] = 5;
+        $input['mpesa_change_given'] = 1;
+        $input['mpesa_change_approval'] = str_repeat('x', 64);
+        $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+            ->assertOk()->assertJson(['success' => 0, 'msg' => __('payment.c2b_change_approval_required')]);
+        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'MANUAL-MPESA-CHECKOUT']);
+        $this->assertNull($receipt->fresh()->consumed_by_transaction_id);
+        $supervisor = User::factory()->create([
+            'business_id' => $business->id, 'is_pos_supervisor' => true, 'status' => 'active', 'allow_login' => 1,
+            'pos_supervisor_pin' => bcrypt('654321'),
+        ]);
+        $supervisor->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('location.'.$fixture->location_id));
+        $input['mpesa_change_approval'] = $this->requestManualMpesaApproval(
+            $fixture, [$manualLine, ['method' => 'cash', 'amount' => 5, 'is_return' => 1]], '654321'
+        )->assertOk()->json('token');
+        DB::statement('PRAGMA ignore_check_constraints = ON');
+        try {
+            $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+                ->assertOk()->assertJson(['success' => 1]);
+        } finally {
+            DB::statement('PRAGMA ignore_check_constraints = OFF');
+        }
+        $manual = Transaction::where('invoice_no', 'MANUAL-MPESA-CHECKOUT')->firstOrFail();
+        $this->assertEquals($manual->id, $receipt->fresh()->consumed_by_transaction_id);
+        $this->assertEquals(20, $manual->payment_lines()->where('method', 'mpesa')->firstOrFail()->amount);
+        $this->assertEquals(5, $manual->payment_lines()->where('is_return', 1)->firstOrFail()->amount);
+        $this->assertNull(session('pos_mpesa_approvals.'.$input['mpesa_change_approval']));
+
+        AdminSetting::first()->update([
+            'business_central_enabled' => true, 'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_change_methods' => ['mpesa' => ['enabled' => false]],
+        ]);
+        $retainedReceipt = $receipt->replicate();
+        $retainedReceipt->fill([
+            'mpesa_receipt_number' => 'CHECKOUTRETAINED', 'c2b_receipt_id' => 'CHECKOUTRETAINED',
+            'account_reference' => 'CHECKOUTRETAINED', 'consumed_by_transaction_id' => null, 'consumed_at' => null,
+        ])->save();
+        $manualLine['mpesa_payment_id'] = $retainedReceipt->id;
+        $manualLine['mpesa_receipt_number'] = $retainedReceipt->mpesa_receipt_number;
+        $input['invoice_no'] = 'MANUAL-MPESA-RETAINED';
+        $input['payment'] = [$manualLine, 'change_return' => ['method' => 'cash']];
+        $input['change_return'] = 99;
+        unset($input['mpesa_change_given']);
+        $input['mpesa_excess_retained'] = 1;
+        $input['mpesa_change_approval'] = $this->requestManualMpesaApproval(
+            $fixture, [$manualLine, ['method' => 'cash', 'amount' => 0, 'is_return' => 1]], '654321'
+        )->assertOk()->json('token');
+        $balance = Contact::findOrFail($fixture->contact_id)->balance;
+        DB::statement('PRAGMA ignore_check_constraints = ON');
+        try {
+            $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+                ->assertOk()->assertJson(['success' => 1]);
+        } finally {
+            DB::statement('PRAGMA ignore_check_constraints = OFF');
+        }
+        $retained = Transaction::where('invoice_no', 'MANUAL-MPESA-RETAINED')->firstOrFail();
+        $this->assertEquals($retained->id, $retainedReceipt->fresh()->consumed_by_transaction_id);
+        $this->assertEquals(20, $retained->payment_lines()->where('method', 'mpesa')->firstOrFail()->amount);
+        $this->assertFalse($retained->payment_lines()->where('is_return', 1)->exists());
+        $this->assertDatabaseMissing('cash_register_transactions', ['transaction_id' => $retained->id, 'pay_method' => 'cash']);
+        $this->assertEquals($balance, Contact::findOrFail($fixture->contact_id)->balance);
+        $this->assertSame('paid', $retained->payment_status);
+
+        $details = app(\App\Utils\TransactionUtil::class)->getReceiptDetails(
+            $retained->id, $retained->location_id, InvoiceLayout::where('business_id', $business->id)->firstOrFail(),
+            app(\App\Utils\BusinessUtil::class)->getDetails($business->id), \App\BusinessLocation::findOrFail($retained->location_id), 'browser'
+        );
+        $this->assertSame(__('payment.c2b_retained_excess'), $details->total_due_label);
+        $this->assertStringContainsString('5.00', $details->total_due);
+
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $input['invoice_no'] = 'POS-CREDIT-DISABLED';
+        $input['is_credit_sale'] = 1;
+        $input['payment'] = [];
+        $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+            ->assertOk()->assertJson(['success' => 0, 'msg' => __('payment.pos_credit_sale_disabled')]);
+        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'POS-CREDIT-DISABLED']);
+        $business->update(['pos_settings' => json_encode(['disable_credit_sale_button' => 0])]);
+        $input['invoice_no'] = 'POS-CREDIT-ENABLED';
+        $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $credit = Transaction::where('invoice_no', 'POS-CREDIT-ENABLED')->firstOrFail();
+        $this->assertSame('due', $credit->payment_status);
+        $this->assertFalse($credit->payment_lines()->exists());
+        $business->update(['pos_settings' => json_encode(['disable_credit_sale_button' => 1])]);
+        $input['invoice_no'] = 'POS-CREDIT-REDISABLED';
+        $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+            ->assertOk()->assertJson(['success' => 0, 'msg' => __('payment.pos_credit_sale_disabled')]);
+        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'POS-CREDIT-REDISABLED']);
+    }
+
+    public function test_pos_credit_setting_hides_the_button_and_blocks_underpaid_payment_only_edits_by_default(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('POS-CREDIT-SETTING');
+        $this->actingAs(User::findOrFail($business->owner_id));
+        $template = strstr(file_get_contents(resource_path('views/sale_pos/partials/pos_form_actions.blade.php')), '<script>', true);
+        $defaults = app(\App\Utils\BusinessUtil::class)->defaultPosSettings();
+        unset($defaults['disable_credit_sale_button']);
+        foreach ([null, 1, 0] as $disabled) {
+            $settings = $defaults;
+            if ($disabled !== null) $settings['disable_credit_sale_button'] = $disabled;
+            $business->update(['pos_settings' => json_encode($settings)]);
+            $html = \Illuminate\Support\Facades\Blade::render($template, ['pos_settings' => $settings, 'payment_types' => ['cash' => 'Cash']], true);
+            if ($disabled === 0) {
+                $this->assertStringContainsString('data-pay_method="credit_sale"', $html);
+            } else {
+                $this->assertStringNotContainsString('data-pay_method="credit_sale"', $html);
+            }
+            $checkout = app(\App\Services\PosCashCheckout::class);
+            foreach ([
+                [[], true],
+                [[['method' => 'card', 'amount' => 14]], false],
+                [[['method' => 'card', 'amount' => 15], ['method' => 'cash', 'amount' => 1, 'is_return' => 1]], false],
+            ] as [$payments, $isCredit]) {
+                if ($disabled === 0) {
+                    $checkout->validateCreditSale($sale, $payments, $isCredit, false);
+                } else {
+                    try {
+                        $checkout->validateCreditSale($sale, $payments, $isCredit, false);
+                        $this->fail('Disabled POS credit must reject short payment and forged credit flags.');
+                    } catch (\Illuminate\Validation\ValidationException $e) {
+                        $this->assertSame(__('payment.pos_credit_sale_disabled'), $e->errors()['payment'][0]);
+                    }
+                }
+            }
+            $checkout->validateCreditSale($sale, [['method' => 'card', 'amount' => 15]], false, false);
+            $direct = clone $sale;
+            $direct->is_direct_sale = 1;
+            $checkout->validateCreditSale($direct, [], true, false);
+            $suspended = clone $sale;
+            $suspended->is_suspend = 1;
+            $checkout->validateCreditSale($suspended, [], true, false);
+        }
+        $business->update(['pos_settings' => '{}']);
+        $onlyUpdate = new \ReflectionMethod(\App\Http\Controllers\SellPosController::class, 'onlyUpdatePayment');
+        foreach ([
+            ['status' => 'final', 'is_credit_sale' => 1],
+            ['status' => 'final', 'payment' => [['method' => 'card', 'amount' => 14]]],
+        ] as $input) {
+            try {
+                $onlyUpdate->invoke(app(\App\Http\Controllers\SellPosController::class), $sale, $input);
+                $this->fail('Payment-only POS edits must enforce the credit-sale setting.');
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                $this->assertSame(__('payment.pos_credit_sale_disabled'), $e->errors()['payment'][0]);
+            }
+        }
     }
 
     public function test_bc_add_sale_posts_without_a_local_payment_even_if_a_hidden_payment_was_submitted(): void
@@ -3060,8 +3524,16 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         }
         DB::statement('PRAGMA ignore_check_constraints = ON');
         try {
+            $supervisor = User::factory()->create([
+                'business_id' => $business->id, 'is_pos_supervisor' => true,
+                'password' => bcrypt('manual-change-password'), 'status' => 'active', 'allow_login' => 1,
+            ]);
+            $supervisor->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('location.'.$sale->location_id));
+            $approvedPayments = [$line, ['method' => 'cash', 'amount' => 5, 'is_return' => 1]];
+            $token = $this->requestManualMpesaApproval($sale, $approvedPayments, 'manual-change-password')->assertOk()->json('token');
+            request()->merge(['mpesa_change_given' => 1, 'mpesa_change_approval' => $token]);
             DB::transaction(fn () => app(\App\Utils\TransactionUtil::class)->createOrUpdatePaymentLines(
-                $sale, [$line, ['method' => 'cash', 'amount' => 5, 'is_return' => 1]],
+                $sale, $approvedPayments,
                 $business->id, $business->owner_id, false
             ));
         } finally {
@@ -3088,6 +3560,276 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertEquals($splitSale->id, $partial->fresh()->consumed_by_transaction_id);
     }
 
+    public function test_manual_mpesa_change_requires_password_or_pin_approval_even_when_other_supervisor_checks_are_off(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $business->update(['pos_settings' => json_encode(['require_pos_supervisor' => 0])]);
+        $sale = ($this->createSaleFixture($business))('MANUAL-CHANGE-APPROVAL');
+        $receipt = \App\MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $sale->location_id,
+            'phone_number' => '254712345678', 'amount' => 20, 'payment_type' => 'sell',
+            'transaction_status' => 'paid', 'mpesa_receipt_number' => 'APPROVECHANGE1',
+            'c2b_receipt_id' => 'APPROVECHANGE1', 'account_reference' => 'APPROVECHANGE1',
+        ]);
+        $payments = [
+            ['method' => 'mpesa', 'amount' => 20, 'mpesa_payment_id' => $receipt->id, 'mpesa_receipt_number' => $receipt->mpesa_receipt_number],
+            ['method' => 'cash', 'amount' => 5, 'is_return' => 1],
+        ];
+        $service = app(\App\Services\PosMpesaReceiptService::class);
+        $check = fn () => DB::transaction(fn () => $service->validateAndConsume($sale, $payments, false));
+        try {
+            $check();
+            $this->fail('An unapproved overpaid manual receipt must not be consumed.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString(__('payment.c2b_change_approval_required'), $e->getMessage());
+        }
+        $referenceOnly = $payments;
+        unset($referenceOnly[0]['mpesa_payment_id']);
+        try {
+            DB::transaction(fn () => $service->validateAndConsume($sale, $referenceOnly, false));
+            $this->fail('Omitting the fetched receipt ID must not bypass manual receipt approval.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString(__('payment.c2b_change_approval_required'), $e->getMessage());
+        }
+        $supervisor = User::factory()->create([
+            'business_id' => $business->id, 'is_pos_supervisor' => true, 'status' => 'active', 'allow_login' => 1,
+            'password' => bcrypt('manual-change-password'), 'pos_supervisor_pin' => bcrypt('654321'),
+        ]);
+        $locationPermission = \Spatie\Permission\Models\Permission::findOrCreate('location.'.$sale->location_id);
+        $supervisor->givePermissionTo($locationPermission);
+        $this->requestManualMpesaApproval($sale, $payments, 'wrong-password')->assertUnprocessable();
+        $supervisor->update(['is_pos_supervisor' => false]);
+        $this->requestManualMpesaApproval($sale, $payments, 'manual-change-password')->assertUnprocessable();
+        $supervisor->update(['is_pos_supervisor' => true]);
+        $supervisor->revokePermissionTo($locationPermission);
+        $this->requestManualMpesaApproval($sale, $payments, 'manual-change-password')->assertUnprocessable();
+        $supervisor->givePermissionTo($locationPermission);
+        $token = $this->requestManualMpesaApproval($sale, $payments, 'manual-change-password')->assertOk()->json('token');
+        $this->assertNull($receipt->fresh()->consumed_by_transaction_id);
+        request()->merge(['mpesa_change_given' => 0, 'mpesa_change_approval' => $token]);
+        try {
+            $check();
+            $this->fail('Approval does not replace the cashier confirmation of giving change.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString(__('payment.c2b_change_approval_required'), $e->getMessage());
+        }
+        $token = $this->requestManualMpesaApproval($sale, $payments, '654321')->assertOk()->json('token');
+        request()->merge(['mpesa_change_given' => 1, 'mpesa_change_approval' => $token]);
+        $check();
+        $this->assertEquals($sale->id, $receipt->fresh()->consumed_by_transaction_id);
+        $this->assertNull(session('pos_mpesa_approvals.'.$token));
+        try {
+            $check();
+            $this->fail('The approval token must be single use.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString(__('payment.c2b_change_approval_required'), $e->getMessage());
+        }
+        $template = file_get_contents(resource_path('views/sale_pos/partials/supervisor_approval.blade.php'));
+        $html = \Illuminate\Support\Facades\Blade::render($template, ['asset_v' => 'test', 'pos_settings' => ['require_pos_supervisor' => 0]], true);
+        $this->assertStringContainsString('id="pos_mpesa_supervisor_approval"', $html);
+        $this->assertStringNotContainsString('id="pos_supervisor_approval"', $html);
+    }
+
+    public function test_manual_mpesa_approval_rejects_changed_expired_and_revoked_contexts_and_rolls_back_receipts(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $sale = ($this->createSaleFixture($business))('MANUAL-CHANGE-BOUND');
+        $receipt = \App\MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $sale->location_id,
+            'phone_number' => '254712345678', 'amount' => 20, 'payment_type' => 'sell',
+            'transaction_status' => 'paid', 'mpesa_receipt_number' => 'BOUNDCHANGE1',
+            'c2b_receipt_id' => 'BOUNDCHANGE1', 'account_reference' => 'BOUNDCHANGE1',
+        ]);
+        $replacement = $receipt->replicate();
+        $replacement->fill(['mpesa_receipt_number' => 'BOUNDCHANGE2', 'c2b_receipt_id' => 'BOUNDCHANGE2', 'account_reference' => 'BOUNDCHANGE2'])->save();
+        $payments = [
+            ['method' => 'mpesa', 'amount' => 20, 'mpesa_payment_id' => $receipt->id, 'mpesa_receipt_number' => $receipt->mpesa_receipt_number],
+            ['method' => 'cash', 'amount' => 5, 'is_return' => 1],
+        ];
+        $supervisor = User::factory()->create([
+            'business_id' => $business->id, 'is_pos_supervisor' => true, 'status' => 'active', 'allow_login' => 1,
+            'password' => bcrypt('manual-change-password'),
+        ]);
+        $supervisor->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('location.'.$sale->location_id));
+        $service = app(\App\Services\PosMpesaReceiptService::class);
+        foreach (['customer', 'total', 'payment', 'receipt', 'expired', 'cashier', 'revoked'] as $case) {
+            $token = $this->requestManualMpesaApproval($sale, $payments, 'manual-change-password')->assertOk()->json('token');
+            request()->merge(['mpesa_change_given' => 1, 'mpesa_change_approval' => $token]);
+            $changedSale = clone $sale;
+            $changedPayments = $payments;
+            if ($case === 'customer') $changedSale->contact_id++;
+            if ($case === 'total') {
+                $changedSale->final_total = 16;
+                $changedPayments[1]['amount'] = 4;
+            }
+            if ($case === 'payment') {
+                $changedPayments[] = ['method' => 'card', 'amount' => 1];
+                $changedPayments[1]['amount'] = 6;
+            }
+            if ($case === 'receipt') {
+                $changedPayments[0]['mpesa_payment_id'] = $replacement->id;
+                $changedPayments[0]['mpesa_receipt_number'] = $replacement->mpesa_receipt_number;
+            }
+            if ($case === 'expired') session()->put('pos_mpesa_approvals.'.$token.'.expires_at', now()->subMinute()->timestamp);
+            if ($case === 'cashier') $this->actingAs($supervisor);
+            if ($case === 'revoked') $supervisor->update(['is_pos_supervisor' => false]);
+            try {
+                DB::transaction(fn () => $service->validateAndConsume($changedSale, $changedPayments, false));
+                $this->fail('Invalid approval context must fail: '.$case);
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                $this->assertStringContainsString(__('payment.c2b_change_approval_required'), $e->getMessage());
+            }
+            $this->assertNull($receipt->fresh()->consumed_by_transaction_id);
+            $this->assertNull($replacement->fresh()->consumed_by_transaction_id);
+            $supervisor->update(['is_pos_supervisor' => true]);
+        }
+        $token = $this->requestManualMpesaApproval($sale, $payments, 'manual-change-password')->assertOk()->json('token');
+        request()->merge(['mpesa_change_given' => 1, 'mpesa_change_approval' => $token]);
+        try {
+            DB::transaction(function () use ($service, $sale, $payments) {
+                $service->validateAndConsume($sale, $payments, false);
+                throw new \RuntimeException('Simulated sale failure after approval.');
+            });
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Simulated sale failure after approval.', $e->getMessage());
+        }
+        $this->assertNull($receipt->fresh()->consumed_by_transaction_id);
+        $this->assertNull(session('pos_mpesa_approvals.'.$token));
+        $token = $this->requestManualMpesaApproval($sale, $payments, 'manual-change-password')->assertOk()->json('token');
+        request()->merge(['mpesa_change_given' => 1, 'mpesa_change_approval' => $token]);
+        DB::transaction(fn () => $service->validateAndConsume($sale, array_reverse($payments), false));
+        $this->assertEquals($sale->id, $receipt->fresh()->consumed_by_transaction_id);
+    }
+
+    public function test_manual_mpesa_retained_excess_requires_approval_and_binds_the_change_disposition(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_change_methods' => ['mpesa' => ['enabled' => false]],
+        ]);
+        $sale = ($this->createSaleFixture($business))('MANUAL-RETAINED-APPROVAL');
+        $sale->update(['final_total' => 25]);
+        $receipt = \App\MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $sale->location_id,
+            'phone_number' => '254712345678', 'amount' => 20, 'payment_type' => 'sell',
+            'transaction_status' => 'paid', 'mpesa_receipt_number' => 'RETAINAPPROVAL',
+            'c2b_receipt_id' => 'RETAINAPPROVAL', 'account_reference' => 'RETAINAPPROVAL',
+        ]);
+        $payments = [
+            ['method' => 'mpesa', 'amount' => 20, 'mpesa_payment_id' => $receipt->id, 'mpesa_receipt_number' => $receipt->mpesa_receipt_number],
+            ['method' => 'card', 'amount' => 10],
+            ['method' => 'cash', 'amount' => 0, 'is_return' => 1],
+        ];
+        $supervisor = User::factory()->create([
+            'business_id' => $business->id, 'is_pos_supervisor' => true, 'status' => 'active', 'allow_login' => 1,
+            'pos_supervisor_pin' => bcrypt('654321'),
+        ]);
+        $supervisor->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('location.'.$sale->location_id));
+        $service = app(\App\Services\PosMpesaReceiptService::class);
+        $this->actingAs(User::findOrFail($business->owner_id));
+        try {
+            DB::transaction(fn () => $service->validateAndConsume($sale, $payments, false));
+            $this->fail('A receipt below the full sale total but above the remaining balance needs approval.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString(__('payment.c2b_change_approval_required'), $e->getMessage());
+        }
+        foreach (['cash_given', 'switch_changed'] as $case) {
+            $token = $this->requestManualMpesaApproval($sale, $payments, '654321')->assertOk()->json('token');
+            request()->merge(['mpesa_change_approval' => $token, 'mpesa_excess_retained' => 1, 'mpesa_change_given' => 1]);
+            $changed = $payments;
+            if ($case === 'switch_changed') {
+                AdminSetting::first()->update([
+                    'business_central_change_methods' => ['mpesa' => ['enabled' => true]],
+                    'business_central_payment_methods' => ['cash' => 'CASH'],
+                ]);
+                request()->merge(['mpesa_excess_retained' => 0]);
+                $changed[2]['amount'] = 5;
+            }
+            try {
+                DB::transaction(fn () => $service->validateAndConsume($sale, $changed, false));
+                $this->fail('An approval must not permit a cash payout and retained credit or a changed disposition.');
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                $this->assertStringContainsString(__('payment.c2b_change_approval_required'), $e->getMessage());
+            }
+            $this->assertNull($receipt->fresh()->consumed_by_transaction_id);
+            AdminSetting::first()->update(['business_central_change_methods' => ['mpesa' => ['enabled' => false]]]);
+        }
+        $token = $this->requestManualMpesaApproval($sale, $payments, '654321')->assertOk()->json('token');
+        request()->merge(['mpesa_change_approval' => $token, 'mpesa_excess_retained' => 1, 'mpesa_change_given' => 0]);
+        DB::transaction(fn () => $service->validateAndConsume($sale, $payments, false));
+        $this->assertEquals($sale->id, $receipt->fresh()->consumed_by_transaction_id);
+        $this->assertNull(session('pos_mpesa_approvals.'.$token));
+    }
+
+    public function test_new_manual_mpesa_excess_is_unapplied_and_preserved_on_retry(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_mpesa_auto_post_enabled' => true, 'business_central_mpesa_payment_method' => 'MPESA',
+            'business_central_payment_methods' => ['card' => 'CARD'],
+            'business_central_change_methods' => ['mpesa' => ['enabled' => false]],
+        ]);
+        $sale = ($this->createSaleFixture($business))('NEW-RETAINED-MPESA');
+        $sale->update(['final_total' => 25]);
+        $sale->sell_lines()->firstOrFail()->update(['unit_price' => 25, 'unit_price_inc_tax' => 25]);
+        $sale->payment_lines()->create([
+            'business_id' => $business->id, 'method' => 'card', 'amount' => 10,
+            'paid_on' => now(), 'created_by' => $business->owner_id,
+        ]);
+        \App\MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $sale->location_id,
+            'phone_number' => '254712345678', 'amount' => 20, 'payment_type' => 'sell',
+            'transaction_status' => 'paid', 'mpesa_receipt_number' => 'NEWRETAINED',
+            'c2b_receipt_id' => 'NEWRETAINED', 'account_reference' => 'NEWRETAINED',
+            'consumed_by_transaction_id' => $sale->id,
+        ]);
+        $supported = false;
+        $payloads = [];
+        $invoicePosts = 0;
+        Http::fake(function ($request) use (&$payloads, &$invoicePosts, &$supported) {
+            $operation = substr(strrchr($request->header('SOAPAction')[0], ':'), 1);
+            if ($operation === 'GetPosPaymentCapabilities') {
+                return Http::response($this->vatSoapResponse($operation, ['unappliedPayments' => $supported]));
+            }
+            if ($operation === 'PostSaleV4') {
+                $invoicePosts++;
+            } else {
+                $xml = simplexml_load_string($request->body());
+                $payloads[] = [$operation, json_decode((string) $xml->xpath('//*[local-name()="paymentJson"]')[0], true)];
+            }
+            return Http::response($this->vatSoapResponse($operation, ['id' => 'retained-id', 'number' => 'BC-RETAINED']));
+        });
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('An unsupported BC codeunit must fail before posting the invoice.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Publish the updated Business Central sales codeunit', $e->getMessage());
+        }
+        Http::assertSentCount(1);
+        $this->assertSame(0, $invoicePosts);
+        $supported = true;
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        $mpesa = array_values(array_filter($payloads, fn ($payload) => $payload[0] === 'ApplyConfirmedMpesaPaymentV3'));
+        $this->assertCount(1, $mpesa);
+        $this->assertEquals(20, $mpesa[0][1]['amount']);
+        $this->assertEquals(5, $mpesa[0][1]['unappliedAmount']);
+        $this->assertArrayNotHasKey('changeAmount', $mpesa[0][1]);
+        $this->assertArrayNotHasKey('changePaymentMethodCode', $mpesa[0][1]);
+        AdminSetting::first()->update([
+            'business_central_change_methods' => ['mpesa' => ['enabled' => true]],
+            'business_central_mpesa_payment_method' => 'NEWMPESA',
+        ]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale->fresh()));
+        $mpesaRetry = array_values(array_filter($payloads, fn ($payload) => $payload[0] === 'ApplyConfirmedMpesaPaymentV3'));
+        $this->assertCount(2, $mpesaRetry);
+        $this->assertSame($mpesaRetry[0], $mpesaRetry[1]);
+        $this->assertSame(1, $invoicePosts);
+    }
+
     public function test_bc_mpesa_overpayment_uses_versioned_cash_refund_payload(): void
     {
         $business = $this->configureIntegration();
@@ -3095,6 +3837,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'business_central_sales_codeunit_url' => 'https://bc.test/soap',
             'business_central_mpesa_payment_method' => 'MPESA',
             'business_central_mpesa_change_payment_method' => 'CASH',
+            'business_central_change_methods' => ['mpesa' => ['enabled' => true, 'code' => 'CASH']],
             'business_central_mpesa_auto_post_enabled' => true,
         ]);
         Http::fake(function ($request) {
@@ -3114,16 +3857,16 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'consumed_by_transaction_id' => $sale->id,
         ]);
         BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $sale->id)->delete();
-        AdminSetting::first()->update(['business_central_mpesa_change_payment_method' => null]);
+        AdminSetting::first()->update(['business_central_payment_methods' => ['cash' => null]]);
         $before = Http::recorded()->count();
         try {
             app(BusinessCentralSyncService::class)->syncSale($sale);
             $this->fail('Missing cash change configuration must block invoice posting.');
         } catch (\RuntimeException $e) {
-            $this->assertStringContainsString('Cash Change Payment Method Code', $e->getMessage());
+            $this->assertStringContainsString('Cash Payment Method Code', $e->getMessage());
         }
         Http::assertSentCount($before);
-        AdminSetting::first()->update(['business_central_mpesa_change_payment_method' => 'CASH']);
+        AdminSetting::first()->update(['business_central_payment_methods' => ['cash' => 'CASH']]);
         $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
         Http::assertSent(function ($request) {
             if (! str_contains($request->header('SOAPAction')[0], ':ApplyConfirmedMpesaPaymentV2')) return false;
@@ -3147,6 +3890,10 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'business_central_mpesa_auto_post_enabled' => true,
             'business_central_mpesa_payment_method' => 'MPESA',
             'business_central_mpesa_change_payment_method' => 'CASH',
+            'business_central_change_methods' => [
+                'cash' => ['enabled' => true, 'code' => 'CASHBACK'],
+                'mpesa' => ['enabled' => true, 'code' => 'MCHANGE'],
+            ],
             'business_central_payment_methods' => $codes,
         ]);
         $sale = ($this->createSaleFixture($business))('ALL-POS-METHODS');
@@ -3197,7 +3944,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         } catch (\RuntimeException $e) {
             $this->assertStringContainsString('Card payment unavailable', $e->getMessage());
         }
-        $this->assertSame(['PostSaleV4', 'ApplyPosPayment', 'ApplyConfirmedMpesaPaymentV2', 'ApplyPosPayment'], $operations);
+        $this->assertSame(['PostSaleV4', 'ApplyConfirmedMpesaPaymentV2', 'ApplyPosPayment'], $operations);
         $this->assertDatabaseHas('business_central_mappings', [
             'entity_type' => 'sale', 'local_id' => $sale->id, 'status' => 'failed', 'bc_id' => 'all-methods-id',
         ]);
@@ -3205,16 +3952,15 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $payloads = [];
         $failCard = false;
         $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
-        $this->assertCount(count($methods) + 1, $payloads);
+        $this->assertCount(count($methods), $payloads);
         $this->assertSame(1, count(array_filter($operations, fn ($operation) => $operation === 'PostSaleV4')));
         $this->assertSame($firstAttempt, array_slice($payloads, 0, count($firstAttempt)));
-        $this->assertEquals(5, array_sum(array_column($payloads, 'changeAmount')));
-        $this->assertSame($codes['cash'], $payloads[0]['paymentMethodCode']);
-        $this->assertSame(1, $payloads[0]['changeAmount']);
-        $this->assertSame('MPESA', $payloads[1]['paymentMethodCode']);
-        $this->assertSame(4, $payloads[1]['changeAmount']);
-        $this->assertSame('MIXEDRECEIPT1', $payloads[1]['receiptNumber']);
-        foreach ($sale->payment_lines()->where('is_return', 0)->where('method', '!=', 'mpesa')->get() as $line) {
+        $this->assertEquals(4, array_sum(array_column($payloads, 'changeAmount')));
+        $this->assertSame('MPESA', $payloads[0]['paymentMethodCode']);
+        $this->assertSame(4, $payloads[0]['changeAmount']);
+        $this->assertSame($codes['cash'], $payloads[0]['changePaymentMethodCode']);
+        $this->assertSame('MIXEDRECEIPT1', $payloads[0]['receiptNumber']);
+        foreach ($sale->payment_lines()->where('is_return', 0)->whereNotIn('method', ['mpesa', 'cash'])->get() as $line) {
             $matching = array_values(array_filter($payloads, fn ($payload) => $payload['paymentMethodCode'] === $codes[$line->method]));
             $this->assertCount(1, $matching);
             $this->assertSame('POS-'.strtoupper(base_convert((string) $business->id, 10, 36)).'-'.strtoupper(base_convert((string) $line->id, 10, 36)), $matching[0]['receiptNumber']);
@@ -3233,6 +3979,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'business_central_mpesa_auto_post_enabled' => true,
             'business_central_payment_methods' => ['cash' => 'CASH'],
             'business_central_mpesa_change_payment_method' => 'CHANGE',
+            'business_central_change_methods' => ['cash' => ['enabled' => true, 'code' => 'CHANGE']],
         ]);
         $makeSale = $this->createSaleFixture($business);
         $payloads = [];
@@ -3245,6 +3992,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><'.$operation.'_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/soap"><return_value>{"success":true,"id":"cash-invoice-id","number":"BC-CASH"}</return_value></'.$operation.'_Result></soap:Body></soap:Envelope>', 200);
         });
         foreach ([[15, 0], [20, 5], [10, 0], [5, 5]] as $index => [$amount, $change]) {
+            $beforePayment = count($payloads);
             $sale = $makeSale('CASH-'.$index);
             $sale->payment_lines()->create([
                 'business_id' => $business->id, 'method' => 'cash', 'amount' => $amount,
@@ -3258,12 +4006,13 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             }
             $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
             $payload = end($payloads);
-            $this->assertSame($amount, $payload['amount']);
-            $this->assertSame('CASH', $payload['paymentMethodCode']);
-            $this->assertSame($change, $payload['changeAmount'] ?? 0);
-            if ($change > 0) {
-                $this->assertSame('CHANGE', $payload['changePaymentMethodCode']);
+            if ($amount === $change) {
+                $this->assertCount($beforePayment, $payloads);
+                continue;
             }
+            $this->assertSame($amount - $change, $payload['amount']);
+            $this->assertSame('CASH', $payload['paymentMethodCode']);
+            $this->assertArrayNotHasKey('changeAmount', $payload);
         }
         $before = count($payloads);
         AdminSetting::first()->update([
@@ -3276,6 +4025,234 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $sale->update(['is_direct_sale' => true]);
         $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
         $this->assertCount($before, $payloads);
+    }
+
+    public function test_net_cash_and_legacy_unapplied_payment_plans_are_preserved_on_retry(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_mpesa_payment_method' => 'MPESA',
+            'business_central_payment_methods' => ['cash' => 'CASH', 'card' => 'CARD'],
+            'business_central_change_methods' => [
+                'cash' => ['enabled' => false, 'code' => 'CCHANGE'],
+                'mpesa' => ['enabled' => false, 'code' => 'MCHANGE'],
+                'card' => ['enabled' => false, 'code' => 'CARDCHANGE'],
+            ],
+        ]);
+        $payloads = [];
+        Http::fake(function ($request) use (&$payloads) {
+            $operation = substr(strrchr($request->header('SOAPAction')[0], ':'), 1);
+            if ($operation === 'GetPosPaymentCapabilities') {
+                return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><GetPosPaymentCapabilities_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/soap"><return_value>{"success":true,"unappliedPayments":true}</return_value></GetPosPaymentCapabilities_Result></soap:Body></soap:Envelope>');
+            }
+            if ($operation !== 'PostSaleV4') {
+                $xml = simplexml_load_string($request->body());
+                $payloads[] = [$operation, json_decode((string) $xml->xpath('//*[local-name()="paymentJson"]')[0], true)];
+            }
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><'.$operation.'_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/soap"><return_value>{"success":true,"id":"change-id","number":"BC-CHANGE"}</return_value></'.$operation.'_Result></soap:Body></soap:Envelope>');
+        });
+        $makeSale = $this->createSaleFixture($business);
+        $addChange = function ($sale, $method, $amount = 20) use ($business) {
+            $sale->payment_lines()->create(['business_id' => $business->id, 'method' => $method, 'amount' => $amount, 'paid_on' => now(), 'created_by' => $business->owner_id]);
+            $sale->payment_lines()->create(['business_id' => $business->id, 'method' => 'cash', 'amount' => 5, 'is_return' => 1, 'paid_on' => now(), 'created_by' => $business->owner_id]);
+        };
+        $cash = $makeSale('NET-CASH');
+        $addChange($cash, 'cash');
+        $cash->final_total = (float) $cash->final_total;
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($cash));
+        $this->assertSame('ApplyPosPayment', $payloads[0][0]);
+        $this->assertEquals(15, $payloads[0][1]['amount']);
+        $this->assertArrayNotHasKey('changeAmount', $payloads[0][1]);
+        $first = $payloads[0];
+        AdminSetting::first()->update(['business_central_change_methods' => ['cash' => ['enabled' => true, 'code' => 'NEWCASH']]]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($cash->fresh()));
+        $this->assertEquals($first, $payloads[1]);
+        $mapping = BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $cash->id)->firstOrFail();
+        $plan = $mapping->payment_plan;
+        $signature = new \ReflectionMethod(BusinessCentralSyncService::class, 'paymentPlanSignature');
+        $plan['signature'] = $signature->invoke(app(BusinessCentralSyncService::class), $cash->fresh(), true);
+        $mapping->update(['payment_plan' => $plan]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($cash->fresh()));
+        $cash->payment_lines()->where('is_return', 0)->firstOrFail()->update(['amount' => 21]);
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($cash);
+            $this->fail('Changed payments must require reconciliation.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('payments changed', $e->getMessage());
+        }
+
+        $card = $makeSale('CREDIT-CARD');
+        $addChange($card, 'card');
+        $saveLegacyPlan = function ($sale, $method, $reference, $code) {
+            $signature = new \ReflectionMethod(BusinessCentralSyncService::class, 'paymentPlanSignature');
+            BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $sale->id)->firstOrFail()->update([
+                'business_id' => $sale->business_id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+                'bc_id' => 'change-id', 'bc_number' => 'BC-CHANGE', 'status' => 'failed', 'last_synced_at' => now(),
+                'payment_plan' => [
+                    'signature' => $signature->invoke(app(BusinessCentralSyncService::class), $sale),
+                    'payments' => [[
+                        'posMethod' => $method, 'receiptNumber' => $reference, 'amount' => 20,
+                        'unappliedAmount' => 5, 'paymentMethodCode' => $code, 'postingDate' => '2026-12-08',
+                    ]],
+                ],
+            ]);
+        };
+        $saveLegacyPlan($card, 'card', 'LEGACY-CARD', 'CARD');
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($card));
+        $cardPayload = end($payloads);
+        $this->assertSame('ApplyPosPaymentV2', $cardPayload[0]);
+        $this->assertEquals(20, $cardPayload[1]['amount']);
+        $this->assertEquals(5, $cardPayload[1]['unappliedAmount']);
+
+        $mpesa = $makeSale('CREDIT-MPESA');
+        $mpesa->payment_lines()->create(['business_id' => $business->id, 'method' => 'cash', 'amount' => 5, 'is_return' => 1, 'paid_on' => now(), 'created_by' => $business->owner_id]);
+        \App\MpesaPayment::create([
+            'business_id' => $business->id, 'phone_number' => '254712345678', 'amount' => 20,
+            'payment_type' => 'sell', 'transaction_status' => 'paid', 'mpesa_receipt_number' => 'CREDITMPESA',
+            'account_reference' => 'CREDITMPESA', 'consumed_by_transaction_id' => $mpesa->id,
+        ]);
+        $saveLegacyPlan($mpesa, 'mpesa', 'CREDITMPESA', 'MPESA');
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($mpesa));
+        $mpesaPayload = end($payloads);
+        $this->assertSame('ApplyConfirmedMpesaPaymentV3', $mpesaPayload[0]);
+        $this->assertEquals(20, $mpesaPayload[1]['amount']);
+        $this->assertEquals(5, $mpesaPayload[1]['unappliedAmount']);
+    }
+
+    public function test_manual_change_requires_supported_bc_codeunit_before_invoice_posting(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_payment_methods' => ['card' => 'CARD'],
+        ]);
+        $sale = ($this->createSaleFixture($business))('OLD-BC-CHANGE');
+        $sale->payment_lines()->create(['business_id' => $business->id, 'method' => 'card', 'amount' => 20, 'paid_on' => now(), 'created_by' => $business->owner_id]);
+        $sale->payment_lines()->create(['business_id' => $business->id, 'method' => 'cash', 'amount' => 5, 'is_return' => 1, 'paid_on' => now(), 'created_by' => $business->owner_id]);
+        $signature = new \ReflectionMethod(BusinessCentralSyncService::class, 'paymentPlanSignature');
+        BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $sale->id)->firstOrFail()->update([
+            'business_id' => $business->id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+            'bc_id' => 'old-change-id', 'status' => 'failed', 'last_synced_at' => now(),
+            'payment_plan' => [
+                'signature' => $signature->invoke(app(BusinessCentralSyncService::class), $sale),
+                'payments' => [[
+                    'posMethod' => 'card', 'receiptNumber' => 'LEGACY-CARD', 'amount' => 20,
+                    'unappliedAmount' => 5, 'paymentMethodCode' => 'CARD', 'postingDate' => '2026-12-08',
+                ]],
+            ],
+        ]);
+        Http::fake(fn () => Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><GetPosPaymentCapabilities_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/soap"><return_value>{"success":true,"unappliedPayments":false}</return_value></GetPosPaymentCapabilities_Result></soap:Body></soap:Envelope>'));
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('An unsupported codeunit must not post the invoice.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Publish the updated Business Central sales codeunit', $e->getMessage());
+        }
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => str_contains($request->header('SOAPAction')[0], ':GetPosPaymentCapabilities'));
+    }
+
+    public function test_only_mpesa_can_fund_non_cash_change_and_requires_the_cash_payment_code(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('CREDIT-GUARD');
+        AdminSetting::first()->update([
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_change_methods' => ['card' => ['enabled' => true, 'code' => 'CARDCHANGE']],
+        ]);
+        $service = app(BusinessCentralSyncService::class);
+        $validate = fn ($payments) => $service->validatePosChangeUntilCreditAvailable($sale, $payments, false);
+        $validate([['method' => 'cash', 'amount' => 20]]);
+        $validate([['method' => 'mpesa', 'amount' => 15]]);
+        $validate([['method' => 'card', 'amount' => 15]]);
+        try {
+            $validate([['method' => 'card', 'amount' => 20]]);
+            $this->fail('Legacy card change settings must not permit new card overpayments.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString('Use the exact amount', $e->errors()['payment'][0]);
+        }
+        $validate([['method' => 'mpesa', 'amount' => 15], ['method' => 'cash', 'amount' => 5]]);
+        try {
+            $validate([['method' => 'mpesa', 'amount' => 20]]);
+            $this->fail('Non-cash change must not create spendable BC credit after giving cash.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString('Only M-Pesa with change posting enabled', $e->errors()['payment'][0]);
+        }
+        try {
+            app(\App\Utils\TransactionUtil::class)->createOrUpdatePaymentLines(
+                $sale, [['method' => 'mpesa', 'amount' => 20]], $business->id, $business->owner_id, false
+            );
+            $this->fail('The payment persistence path must enforce the safeguard.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString('Only M-Pesa with change posting enabled', $e->errors()['payment'][0]);
+        }
+        try {
+            $validate([['method' => 'mpesa', 'amount' => 20], ['method' => 'cash', 'amount' => 1]]);
+            $this->fail('Cash must not hide a remaining non-cash overpayment.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString('Only M-Pesa with change posting enabled', $e->errors()['payment'][0]);
+        }
+        AdminSetting::first()->update([
+            'business_central_change_methods' => ['mpesa' => ['enabled' => true, 'code' => 'OLDCHANGE']],
+            'business_central_payment_methods' => ['cash' => null],
+        ]);
+        try {
+            app(BusinessCentralSyncService::class)->validatePosChangeUntilCreditAvailable($sale, [['method' => 'mpesa', 'amount' => 20]], false);
+            $this->fail('A legacy M-Pesa change code must not replace the Cash Payment Method Code.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString('Cash Payment Method Code', $e->errors()['payment'][0]);
+        }
+        AdminSetting::first()->update(['business_central_payment_methods' => ['cash' => 'CASH']]);
+        app(BusinessCentralSyncService::class)->validatePosChangeUntilCreditAvailable($sale, [['method' => 'mpesa', 'amount' => 20]], false);
+        AdminSetting::first()->update(['business_central_mpesa_auto_post_enabled' => false]);
+        app(BusinessCentralSyncService::class)->validatePosChangeUntilCreditAvailable($sale, [['method' => 'mpesa', 'amount' => 20]], false);
+        $this->assertTrue(true);
+    }
+
+    public function test_obsolete_change_settings_cannot_create_new_card_or_disabled_mpesa_credit(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_mpesa_payment_method' => 'MPESA',
+            'business_central_payment_methods' => ['card' => 'CARD', 'cash' => 'CASH'],
+            'business_central_change_methods' => [
+                'card' => ['enabled' => true, 'code' => 'OLDCHANGE'],
+                'mpesa' => ['enabled' => false, 'code' => 'OLDCHANGE'],
+            ],
+        ]);
+        $makeSale = $this->createSaleFixture($business);
+        $sales = ['card' => $makeSale('BLOCK-CHANGE-card'), 'mpesa' => $makeSale('BLOCK-CHANGE-mpesa')];
+        Http::fake();
+        foreach ($sales as $method => $sale) {
+            $sale->payment_lines()->create([
+                'business_id' => $business->id, 'method' => 'cash', 'amount' => 5, 'is_return' => 1,
+                'paid_on' => now(), 'created_by' => $business->owner_id,
+            ]);
+            if ($method === 'mpesa') {
+                \App\MpesaPayment::create([
+                    'business_id' => $business->id, 'phone_number' => '254712345678', 'amount' => 20,
+                    'payment_type' => 'sell', 'transaction_status' => 'paid', 'mpesa_receipt_number' => 'BLOCKCHANGE',
+                    'account_reference' => 'BLOCKCHANGE', 'consumed_by_transaction_id' => $sale->id,
+                ]);
+            } else {
+                $sale->payment_lines()->create([
+                    'business_id' => $business->id, 'method' => $method, 'amount' => 20,
+                    'paid_on' => now(), 'created_by' => $business->owner_id,
+                ]);
+            }
+            try {
+                app(BusinessCentralSyncService::class)->syncSale($sale);
+                $this->fail('Unsupported change must be rejected before posting a BC invoice.');
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString('Only M-Pesa with change posting enabled', $e->getMessage());
+            }
+        }
+        Http::assertNothingSent();
     }
 
     public function test_invalid_pos_payment_allocations_block_new_bc_invoice_posting(): void
@@ -3313,7 +4290,6 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         ]);
         $checkError('cash change only');
         $change->update(['method' => 'cash']);
-        $checkError('Cash Change Payment Method Code');
         $change->update(['amount' => 16]);
         $checkError('Cash change exceeds');
         $change->delete();
@@ -3942,6 +4918,36 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             .htmlspecialchars(json_encode(['success' => true] + $response), ENT_XML1).'</return_value></'.$operation.'_Result></soap:Body></soap:Envelope>';
     }
 
+    protected function requestManualMpesaApproval(Transaction $sale, array $payments, string $password)
+    {
+        $cashier = User::findOrFail($sale->created_by);
+        foreach (['sell.create', 'location.'.$sale->location_id] as $permission) {
+            $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($permission));
+        }
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-manual-mpesa-approval', [\App\Http\Controllers\PosSupervisorApprovalController::class, 'store']
+        );
+        $rows = [];
+        $change = 0;
+        foreach ($payments as $payment) {
+            if (! empty($payment['is_return'])) {
+                $change += $payment['amount'];
+                $rows['change_return'] = ['method' => $payment['method']];
+            } else {
+                $payment['amount'] = (string) $payment['amount'];
+                $rows[] = $payment;
+            }
+        }
+
+        return $this->actingAs($cashier)->withSession([
+            'user.business_id' => $sale->business_id, 'user.id' => $cashier->id,
+        ])->postJson('http://localhost/test-manual-mpesa-approval', [
+            'password' => $password, 'action' => 'mpesa_overpayment', 'location_id' => $sale->location_id,
+            'contact_id' => $sale->contact_id, 'final_total' => $sale->final_total,
+            'change_return' => $change, 'payment' => $rows,
+        ]);
+    }
+
     protected function createSaleFixture(Business $business): \Closure
     {
         $invoiceLayout = InvoiceLayout::create(['name' => 'Default Layout', 'business_id' => $business->id]);
@@ -4063,6 +5069,35 @@ class BusinessCentralSalespersonSyncTest extends TestCase
 
             return $transaction;
         };
+    }
+
+    protected function createScaleBarcodeFixture(): array
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $business->update([
+            'pos_settings' => json_encode(['enable_weighing_scale' => 1]),
+            'weighing_scale_setting' => [
+                'label_prefix' => '21', 'product_sku_length' => 4, 'qty_length' => 4, 'qty_length_decimal' => -1,
+            ],
+        ]);
+        $sale = ($this->createSaleFixture($business))('SCALE-LABEL');
+        $line = $sale->sell_lines()->firstOrFail();
+        $line->product->update(['sku' => '10011', 'barcode_type' => 'EAN-13']);
+        Variation::findOrFail($line->variation_id)->update(['sub_sku' => '10011']);
+        $line->product->product_locations()->attach($sale->location_id);
+        $owner = User::findOrFail($business->owner_id);
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('access_all_locations'));
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-scale-barcode-search', [\App\Http\Controllers\ProductController::class, 'getProducts']
+        );
+        $this->actingAs($owner)->withSession([
+            'user.business_id' => $business->id,
+            'business' => ['quantity_precision' => 3, 'common_settings' => []],
+            'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
+        ])->withHeaders(['X-Requested-With' => 'XMLHttpRequest']);
+
+        return [$business, $sale, $line, 'http://localhost/test-scale-barcode-search?weighing_barcode_lookup=1&term=2110011000253&location_id='.$sale->location_id];
     }
 
     protected function configureIntegration(): Business

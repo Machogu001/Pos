@@ -27,8 +27,7 @@
 <head>
     <!-- Tell the browser to be responsive to screen width -->
     <meta charset="utf-8">
-    <!-- Viewport: default to desktop view on phones/tablets unless user opts into mobile view -->
-    <meta id="meta-viewport" name="viewport" content="width=1024">
+    <meta id="meta-viewport" name="viewport" content="width=device-width, initial-scale=1">
     <script>
         (function () {
             var ignoredPhrases = [
@@ -78,7 +77,7 @@
     <script>
         (function(){
             try {
-                var pref = @if($in_app) 'mobile' @else (localStorage.getItem('preferred_view') || 'desktop') @endif;
+                var pref = @if($in_app) 'mobile' @else (localStorage.getItem('preferred_view') || 'mobile') @endif;
                 var meta = document.getElementById('meta-viewport');
                 function apply(p){
                     if (!meta) return;
@@ -87,7 +86,7 @@
                         meta.setAttribute('content', 'width=1024');
                     } else {
                         // Standard responsive mobile viewport
-                        meta.setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=yes');
+                        meta.setAttribute('content', 'width=device-width, initial-scale=1');
                     }
                 }
                 apply(pref);
@@ -227,6 +226,7 @@
         </main>
 
         @include('home.todays_profit_modal')
+        @include('layouts.partials.business_central_sync_modal')
         <!-- /.content-wrapper -->
 
         <!-- Task/ToDo modal container -->
@@ -276,19 +276,35 @@
                     if (el && typeof el.play === 'function') { el.currentTime = 0; el.play(); }
                 } catch(e) {}
             };
-            window.showBusinessCentralError = function(message) {
+            window.showBusinessCentralError = function(message, notice) {
                 window.playWarning();
                 if (window.Swal) {
                     return Swal.fire({
                         icon: 'warning',
                         title: 'Business Central Sync Failed',
                         text: message,
+                        topLayer: typeof HTMLElement.prototype.showPopover === 'function',
                         confirmButtonText: 'I understand',
-                        allowOutsideClick: false
+                        allowOutsideClick: false,
+                        didOpen: function() {
+                            var text = Swal.getHtmlContainer();
+                            if (text) {
+                                text.style.whiteSpace = 'pre-wrap';
+                                text.style.overflowWrap = 'anywhere';
+                                text.style.maxHeight = '50vh';
+                                text.style.overflowY = 'auto';
+                            }
+                            var footer = Swal.getFooter();
+                            if (footer && notice) {
+                                footer.textContent = notice;
+                                footer.style.display = 'flex';
+                            }
+                        }
                     });
                 }
                 if (window.toastr) {
                     toastr.warning(message, 'Business Central Sync Failed', {
+                        escapeHtml: true,
                         closeButton: true,
                         timeOut: 0,
                         extendedTimeOut: 0
@@ -328,7 +344,7 @@
                     }
                     if (msg) {
                         if (raw && raw.integration === 'business_central' && ['warning', 'error'].includes(type)) {
-                            window.showBusinessCentralError(msg);
+                            window.showBusinessCentralError(msg, raw.business_central_notice);
                         } else if (typeof window.showToast === 'function') {
                             window.showToast(type, msg);
                         } else if (window.Swal) {
@@ -390,7 +406,7 @@
             if ('serviceWorker' in navigator) {
                 window.addEventListener('load', function() {
                     // Append asset version to bust caches and force browser to fetch latest SW
-                    navigator.serviceWorker.register('{{ url("service-worker.js") }}?v={{ $asset_v }}')
+                    navigator.serviceWorker.register('{{ url("service-worker.js") }}?v={{ filemtime(public_path('service-worker.js')) }}', { updateViaCache: 'none' })
                         .then(function() {})
                         .catch(function() {});
                 });
@@ -429,26 +445,20 @@
 
     #scrollable-container{
         position:relative;
+        overflow-x: auto;
     }
-    
-    /* Prevent horizontal scrollbar globally */
-    body, html {
-        overflow-x: hidden !important;
-        max-width: 100vw;
-    }
-    
-    .tw-flex {
-        max-width: 100vw;
-        overflow-x: hidden;
-    }
-    
+
     main {
         max-width: 100%;
-        overflow-x: hidden;
     }
 
-
-
+    @media (max-width: 767px) {
+        .bremac-header-row,
+        .bremac-header-actions {
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+    }
 
 </style>
 

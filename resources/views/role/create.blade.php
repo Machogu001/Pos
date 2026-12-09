@@ -65,6 +65,7 @@
         </div>
         <hr>
 
+        @include('role.partials.business_central_permissions')
         <div class="row check_group">
         <div class="col-md-1">
           <h4>@lang( 'role.user' )</h4>
@@ -668,6 +669,15 @@
                     {!! Form::checkbox('permissions[]', 'pos.approve_removal', false, ['class' => 'input-icheck']); !!}
                     {{ __('lang_v1.pos_approve_removal') }}
                   </label>
+                </div>
+              </div>
+              <div class="col-md-12">
+                <div class="checkbox">
+                  <label>
+                    {!! Form::checkbox('permissions[]', 'pos.view_optional_payment_fields', false, ['class' => 'input-icheck']); !!}
+                    {{ __('lang_v1.pos_optional_payment_fields') }}
+                  </label>
+                  @show_tooltip(__('lang_v1.pos_optional_payment_fields_help'))
                 </div>
               </div>
               <div class="col-md-12">

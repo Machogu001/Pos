@@ -80,6 +80,17 @@ Deploy, update, and install flows also handle permission-cache reset failures mo
 gracefully so releases do not abort unnecessarily on environments with stricter
 filesystem or cache permissions.
 
+## POS checkout defaults
+
+Configure change payouts under **Business Settings → System → Default account mappings (by transaction type)**:
+
+- **Default change return payment method** falls back to **Cash**.
+- **Default change return payment account** takes priority when no account is selected manually. Leave it on **Automatic** to use the location account for the change method, then **Default Payment Account**.
+- Cash overpayments and M-Pesa cash refunds remain cash-only; these settings do not change BC payment-method or bank/G/L mappings.
+- Optional checkout account and note fields are hidden by default. Enable **Show optional POS checkout fields (accounts and notes)** under **User Management → Roles → POS Sale** when needed.
+
+Help icons beside the mapping fields explain their purpose and fallback behavior. Hover, tap or focus an icon with the keyboard. See the [checkout guide](docs/BUSINESS_CENTRAL.md#optional-pos-checkout-fields) for details.
+
 ## Microsoft Dynamics 365 Business Central
 
 The POS can optionally use Dynamics 365 Business Central as the system of record for products, customers, vendors, salespeople, and branch inventory.

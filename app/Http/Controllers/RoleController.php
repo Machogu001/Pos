@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\SellingPriceGroup;
+use App\Services\BusinessCentralSyncService;
 use App\Utils\ModuleUtil;
 use Illuminate\Http\Request;
 use Spatie\Permission\Models\Permission;
@@ -115,9 +116,10 @@ class RoleController extends Controller
             abort(403, 'Unauthorized action.');
         }
 
+        $this->validateBusinessCentralSyncPermission($request);
         try {
             $role_name = $request->input('name');
-            $permissions = $request->input('permissions');
+            $permissions = $request->input('permissions') ?? [];
             $business_id = $request->session()->get('user.business_id');
 
             $count = Role::where('name', $role_name.'#'.$business_id)
@@ -237,9 +239,11 @@ class RoleController extends Controller
             abort(403, 'Unauthorized action.');
         }
 
+        $role = Role::where('business_id', $request->session()->get('user.business_id'))->findOrFail($id);
+        $this->validateBusinessCentralSyncPermission($request, $role);
         try {
             $role_name = $request->input('name');
-            $permissions = $request->input('permissions');
+            $permissions = $request->input('permissions') ?? [];
             $business_id = $request->session()->get('user.business_id');
 
             $count = Role::where('name', $role_name.'#'.$business_id)
@@ -247,8 +251,6 @@ class RoleController extends Controller
                         ->where('business_id', $business_id)
                         ->count();
             if ($count == 0) {
-                $role = Role::findOrFail($id);
-
                 if (! $role->is_default || $role->name == 'Cashier#'.$business_id) {
                     if ($role->name == 'Cashier#'.$business_id) {
                         $role->is_default = 0;
@@ -285,9 +287,7 @@ class RoleController extends Controller
 
                     $this->__createPermissionIfNotExists($permissions);
 
-                    if (! empty($permissions)) {
-                        $role->syncPermissions($permissions);
-                    }
+                    $role->syncPermissions($permissions);
 
                     $output = ['success' => 1,
                         'msg' => __('user.role_updated'),
@@ -350,6 +350,23 @@ class RoleController extends Controller
             }
 
             return $output;
+        }
+    }
+
+    private function validateBusinessCentralSyncPermission(Request $request, ?Role $role = null): void
+    {
+        $data = $request->validate([
+            'permissions' => 'nullable|array', 'permissions.*' => 'string',
+            'radio_option' => 'nullable|array', 'radio_option.*' => 'string',
+            'spg_permissions' => 'nullable|array', 'spg_permissions.*' => 'string',
+        ]);
+        $permissions = array_merge($data['permissions'] ?? [], $data['radio_option'] ?? [], $data['spg_permissions'] ?? []);
+        if (in_array('business_central.sync', $permissions, true)
+            && ! app(BusinessCentralSyncService::class)->enabledFor((int) $request->session()->get('user.business_id'))
+            && ! ($role && $role->permissions->contains('name', 'business_central.sync'))) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'permissions' => __('payment.bc_sync_permission_disabled'),
+            ]);
         }
     }
 

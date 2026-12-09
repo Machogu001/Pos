@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\AdminSetting;
+use App\Exceptions\BusinessCentralResponseException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -386,17 +387,23 @@ class BusinessCentralClient
     public function applyConfirmedMpesaPayment(array $payload): array
     {
         return $this->callSalesCodeunit(
-            ! empty($payload['changeAmount']) ? 'ApplyConfirmedMpesaPaymentV2' : 'ApplyConfirmedMpesaPayment',
+            ! empty($payload['unappliedAmount']) ? 'ApplyConfirmedMpesaPaymentV3'
+                : (! empty($payload['changeAmount']) ? 'ApplyConfirmedMpesaPaymentV2' : 'ApplyConfirmedMpesaPayment'),
             ['paymentJson' => json_encode($payload, JSON_THROW_ON_ERROR)],
             'apply confirmed M-Pesa payment to BC invoice',
             120
         );
     }
 
+    public function posPaymentCapabilities(): array
+    {
+        return $this->callSalesCodeunit('GetPosPaymentCapabilities', [], 'check POS payment capabilities', 30);
+    }
+
     public function applyPosPayment(array $payload): array
     {
         return $this->callSalesCodeunit(
-            'ApplyPosPayment',
+            ! empty($payload['unappliedAmount']) ? 'ApplyPosPaymentV2' : 'ApplyPosPayment',
             ['paymentJson' => json_encode($payload, JSON_THROW_ON_ERROR)],
             'apply POS payment to BC invoice',
             120
@@ -577,9 +584,15 @@ class BusinessCentralClient
             return;
         }
 
-        $message = $response->json('error.message') ?: $response->body();
-        throw new RuntimeException(
-            'Business Central could not '.$operation.' (HTTP '.$response->status().'): '.mb_substr($message, 0, 1000)
+        $result = $response->json();
+        $message = is_array($result) ? $this->errorMessage($result) : null;
+        if ($message === null) {
+            $body = (string) $response->body();
+            $message = str_contains(strtolower((string) $response->header('Content-Type')), 'text/html')
+                ? trim(strip_tags($body)) : $body;
+        }
+        throw new BusinessCentralResponseException(
+            $message, 'Business Central could not '.$operation.' (HTTP '.$response->status().')'
         );
     }
 
@@ -587,19 +600,23 @@ class BusinessCentralClient
     {
         $document = new \DOMDocument();
         $previous = libxml_use_internal_errors(true);
-        $loaded = $document->loadXML((string) $response->body(), LIBXML_NONET);
+        $body = (string) $response->body();
+        $loaded = $body !== '' && $document->loadXML($body, LIBXML_NONET);
         libxml_clear_errors();
         libxml_use_internal_errors($previous);
 
         if (! $loaded) {
+            $this->ensureSuccessful($response, $operation);
             throw new RuntimeException('Business Central returned invalid SOAP XML while attempting to '.$operation.'.');
         }
 
         $xpath = new \DOMXPath($document);
-        $fault = $xpath->query('//*[local-name()="faultstring"]')->item(0);
+        $fault = $xpath->query('//*[local-name()="Fault"]//*[local-name()="faultstring" or (local-name()="Text" and local-name(..)="Reason")]')->item(0);
         if (! $response->successful() || $fault) {
-            $message = $fault?->textContent ?: 'HTTP '.$response->status();
-            throw new RuntimeException('Business Central could not '.$operation.': '.mb_substr($message, 0, 1000));
+            $message = $fault?->textContent
+                ?: $xpath->query('//*[local-name()="error"]/*[local-name()="message"]')->item(0)?->textContent
+                ?: 'HTTP '.$response->status();
+            throw new BusinessCentralResponseException($message, 'Business Central could not '.$operation);
         }
 
         $returnValue = $xpath->query('//*[local-name()="return_value"]')->item(0);
@@ -607,11 +624,33 @@ class BusinessCentralClient
             throw new RuntimeException('Business Central returned no result while attempting to '.$operation.'.');
         }
 
-        $result = json_decode($returnValue->textContent, true, 512, JSON_THROW_ON_ERROR);
+        try {
+            $result = json_decode($returnValue->textContent, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            throw new RuntimeException('Business Central returned invalid result JSON while attempting to '.$operation.'.', 0, $e);
+        }
         if (! is_array($result) || empty($result['success'])) {
+            $message = is_array($result) ? $this->errorMessage($result) : null;
+            if ($message !== null) {
+                throw new BusinessCentralResponseException($message, 'Business Central could not '.$operation);
+            }
             throw new RuntimeException('Business Central returned an unsuccessful result while attempting to '.$operation.'.');
         }
 
         return $result;
+    }
+
+    protected function errorMessage(array $result): ?string
+    {
+        $error = $result['error'] ?? null;
+        $message = is_array($error) ? ($error['message'] ?? null) : $error;
+        if ($message === null || $message === '') {
+            $message = $result['message'] ?? null;
+        }
+        if (is_array($message)) {
+            $message = $message['value'] ?? null;
+        }
+
+        return is_string($message) && trim($message) !== '' ? $message : null;
     }
 }

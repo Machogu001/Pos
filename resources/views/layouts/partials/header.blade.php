@@ -27,7 +27,7 @@
 <div
     class="  tw-transition-all tw-duration-5000 tw-border-b tw-bg-gradient-to-r tw-from-@if(!empty(session('business.theme_color'))){{session('business.theme_color')}}@else{{'primary'}}@endif-800 tw-to-@if(!empty(session('business.theme_color'))){{session('business.theme_color')}}@else{{'primary'}}@endif-900 tw-shrink-0 lg:tw-h-15 tw-border-primary-500/30 no-print">
     <div class="tw-px-5 tw-py-3" style="overflow: visible;">
-        <div class="tw-flex tw-items-start tw-justify-between tw-gap-6 lg:tw-items-center" style="overflow: visible;">
+        <div class="bremac-header-row tw-flex tw-items-start tw-justify-between tw-gap-6 lg:tw-items-center" style="overflow: visible;">
             <div class="tw-flex tw-items-center tw-gap-3">
                 <button type="button" 
                     class="small-view-button xl:tw-w-20 lg:tw-hidden tw-inline-flex tw-items-center tw-justify-center tw-text-sm tw-font-medium tw-text-white tw-transition-all tw-duration-200 tw-bg-@if(!empty(session('business.theme_color'))){{session('business.theme_color')}}@else{{'primary'}}@endif-800 hover:tw-bg-@if(!empty(session('business.theme_color'))){{session('business.theme_color')}}@else{{'primary'}}@endif-700 tw-p-1.5 tw-rounded-lg tw-ring-1 hover:tw-text-white tw-ring-white/10">
@@ -103,12 +103,14 @@
             @endif
 
 
-            <div class="tw-flex tw-items-center tw-justify-end tw-gap-3" style="overflow: visible;">
-                    {{-- View toggle: default desktop, user can switch to mobile view --}}
-                    <button id="view-toggle-btn" title="{{ __('lang_v1.toggle_mobile_desktop_view') }}"
-                        class="tw-inline-flex tw-items-center tw-justify-center tw-text-sm tw-font-medium tw-text-white tw-transition-all tw-duration-200 tw-bg-@if(!empty(session('business.theme_color'))){{session('business.theme_color')}}@else{{'primary'}}@endif-700 hover:tw-bg-@if(!empty(session('business.theme_color'))){{session('business.theme_color')}}@else{{'primary'}}@endif-600 tw-px-3 tw-py-1.5 tw-rounded-lg tw-ring-1 tw-ring-white/10 lg:tw-hidden">
+            <div class="bremac-header-actions tw-flex tw-items-center tw-justify-end tw-gap-3" style="overflow: visible;">
+                    @include('layouts.partials.business_central_sync_button')
+                    @empty($hide_view_toggle)
+                    <button type="button" id="view-toggle-btn" title="{{ __('lang_v1.toggle_mobile_desktop_view') }}"
+                        class="tw-inline-flex tw-items-center tw-justify-center tw-text-sm tw-font-medium tw-text-white tw-transition-all tw-duration-200 tw-bg-@if(!empty(session('business.theme_color'))){{session('business.theme_color')}}@else{{'primary'}}@endif-700 hover:tw-bg-@if(!empty(session('business.theme_color'))){{session('business.theme_color')}}@else{{'primary'}}@endif-600 tw-px-3 tw-py-1.5 tw-rounded-lg tw-ring-1 tw-ring-white/10">
                         <span id="view-toggle-label">{{ __('lang_v1.desktop_view') }}</span>
                     </button>
+                    @endempty
                     <!-- Header PWA install CTA (hidden by default). JS will show when beforeinstallprompt fires -->
                     <button id="header-pwa-install-btn" title="{{ __('lang_v1.install_app') }}" aria-hidden="true"
                         class="tw-hidden tw-inline-flex tw-items-center tw-justify-center tw-text-sm tw-font-medium tw-text-white tw-transition-all tw-duration-200 tw-bg-@if(!empty(session('business.theme_color'))){{session('business.theme_color')}}@else{{'primary'}}@endif-600 hover:tw-bg-@if(!empty(session('business.theme_color'))){{session('business.theme_color')}}@else{{'primary'}}@endif-500 tw-px-3 tw-py-1.5 tw-rounded-lg tw-ring-1 tw-ring-white/10"

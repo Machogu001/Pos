@@ -29,7 +29,7 @@ $faviconDarkVersion = file_exists(public_path($faviconDarkPath)) ? filemtime(pub
 <head>
     <meta charset="utf-8">
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=yes">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
 
     <link rel="icon" type="image/png" href="{{ asset($faviconPngPath) }}?v={{ $faviconPngVersion }}">
     <link rel="icon" type="image/png" href="{{ asset($faviconLightPath) }}?v={{ $faviconLightVersion }}" media="(prefers-color-scheme: light)">
@@ -88,7 +88,7 @@ $faviconDarkVersion = file_exists(public_path($faviconDarkPath)) ? filemtime(pub
         <main class="tw-flex tw-flex-col tw-flex-1 tw-h-full tw-min-w-0 tw-bg-gray-100">
 
             @if (!$pos_layout)
-                @include('layouts.partials.header')
+                @include('layouts.partials.header', ['hide_view_toggle' => true])
             @endif
 
             <!-- empty div for vuejs -->
@@ -165,7 +165,7 @@ $faviconDarkVersion = file_exists(public_path($faviconDarkPath)) ? filemtime(pub
         min-height: 0;
         position: relative;
         overflow-y: auto;
-        overflow-x: hidden;
+        overflow-x: auto;
     }
 
     /* Keep accounting pages within viewport width like the main app layout */
@@ -175,14 +175,16 @@ $faviconDarkVersion = file_exists(public_path($faviconDarkPath)) ? filemtime(pub
         max-width: 100vw;
     }
 
-    .tw-flex {
-        max-width: 100vw;
-        overflow-x: hidden;
-    }
-
     main {
         max-width: 100%;
-        overflow-x: hidden;
+    }
+
+    @media (max-width: 767px) {
+        .bremac-header-row,
+        .bremac-header-actions {
+            flex-wrap: wrap;
+            gap: 8px;
+        }
     }
 
     .small-view-side-active {

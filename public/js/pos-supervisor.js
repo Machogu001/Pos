@@ -1,6 +1,10 @@
-window.__pos_supervisor_approval = function(action, lineId, saleId, locationId) {
-    var config = $('#pos_supervisor_approval');
+window.__pos_supervisor_approval = function(action, lineId, saleId, locationId, details) {
+    var config = $(action === 'mpesa_overpayment' ? '#pos_mpesa_supervisor_approval' : '#pos_supervisor_approval');
     if (!config.length) {
+        if (action === 'mpesa_overpayment') {
+            toastr.error(LANG.something_went_wrong);
+            return Promise.resolve(null);
+        }
         return Promise.resolve({ token: null });
     }
     if (typeof Swal === 'undefined' || typeof Swal.fire !== 'function') {
@@ -36,14 +40,14 @@ window.__pos_supervisor_approval = function(action, lineId, saleId, locationId) 
                 url: config.data('url'),
                 method: 'POST',
                 dataType: 'json',
-                data: {
+                data: $.extend({}, details || {}, {
                     _token: $('meta[name="csrf-token"]').attr('content'),
                     password: password,
                     action: action,
                     transaction_id: saleId || config.data('transaction-id') || '',
                     line_id: lineId || '',
                     location_id: locationId || $('#location_id').val(),
-                },
+                }),
             }).then(function(result) {
                 return result;
             }, function(xhr) {

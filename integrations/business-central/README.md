@@ -93,6 +93,30 @@ retry ledger-entry currency. Publish the complete package (both codeunits
 VAT/item configuration, then reload the POS PHP service. No new migration
 is needed after the 1.11 rounded-line migration.
 
+Version **1.13.0.0** supports unapplied manual M-Pesa excess and historical retry plans. Apply
+`2026_12_08_000001_add_bc_change_payment_settings.php` and publish the extension.
+The current POS settings retain only the **M-Pesa change** switch; its refunds
+use the existing **Cash Payment Method Code**, not a separate change code.
+Cash always posts net of change. With the M-Pesa switch off, the full confirmed
+manual receipt posts, the invoice amount is applied, and excess stays open on
+the BC customer account for manual reconciliation. No cash is given or recorded
+for that excess, and it does not become spendable POS advance credit.
+Other non-cash modes cannot fund change regardless of legacy settings.
+Previously saved payment plans keep their original accounting on retry.
+
+POS change defaults are configured separately under **Business Settings → System → Default account mappings**. The method defaults to Cash. The account falls back from an explicit cashier selection to the configured change account, then the enabled location/method account, then Default Payment Account. These POS ledger defaults do not replace the BC Cash Payment Method Code or balancing bank/G/L configuration, and do not relax cash-only change rules. The mapping fields have hover/focus help tooltips. This configuration change requires no new AL package or database migration.
+At finalization, manual M-Pesa-funded change requires the cashier to confirm
+giving cash change, then an active location-authorized supervisor's password or
+PIN. Switch-off excess also requires supervisor approval, without a cash-payout
+confirmation. The threshold is the remaining payable balance in split payments.
+Approval is single-use, expires after 15 minutes, and is revalidated against
+the cashier, customer, receipts, full payment amounts and change disposition
+under receipt locks. POS credit sales default to disabled; use **Business
+Settings > POS > Disable credit sale button** to explicitly enable or disable
+them. The server enforces this setting; Add Sale invoices are unaffected.
+This POS-only change needs no new AL package or migration.
+Test payment, refund and retry behavior in a BC test company before production.
+
 Version **1.9.0.0** adds `ApplyPosPayment` for cash, card, cheque, bank transfer,
 other and all seven custom POS payment modes. The existing automatic-posting
 toggle is now **Automatically post and apply POS payments**; its saved state is
@@ -100,6 +124,9 @@ preserved. Publish this extension and apply
 `2026_12_07_000002_add_bc_pos_payment_methods.php` before activating the POS update.
 Configure a BC Payment Method Code and balancing account for every used mode,
 including **Cash Payment Method Code**. Unmapped modes fail explicitly.
+At POS checkout, cashiers enter the cash actually received, including in split
+payments. The POS shows the change and requires the combined payments to cover
+the sale before finalizing. Non-cash-only checkout is unchanged.
 Advance remains BC-managed and never creates a second receipt of existing funds.
 Change is allocated once against cash, then M-Pesa, then other tender lines.
 The shared journal routine posts/applies the full tender and any cash refund

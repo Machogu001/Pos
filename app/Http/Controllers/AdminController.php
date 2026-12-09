@@ -735,6 +735,59 @@ class AdminController extends Controller
         return response()->json(BusinessCentralSyncService::syncStatus());
     }
 
+    public function userBusinessCentralSyncStatus(Request $request)
+    {
+        $businessId = (int) $request->session()->get('user.business_id');
+        abort_unless($request->user()->canSyncBusinessCentral($businessId), 403);
+        $status = BusinessCentralSyncService::syncStatus();
+
+        return response()->json((int) ($status['business_id'] ?? 0) === $businessId ? $status : ['state' => 'idle']);
+    }
+
+    public function runBusinessCentralSync(Request $request)
+    {
+        $businessId = (int) $request->session()->get('user.business_id');
+        abort_unless($request->user()->canSyncBusinessCentral($businessId), 403);
+
+        try {
+            $response = Cache::lock('business-central-sync-start', 15)->get(function () use ($request, $businessId) {
+                $status = BusinessCentralSyncService::syncStatus();
+                $heartbeat = $status['updated_at'] ?? $status['started_at'] ?? null;
+                if ((int) ($status['business_id'] ?? 0) === $businessId
+                    && in_array($status['state'], ['starting', 'running'], true) && $heartbeat
+                    && Carbon::parse($heartbeat)->gt(now()->subMinutes(10))) {
+                    return response()->json(['success' => true, 'already_running' => true, 'status' => $status], 202);
+                }
+                if (! $this->startBusinessCentralBackgroundSync()) {
+                    $message = __('payment.bc_sync_start_failed');
+                    Cache::put(BusinessCentralSyncService::SYNC_STATUS_CACHE_KEY, [
+                        'business_id' => $businessId, 'state' => 'failed', 'message' => $message, 'finished_at' => now()->toDateTimeString(),
+                    ], now()->addHours(6));
+                    \Log::error('User-requested Business Central synchronization could not start.', [
+                        'business_id' => $businessId, 'user_id' => $request->user()->id,
+                    ]);
+
+                    return response()->json(['success' => false, 'message' => $message], 503);
+                }
+                \Log::info('User requested Business Central synchronization.', [
+                    'business_id' => $businessId, 'user_id' => $request->user()->id,
+                ]);
+
+                return response()->json([
+                    'success' => true, 'already_running' => false, 'status' => BusinessCentralSyncService::syncStatus(),
+                ], 202);
+            });
+
+            return $response === false
+                ? response()->json(['success' => false, 'message' => __('payment.bc_sync_start_busy')], 409)
+                : $response;
+        } catch (\Throwable $e) {
+            \Log::error('Could not request Business Central synchronization.', ['error' => $e->getMessage()]);
+
+            return response()->json(['success' => false, 'message' => __('payment.bc_sync_start_failed')], 503);
+        }
+    }
+
     public function businessCentralLocations()
     {
         $this->authorize('admin');
@@ -759,7 +812,7 @@ class AdminController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Could not load Business Central locations: '.mb_substr(trim(strip_tags($e->getMessage())), 0, 500),
+                'message' => 'Could not load Business Central locations: '.$e->getMessage(),
             ], 502);
         }
     }
@@ -774,6 +827,7 @@ class AdminController extends Controller
     {
         try {
             Cache::put(BusinessCentralSyncService::SYNC_STATUS_CACHE_KEY, [
+                'business_id' => (int) (AdminSetting::first()?->business_central_business_id),
                 'state' => 'starting',
                 'step' => 'Starting synchronization',
                 'message' => null,
@@ -872,7 +926,7 @@ class AdminController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Could not load Business Central companies: '
-                    .mb_substr(trim(strip_tags($e->getMessage())), 0, 500),
+                    .$e->getMessage(),
             ], 502);
         }
     }
@@ -978,10 +1032,12 @@ class AdminController extends Controller
             'business_central_salespeople_url' => 'nullable|url|max:500',
             'business_central_sales_codeunit_url' => 'nullable|required_if:business_central_branch_routing_enabled,1|required_if:business_central_vat_enabled,1|url|max:500',
             'business_central_mpesa_payment_method' => 'nullable|string|max:10',
-            'business_central_mpesa_change_payment_method' => 'nullable|string|max:10',
             'business_central_mpesa_auto_post_enabled' => 'nullable|boolean',
             'business_central_payment_methods' => 'nullable|array:cash,card,cheque,bank_transfer,other,custom_pay_1,custom_pay_2,custom_pay_3,custom_pay_4,custom_pay_5,custom_pay_6,custom_pay_7',
             'business_central_payment_methods.*' => 'nullable|string|max:10',
+            'business_central_change_methods' => 'nullable|array:mpesa',
+            'business_central_change_methods.*' => 'array:enabled',
+            'business_central_change_methods.*.enabled' => 'required|boolean',
             'business_central_invoice_report_id' => 'nullable|integer|min:1|max:2000000000',
             'business_central_unregistered_invoice_report_id' => 'nullable|integer|min:1|max:2000000000',
             'business_central_company_id' => 'nullable|required_if:business_central_enabled,1|string|max:100',
@@ -1145,9 +1201,9 @@ class AdminController extends Controller
             'business_central_salespeople_url',
             'business_central_sales_codeunit_url',
             'business_central_mpesa_payment_method',
-            'business_central_mpesa_change_payment_method',
             'business_central_mpesa_auto_post_enabled',
             'business_central_payment_methods',
+            'business_central_change_methods',
             'business_central_company_id',
             'business_central_company_name',
             'business_central_location_code',

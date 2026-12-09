@@ -50,6 +50,92 @@ test('BC VAT retains fractional unit prices through unit changes with zero-decim
             window.jQuery('#pos_table').attr('data-bc-vat-rounding', JSON.stringify(rounding));
             window.jQuery('#pos_table tr').attr('data-bc-vat-configuration', JSON.stringify({ rounding, rate: 16, group: 'VAT16' }));
         });
+
+        await test('quantity validation and keyboard input follow the selected unit', async () => {
+            const browser = await puppeteer.launch({ headless: true });
+            try {
+                const page = await browser.newPage();
+                const errors = [];
+                page.on('pageerror', error => errors.push(error.message));
+                await page.goto(pathToFileURL(path.join(publicJs, 'pos.js')).href);
+                await page.setContent(`<html><head><meta name="csrf-token" content="test"></head><body>
+                    <input id="__precision" value="2"><input id="__quantity_precision" value="1">
+                    <input id="__symbol" value="KSh"><input id="__decimal" value=".">
+                    <input id="__thousand" value=","><input id="__symbol_placement" value="before">
+                    <form><input id="search_product">
+                    <table id="pos_table"><tbody><tr><td>
+                        <input class="hidden_base_unit_sell_price" value="10"><input class="base_unit_multiplier" value="1">
+                        <input class="pos_unit_price" value="10"><input class="pos_unit_price_inc_tax" value="10">
+                        <input class="item_tax" value="0"><input class="row_discount_amount" value="0">
+                        <input class="pos_quantity input_number input_quantity" name="quantity" value="1.0"
+                            data-decimal="0" data-rule-abs_digit="true" data-msg-abs_digit="Whole quantities only"
+                            data-qty_available="10" data-rule-max-value="10">
+                        <input class="pos_line_total" value="10"><span class="pos_line_total_text"></span>
+                        <select class="row_discount_type"><option value="fixed">Fixed</option></select>
+                        <select class="tax_id"><option data-rate="0">None</option></select>
+                        <select class="sub_unit"><option value="whole" data-multiplier="1" data-allow_decimal="0" data-unit_name="PCS">PCS</option>
+                        <option value="decimal" data-multiplier="2" data-allow_decimal="1" data-unit_name="KGS">KGS</option></select>
+                    </td></tr></tbody></table></form></body></html>`);
+                await page.addScriptTag({ path: path.join(publicJs, 'vendor.js') });
+                await page.evaluate(() => {
+                    window.LANG = {};
+                    window.toastr = { options: {} };
+                    window.app_locale = 'en';
+                    window.non_utf8_languages = [];
+                    window.__default_datatable_page_entries = 25;
+                    window.datepicker_date_format = 'yyyy-mm-dd';
+                    window.moment_date_format = 'YYYY-MM-DD';
+                    window.moment_time_format = 'HH:mm';
+                    window.financial_year = { start: moment().startOf('year'), end: moment().endOf('year') };
+                    window.base_path = '';
+                });
+                await page.addScriptTag({ path: path.join(publicJs, 'functions.js') });
+                await page.addScriptTag({ path: path.join(publicJs, 'common.js') });
+                await page.addScriptTag({ path: path.join(publicJs, 'pos.js') });
+                await page.waitForFunction(() => window.jQuery('#search_product').autocomplete('instance'));
+                const result = await page.evaluate(() => {
+                    const $ = window.jQuery;
+                    $('form').validate();
+                    window.pos_total_row = () => {};
+                    window.adjustComboQty = () => {};
+                    window.updateBonusInfo = () => {};
+                    window.__translate = () => 'Stock limit';
+                    const row = $('#pos_table tbody tr');
+                    const qty = row.find('.pos_quantity');
+                    const unit = row.find('.sub_unit');
+                    const snapshot = () => {
+                        qty.val('1.5');
+                        const event = $.Event('keypress', { which: 46, charCode: 46 });
+                        qty.trigger(event);
+                        return { valid: qty.valid(), decimalKeyBlocked: event.isDefaultPrevented(), decimal: qty.data('decimal') };
+                    };
+                    const initialWhole = snapshot();
+                    unit.val('decimal').trigger('change');
+                    const decimal = snapshot();
+                    qty.trigger('change');
+                    const total = __read_number(row.find('.pos_line_total'));
+                    __write_number(qty, __read_number(qty) + 1);
+                    const incremented = __read_number(qty);
+                    qty.val('5.1');
+                    const overStockValid = qty.valid();
+                    unit.val('whole').trigger('change');
+                    const wholeAgain = snapshot();
+                    unit.val('decimal').trigger('change');
+                    const decimalAgain = snapshot();
+                    return { initialWhole, decimal, total, incremented, overStockValid, wholeAgain, decimalAgain };
+                });
+                assert.deepEqual(errors, []);
+                assert.deepEqual(result.initialWhole, { valid: false, decimalKeyBlocked: true, decimal: 0 });
+                assert.deepEqual(result.decimal, { valid: true, decimalKeyBlocked: false, decimal: 1 });
+                assert.equal(result.total, 30);
+                assert.equal(result.incremented, 2.5);
+                assert.equal(result.overStockValid, false);
+                assert.deepEqual(result.wholeAgain, result.initialWhole);
+                assert.deepEqual(result.decimalAgain, result.decimal);
+            } finally {
+                await browser.close();
+            }
+        });
         await page.addScriptTag({ path: path.join(publicJs, 'functions.js') });
         await page.addScriptTag({ path: path.join(publicJs, 'common.js') });
         await page.addScriptTag({ path: path.join(publicJs, 'pos.js') });

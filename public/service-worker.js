@@ -1,13 +1,11 @@
 // Unified service worker for Bremac POS
 // Use `var` and global self properties to make the script idempotent and
 // avoid SyntaxErrors if the file is accidentally concatenated/served twice.
-var CACHE_NAME = (self.__BREMAC_CACHE_NAME__ = self.__BREMAC_CACHE_NAME__ || 'bremac-pos-cache-v5');
+var CACHE_NAME = (self.__BREMAC_CACHE_NAME__ = self.__BREMAC_CACHE_NAME__ || 'bremac-pos-cache-v6');
 var ASSETS_TO_CACHE = (self.__BREMAC_ASSETS__ = self.__BREMAC_ASSETS__ || [
   './offline.html',
   './pwa-icons/mobile-app-192.png',
   './pwa-icons/mobile-app-512.png',
-  './css/app.css',
-  './js/app.js',
   './favicon-bremac360.ico'
 ]);
 
@@ -24,7 +22,7 @@ self.addEventListener('install', (event) => {
     await Promise.all(ASSETS_TO_CACHE.map(async (url) => {
       try {
         // Use Request to preserve relative resolution
-        const req = new Request(url, { credentials: 'same-origin' });
+        const req = new Request(url, { credentials: 'same-origin', cache: 'reload' });
         const res = await fetch(req);
         if (res && res.ok) {
           await cache.put(req, res.clone());
@@ -43,33 +41,38 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
-  );
-  self.clients.claim();
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => key.startsWith('bremac-pos-cache-') && key !== CACHE_NAME)
+      .map((key) => caches.delete(key)));
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  const url = new URL(req.url);
+  const offlineAssets = ASSETS_TO_CACHE.map((asset) => new URL(asset, self.registration.scope).href);
+  const isOfflineAsset = offlineAssets.includes(url.href);
+  // Authenticated pages, scripts and API/payment requests use the browser's
+  // normal network path; an installed app must not replay old POS responses.
+  if (req.method !== 'GET' || url.origin !== self.location.origin ||
+      (req.mode !== 'navigate' && !isOfflineAsset)) return;
+
   event.respondWith(
     (async () => {
-      const req = event.request;
-
-      const cached = await caches.match(req);
-      if (cached) return cached;
-
       try {
         return await fetch(req);
       } catch (err) {
-        // Only show the offline page for navigations / HTML documents.
-        const accept = (req.headers && req.headers.get && req.headers.get('accept')) || '';
-        const wantsHtml = req.mode === 'navigate' || accept.includes('text/html');
-
-        if (wantsHtml) {
-          const offline = await caches.match('./offline.html');
+        const cache = await caches.open(CACHE_NAME);
+        if (req.mode === 'navigate') {
+          const offline = await cache.match(new URL('./offline.html', self.registration.scope).href);
           if (offline) return offline;
+        } else if (isOfflineAsset) {
+          const cached = await cache.match(req);
+          if (cached) return cached;
         }
 
-        // For API/XHR/fetch calls, return a valid Response so the promise resolves.
         return new Response('', {
           status: 503,
           statusText: 'Service Unavailable',

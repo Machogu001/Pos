@@ -205,6 +205,7 @@
                     </button>
                 @endif
 
+                @include('layouts.partials.business_central_sync_button')
                 <span class="tw-block md:tw-hidden">
                     <i class="fas hamburger fa-bars tw-mx-5"
                         onclick="document.getElementById('pos_header_more_options').classList.toggle('tw-hidden')"></i>

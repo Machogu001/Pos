@@ -10,5 +10,6 @@ class BusinessCentralMapping extends Model
 
     protected $casts = [
         'last_synced_at' => 'datetime',
+        'payment_plan' => 'array',
     ];
 }

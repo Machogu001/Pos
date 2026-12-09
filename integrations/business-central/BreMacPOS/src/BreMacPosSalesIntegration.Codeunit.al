@@ -96,7 +96,27 @@ codeunit 50603 "BreMac POS Sales Integration"
         exit(ApplyPosPayment(PaymentJson));
     end;
 
+    procedure ApplyConfirmedMpesaPaymentV3(PaymentJson: Text): Text
+    begin
+        exit(ApplyPosPaymentV2(PaymentJson));
+    end;
+
+    procedure GetPosPaymentCapabilities(): Text
+    begin
+        exit('{"success":true,"unappliedPayments":true}');
+    end;
+
     procedure ApplyPosPayment(PaymentJson: Text): Text
+    begin
+        exit(ApplyPosPaymentInternal(PaymentJson, false));
+    end;
+
+    procedure ApplyPosPaymentV2(PaymentJson: Text): Text
+    begin
+        exit(ApplyPosPaymentInternal(PaymentJson, true));
+    end;
+
+    local procedure ApplyPosPaymentInternal(PaymentJson: Text; AllowUnapplied: Boolean): Text
     var
         Payload: JsonObject;
         Result: JsonObject;
@@ -111,6 +131,8 @@ codeunit 50603 "BreMac POS Sales Integration"
         MethodCode: Code[10];
         Amount: Decimal;
         ChangeAmount: Decimal;
+        UnappliedAmount: Decimal;
+        ApplyAmount: Decimal;
         ChangeMethodCode: Code[10];
         AlreadyPosted: Boolean;
         Response: Text;
@@ -130,6 +152,11 @@ codeunit 50603 "BreMac POS Sales Integration"
         ChangeAmount := GetOptionalDecimal(Payload, 'changeAmount');
         if (ChangeAmount < 0) or (ChangeAmount > Amount) then
             Error('Cash change must be between zero and the POS receipt amount.');
+        if AllowUnapplied then
+            UnappliedAmount := GetOptionalDecimal(Payload, 'unappliedAmount');
+        if (UnappliedAmount < 0) or (ChangeAmount + UnappliedAmount > Amount) then
+            Error('The unapplied amount and cash change cannot exceed the POS receipt amount.');
+        ApplyAmount := Amount - ChangeAmount - UnappliedAmount;
         if ChangeAmount > 0 then begin
             if StrLen(GetRequiredText(Payload, 'changePaymentMethodCode')) > MaxStrLen(ChangeMethodCode) then
                 Error('The Cash Change Payment Method Code exceeds the BC code length.');
@@ -153,8 +180,8 @@ codeunit 50603 "BreMac POS Sales Integration"
             PaymentEntry.CalcFields(Amount, "Remaining Amount");
             if Round(PaymentEntry.Amount + Amount, 0.01) <> 0 then
                 Error('POS receipt %1 already exists with a different amount.', Receipt);
-            if Round(PaymentEntry."Remaining Amount", 0.01) <> 0 then
-                Error('POS receipt %1 is not fully applied. Reconcile it in BC before retrying.', Receipt);
+            if Round(PaymentEntry."Remaining Amount" + UnappliedAmount, 0.01) <> 0 then
+                Error('POS receipt %1 has an unexpected remaining amount. Reconcile it in BC before retrying.', Receipt);
         end else begin
             InvoiceEntry.SetRange("Customer No.", Invoice."Bill-to Customer No.");
             InvoiceEntry.SetRange("Document Type", InvoiceEntry."Document Type"::Invoice);
@@ -162,8 +189,8 @@ codeunit 50603 "BreMac POS Sales Integration"
             InvoiceEntry.FindFirst();
             InvoiceEntry.TestField("Currency Code", Invoice."Currency Code");
             InvoiceEntry.CalcFields("Remaining Amount");
-            if (Amount - ChangeAmount > 0) and
-                (not InvoiceEntry.Open or (Amount - ChangeAmount > Round(InvoiceEntry."Remaining Amount", 0.01))) then
+            if (ApplyAmount > 0) and
+                (not InvoiceEntry.Open or (ApplyAmount > Round(InvoiceEntry."Remaining Amount", 0.01))) then
                 Error('POS payment exceeds the remaining balance of invoice %1.', Invoice."No.");
             PaymentMethod.Get(MethodCode);
             PaymentMethod.TestField("Bal. Account No.");
@@ -187,13 +214,13 @@ codeunit 50603 "BreMac POS Sales Integration"
             end;
             JournalLine.Validate("Bal. Account No.", PaymentMethod."Bal. Account No.");
             JournalLine.Validate(Amount, -Amount);
-            if Amount - ChangeAmount > 0 then begin
+            if ApplyAmount > 0 then begin
                 JournalLine.Validate("Applies-to Doc. Type", JournalLine."Applies-to Doc. Type"::Invoice);
                 JournalLine.Validate("Applies-to Doc. No.", Invoice."No.");
-                if ChangeAmount > 0 then begin
+                if (ChangeAmount > 0) or (UnappliedAmount > 0) then begin
                     InvoiceEntry.Get(InvoiceEntry."Entry No.");
                     InvoiceEntry.CalcFields("Remaining Amount");
-                    InvoiceEntry.Validate("Amount to Apply", Amount - ChangeAmount);
+                    InvoiceEntry.Validate("Amount to Apply", ApplyAmount);
                     InvoiceEntry.Modify(true);
                 end;
             end;

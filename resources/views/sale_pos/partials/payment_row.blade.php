@@ -25,6 +25,7 @@
             @include('sale_pos.partials.payment_row_form', [
                 'row_index' => $row_index,
                 'payment_line' => $payment_line,
+                'pos_cash_checkout' => true,
                 'show_denomination' => true,
 				'show_in_pos' => $show_in_pos
             ])

@@ -72,6 +72,7 @@ use Stripe\Stripe;
 use Yajra\DataTables\Facades\DataTables;
 use App\Events\SellCreatedOrModified;
 use App\Exceptions\BusinessCentralSaleSyncFailed;
+use App\Exceptions\BusinessCentralResponseException;
 
 class SellPosController extends Controller
 {
@@ -353,7 +354,8 @@ class SellPosController extends Controller
         $brands = (request()->session()->get('business.enable_brand') == 1) ? Brands::forDropdown($business_id)
             ->prepend(__('lang_v1.all_brands'), 'all') : false;
 
-        $change_return = $this->dummyPaymentLine;
+        $change_return = array_replace($this->dummyPaymentLine,
+            TransactionPayment::resolveChangeReturnDefaults((int) $business_id, $default_location));
 
         $types = Contact::getContactTypes();
         $customer_groups = CustomerGroup::forDropdown($business_id);
@@ -457,6 +459,7 @@ class SellPosController extends Controller
 
         try {
             $input = $request->except('_token');
+            $input['is_credit_sale'] = $request->boolean('is_credit_sale') ? 1 : 0;
             $bcInvoicePayments = $is_direct_sale
                 && ($input['type'] ?? 'sell') === 'sell'
                 && app(BusinessCentralSyncService::class)->enabledFor((int) $request->session()->get('user.business_id'));
@@ -487,11 +490,7 @@ class SellPosController extends Controller
             }
 
             //Add change return
-            $change_return = $this->dummyPaymentLine;
-            if (!empty($input['payment']['change_return'])) {
-                $change_return = $input['payment']['change_return'];
-                unset($input['payment']['change_return']);
-            }
+            $change_return = $this->prepareChangeReturn($input, (int) $request->session()->get('user.business_id'), $input['location_id'] ?? null, ! $is_direct_sale);
 
             //Check Customer credit limit
             $is_credit_limit_exeeded = $this->transactionUtil->isCustomerCreditLimitExeeded($input);
@@ -714,6 +713,19 @@ class SellPosController extends Controller
                     'bc_line_discount_amount' => 'bc_line_discount_amount',
                 ]);
 
+                if (!empty($input['is_credit_sale'])) {
+                    app(\App\Services\PosCashCheckout::class)->validateCreditSale($transaction, [], true);
+                }
+                if (!$is_direct_sale && !$transaction->is_suspend && empty($input['is_credit_sale']) && ($input['status'] ?? '') === 'final') {
+                    $cashChange = app(\App\Services\PosCashCheckout::class)->change(
+                        $input['payment'] ?? [], (float) $transaction->final_total, $change_return['method'] ?? '',
+                        $bcService->retainsManualMpesaExcessFor((int) $business_id)
+                    );
+                    if ($cashChange !== null) {
+                        $input['change_return'] = $cashChange;
+                    }
+                }
+
                 $change_return['amount'] = $input['change_return'] ?? 0;
                 $change_return['is_return'] = 1;
 
@@ -726,7 +738,7 @@ class SellPosController extends Controller
                 }
 
                 // Server-side safeguard: if sale is being finalized, ensure balance is zero and any MPESA payments are confirmed
-                if (!$bcInvoicePayments && isset($input['status']) && $input['status'] == 'final') {
+                if (!$bcInvoicePayments && !$is_credit_sale && isset($input['status']) && $input['status'] == 'final') {
                     // Calculate total paid from posted payment lines (exclude change_return / is_return)
                     $totalPaid = 0;
                     foreach ($input['payment'] as $pl) {
@@ -738,7 +750,7 @@ class SellPosController extends Controller
                     }
 
                     // If balance remains, prevent finalize
-                    $balance = $this->transactionUtil->num_uf($transaction->final_total - $totalPaid);
+                    $balance = round((float) $transaction->final_total - $totalPaid, 8);
                     if ($balance > 0) {
                         DB::rollBack();
                         $bal_text = $this->transactionUtil->num_f($balance, true);
@@ -1039,7 +1051,7 @@ class SellPosController extends Controller
                             'success' => true,
                         ];
                     } catch (\Throwable $e) {
-                        $businessCentralError = mb_substr(trim(strip_tags($e->getMessage())), 0, 500);
+                        $businessCentralError = $e->getMessage();
                         throw new BusinessCentralSaleSyncFailed(
                             'Sale was not saved in POS because Business Central rejected it: '
                             .$businessCentralError,
@@ -1100,6 +1112,7 @@ class SellPosController extends Controller
                                 'toast_type' => 'warning',
                                 'integration' => 'business_central',
                                 'msg' => $businessCentralSync['message'],
+                                'business_central_notice' => $businessCentralSync['notice'] ?? null,
                             ]);
                     }
 
@@ -1166,7 +1179,8 @@ class SellPosController extends Controller
                     if ($is_direct_sale) {
                         $output['toast_type'] = 'warning';
                         $output['integration'] = 'business_central';
-                        $output['msg'] .= ' '.$businessCentralSync['message'];
+                        $output['msg'] = $businessCentralSync['message'];
+                        $output['business_central_notice'] = $businessCentralSync['notice'] ?? null;
                     }
                 }
 
@@ -1192,11 +1206,12 @@ class SellPosController extends Controller
                 $msg = $e->getMessage();
             }
             if ($e instanceof \Illuminate\Validation\ValidationException
-                && (isset($e->errors()['payment']) || isset($e->errors()['products']))) {
+                && (isset($e->errors()['payment']) || isset($e->errors()['products'])
+                    || isset($e->errors()['payment.change_return.method']) || isset($e->errors()['payment.change_return.account_id']))) {
                 $msg = $e->getMessage();
             }
             if ($e instanceof BusinessCentralSaleSyncFailed) {
-                $msg = $e->getMessage();
+                $msg = BusinessCentralResponseException::messageForUser($e);
             }
 
             $output = ['success' => 0,
@@ -1205,6 +1220,7 @@ class SellPosController extends Controller
             if ($e instanceof BusinessCentralSaleSyncFailed) {
                 $output['integration'] = 'business_central';
                 $output['toast_type'] = 'error';
+                $output['business_central_notice'] = 'Sale was not saved in POS.';
             }
             // Also log the output form we will send to client for easier debugging
             \Log::info('SellPosController::store returning (exception)', ['output' => $output, 'exception_message' => $e->getMessage(), 'user_id' => $user_id ?? null]);
@@ -1663,7 +1679,9 @@ class SellPosController extends Controller
         $brands = (request()->session()->get('business.enable_brand') == 1) ? Brands::forDropdown($business_id)
             ->prepend(__('lang_v1.all_brands'), 'all') : false;
 
-        $change_return = $this->dummyPaymentLine;
+        $change_return = collect($payment_lines)->firstWhere('is_return', 1)
+            ?? array_replace($this->dummyPaymentLine,
+                TransactionPayment::resolveChangeReturnDefaults((int) $business_id, $transaction->location_id));
 
         $types = [];
         if (auth()->user()->can('supplier.create')) {
@@ -1766,6 +1784,7 @@ class SellPosController extends Controller
         try {
             $input = $request->except('_token');
 
+            $input['is_credit_sale'] = $request->boolean('is_credit_sale') ? 1 : 0;
             //status is send as quotation from edit sales screen.
             $input['is_quotation'] = 0;
             if ($input['status'] == 'quotation') {
@@ -1796,11 +1815,10 @@ class SellPosController extends Controller
                 $sales_order_ids = $transaction_before->sales_order_ids ?? [];
 
                 //Add change return
-                $change_return = $this->dummyPaymentLine;
-                if (!empty($input['payment']['change_return'])) {
-                    $change_return = $input['payment']['change_return'];
-                    unset($input['payment']['change_return']);
-                }
+                $change_return = $this->prepareChangeReturn(
+                    $input, (int) $transaction_before->business_id,
+                    $input['location_id'] ?? $transaction_before->location_id, ! $is_direct_sale
+                );
 
                 //Check Customer credit limit
                 $is_credit_limit_exeeded = $transaction_before->type == 'sell' ? $this->transactionUtil->isCustomerCreditLimitExeeded($input, $id) : false;
@@ -2063,6 +2081,9 @@ class SellPosController extends Controller
 
                 //Update update lines
                 $is_credit_sale = isset($input['is_credit_sale']) && $input['is_credit_sale'] == 1 ? true : false;
+                if ($is_credit_sale) {
+                    app(\App\Services\PosCashCheckout::class)->validateCreditSale($transaction, [], true);
+                }
 
                 $new_sales_order_ids = $transaction->sales_order_ids ?? [];
                 $sales_order_ids = array_unique(array_merge($sales_order_ids, $new_sales_order_ids));
@@ -2072,6 +2093,15 @@ class SellPosController extends Controller
                 }
 
                 if (!$bcInvoicePayments && !$transaction->is_suspend && !$is_credit_sale) {
+                    if (!$is_direct_sale && ($input['status'] ?? '') === 'final') {
+                        $cashChange = app(\App\Services\PosCashCheckout::class)->change(
+                            $input['payment'] ?? [], (float) $transaction->final_total, $change_return['method'] ?? '',
+                            app(BusinessCentralSyncService::class)->retainsManualMpesaExcessFor((int) $business_id)
+                        );
+                        if ($cashChange !== null) {
+                            $input['change_return'] = $cashChange;
+                        }
+                    }
                     //Add change return
                     $change_return['amount'] = $input['change_return'] ?? 0;
                     $change_return['is_return'] = 1;
@@ -2100,7 +2130,7 @@ class SellPosController extends Controller
                             $totalPaid += $amt;
                         }
 
-                        $balance = $this->transactionUtil->num_uf($transaction->final_total - $totalPaid);
+                        $balance = round((float) $transaction->final_total - $totalPaid, 8);
                         if ($balance > 0) {
                             DB::rollBack();
                             $bal_text = $this->transactionUtil->num_f($balance, true);
@@ -2286,7 +2316,7 @@ class SellPosController extends Controller
                     try {
                         $bcService->syncSale($transaction);
                     } catch (\Throwable $e) {
-                        $businessCentralError = mb_substr(trim(strip_tags($e->getMessage())), 0, 500);
+                        $businessCentralError = $e->getMessage();
                         throw new BusinessCentralSaleSyncFailed(
                             'Sale was not completed in POS because Business Central rejected it: '.$businessCentralError,
                             0,
@@ -2380,6 +2410,12 @@ class SellPosController extends Controller
                 if (($businessCentralSync['enabled'] ?? false)
                     && ($businessCentralSync['success'] ?? null) === false) {
                     $output['business_central_sync'] = $businessCentralSync;
+                    if ($is_direct_sale) {
+                        $output['toast_type'] = 'warning';
+                        $output['integration'] = 'business_central';
+                        $output['msg'] = $businessCentralSync['message'];
+                        $output['business_central_notice'] = $businessCentralSync['notice'] ?? null;
+                    }
                 }
 
                 if (!empty($whatsapp_link)) {
@@ -2395,16 +2431,18 @@ class SellPosController extends Controller
             \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
             $output = ['success' => 0,
                 'msg' => $e instanceof BusinessCentralSaleSyncFailed
-                    ? $e->getMessage()
+                    ? BusinessCentralResponseException::messageForUser($e)
                     : __('messages.something_went_wrong'),
             ];
             if ($e instanceof \Illuminate\Validation\ValidationException
-                && (isset($e->errors()['payment']) || isset($e->errors()['products']))) {
+                && (isset($e->errors()['payment']) || isset($e->errors()['products'])
+                    || isset($e->errors()['payment.change_return.method']) || isset($e->errors()['payment.change_return.account_id']))) {
                 $output['msg'] = $e->getMessage();
             }
             if ($e instanceof BusinessCentralSaleSyncFailed) {
                 $output['integration'] = 'business_central';
                 $output['toast_type'] = 'error';
+                $output['business_central_notice'] = 'Sale was not completed in POS.';
             }
         }
 
@@ -2444,13 +2482,38 @@ class SellPosController extends Controller
     /**
      * Function to add/edit payments for a pos sale
      */
+    private function prepareChangeReturn(array &$input, int $businessId, $locationId, bool $applyDefaults = true): array
+    {
+        $payment = $input['payment']['change_return'] ?? [];
+        unset($input['payment']['change_return']);
+        if ($applyDefaults) {
+            if (empty($payment['method']) && in_array('cash', array_column($input['payment'] ?? [], 'method'), true)) {
+                $payment['method'] = 'cash';
+            }
+            $payment = TransactionPayment::resolveChangeReturnDefaults($businessId, $locationId, $payment);
+        }
+
+        return $payment ?: $this->dummyPaymentLine;
+    }
+
     private function onlyUpdatePayment($transaction, $input)
     {
+        if (!empty($input['is_credit_sale'])) {
+            app(\App\Services\PosCashCheckout::class)->validateCreditSale($transaction, [], true);
+        }
         //Add change return
-        $change_return = $this->dummyPaymentLine;
-        if (!empty($input['payment']['change_return'])) {
-            $change_return = $input['payment']['change_return'];
-            unset($input['payment']['change_return']);
+        $change_return = $this->prepareChangeReturn(
+            $input, (int) $transaction->business_id, $transaction->location_id, ! $transaction->is_direct_sale
+        );
+
+        if (($input['status'] ?? '') === 'final' && !$transaction->is_suspend && empty($input['is_credit_sale'])) {
+            $cashChange = app(\App\Services\PosCashCheckout::class)->change(
+                $input['payment'] ?? [], (float) $transaction->final_total, $change_return['method'] ?? '',
+                app(BusinessCentralSyncService::class)->retainsManualMpesaExcessFor((int) $transaction->business_id)
+            );
+            if ($cashChange !== null) {
+                $input['change_return'] = $cashChange;
+            }
         }
 
         //Add change return
@@ -2655,6 +2718,12 @@ class SellPosController extends Controller
         if (! empty($preferred_unit_id) && isset($sub_units[$preferred_unit_id])) {
             $product->sub_unit_id = (int) $preferred_unit_id;
         }
+        if (!empty($weighing_barcode)) {
+            $product->sub_unit_id = $product->unit_id;
+            if ($quantity != floor($quantity) && !$product->unit_allow_decimal) {
+                return ['success' => false, 'msg' => __('lang_v1.weighing_scan_whole_unit')];
+            }
+        }
 
         //Get customer group and change the price accordingly
         $customer_id = request()->get('customer_id', null);
@@ -2793,7 +2862,7 @@ class SellPosController extends Controller
                 $is_direct_sell = true;
             }
 
-            if ($variation_id == 'null' && !empty($weighing_barcode)) {
+            if (!empty($weighing_barcode)) {
                 $product_details = $this->__parseWeighingBarcode($weighing_barcode);
                 if ($product_details['success']) {
                     $variation_id = $product_details['variation_id'];
@@ -4022,7 +4091,32 @@ class SellPosController extends Controller
     {
         $business_id = session()->get('user.business_id');
 
-        $scale_setting = session()->get('business.weighing_scale_setting');
+        $scale_setting = Business::findOrFail($business_id)->weighing_scale_setting ?? [];
+
+        if (preg_match('/^[0-9]{13}$/D', $scale_barcode) || ! empty($scale_setting['quantity_length_includes_decimals'])) {
+            try {
+                $parsed = app(\App\Services\WeighingScaleBarcode::class)->parse($scale_barcode, $scale_setting);
+            } catch (\Illuminate\Validation\ValidationException $exception) {
+                return ['success' => false, 'msg' => $exception->validator->errors()->first()];
+            }
+            $sku = $parsed['sku'];
+            $result = $this->productUtil->filterProduct($business_id, $sku, null, false, null, [], ['sub_sku'], false, 'exact');
+            if ($result->isEmpty() && $parsed['unpadded_sku'] !== $sku) {
+                $sku = $parsed['unpadded_sku'];
+                $result = $this->productUtil->filterProduct($business_id, $sku, null, false, null, [], ['sub_sku'], false, 'exact');
+            }
+            if ($result->count() !== 1) {
+                return ['success' => false, 'msg' => $result->isEmpty()
+                    ? __('lang_v1.sku_not_match', ['sku' => $sku]) : __('lang_v1.weighing_scan_ambiguous')];
+            }
+
+            $product = Product::findOrFail($result->first()->product_id);
+            $parsed = app(\App\Services\WeighingScaleBarcode::class)->parse(
+                $scale_barcode, $scale_setting, (bool) $product->unit->allow_decimal
+            );
+
+            return ['success' => true, 'variation_id' => $result->first()->variation_id, 'qty' => $parsed['quantity']];
+        }
 
         $error_msg = trans('messages.something_went_wrong');
 
