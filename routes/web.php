@@ -298,6 +298,8 @@ Route::middleware(['setData', 'auth', 'SetSessionData', 'language', 'timezone', 
     Route::post('/contacts/import', [ContactController::class, 'postImportContacts']);
     Route::post('/contacts/check-contacts-id', [ContactController::class, 'checkContactId']);
     Route::get('/contacts/customers', [ContactController::class, 'getCustomers']);
+    Route::post('/contacts/{id}/pos-default', [ContactController::class, 'setPosDefault'])->name('contacts.pos-default');
+    Route::post('/contacts/{id}/pos-default-locations', [ContactController::class, 'setPosDefaultLocations'])->name('contacts.pos-default-locations');
     Route::resource('contacts', ContactController::class);
 
     Route::get('taxonomies-ajax-index-page', [TaxonomyController::class, 'getTaxonomyIndexPage']);

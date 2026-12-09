@@ -122,11 +122,15 @@ $(document).ready(function() {
         if (bcRouting && bcSwitchingLocation) {
             set_location();
         } else {
+            var locationDefaults = posLocationCustomerDefaults($(this).val());
             if (bcRouting) {
                 bcFallbackLocation = String($(this).val() || '');
                 bcRouting.fallbackName = $(this).find(':selected').text();
+                if (locationDefaults) {
+                    bcRouting.defaultCustomerLocation = (locationDefaults.customer || {}).bc_location_code || '';
+                }
             }
-            reset_pos_form();
+            reset_pos_form(locationDefaults);
         }
 
         var default_price_group = $(this).find(':selected').data('default_price_group')
@@ -2727,7 +2731,31 @@ function isValidPosForm() {
     return flag;
 }
 
-function reset_pos_form(){
+function posLocationCustomerDefaults(locationId) {
+    var element = document.getElementById('pos_location_customer_defaults');
+    if (!element || !$('form#add_pos_sell_form').length) return null;
+    return JSON.parse(element.textContent)[String(locationId)] || null;
+}
+
+function posApplyLocationCustomerDefault(entry) {
+    var customer = entry.customer || {};
+    var fields = {
+        default_customer_id: customer.id || '',
+        default_customer_name: customer.name || '',
+        default_customer_balance: customer.balance || '',
+        default_customer_address: customer.shipping_address || '',
+        default_customer_pay_term_number: customer.pay_term_number || '',
+        default_customer_pay_term_type: customer.pay_term_type || '',
+        default_selling_price_group: customer.price_calculation_type === 'selling_price_group'
+            ? (customer.selling_price_group_id || '') : '',
+    };
+    Object.keys(fields).forEach(function(id) {
+        $('#' + id).val(fields[id]).prop('defaultValue', fields[id]);
+    });
+    $('#pos_default_customer_warning').toggleClass('hide', !entry.unavailable);
+}
+
+function reset_pos_form(locationCustomerDefault){
 
 	//If on edit page then redirect to Add POS page
 	if($('form#edit_pos_sell_form').length > 0){
@@ -2748,6 +2776,9 @@ function reset_pos_form(){
 	if(sell_form[0]){
 		sell_form[0].reset();
 	}
+    if (locationCustomerDefault) {
+        posApplyLocationCustomerDefault(locationCustomerDefault);
+    }
     $('#payment_rows_div .payment_row').each(function () {
         if (window.resetMpesaRowState) {
             window.resetMpesaRowState(this, { clearPhone: true });
@@ -2785,7 +2816,10 @@ function reset_pos_form(){
 	//Reset shipping
 	__write_number($('input#shipping_charges'), $('input#shipping_charges').data('default'));
 	$('input#shipping_details').val($('input#shipping_details').data('default'));
-    $('input#shipping_address, input#shipping_status, input#delivered_to').val('');
+    $('input#shipping_status, input#delivered_to').val('');
+    if (!$('#pos_location_customer_defaults').length) {
+        $('input#shipping_address').val('');
+    }
 	if($('input#is_recurring').length > 0){
 		$('input#is_recurring').iCheck('update');
 	};
@@ -2837,14 +2871,18 @@ function set_default_customer() {
     $('#advance_balance_text').text(__currency_trans_from_en(default_customer_balance), true);
     $('#advance_balance').val(default_customer_balance);
     $('#shipping_address_modal').val(default_customer_address);
-    if (default_customer_address) {
+    if ($('#pos_location_customer_defaults').length || default_customer_address) {
         $('#shipping_address').val(default_customer_address);
+    }
+    if ($('#default_customer_pay_term_number').length) {
+        $('#pay_term_number').val($('#default_customer_pay_term_number').val());
+        $('#pay_term_type').val($('#default_customer_pay_term_type').val());
     }
     $('select#customer_id')
         .val(default_customer_id)
         .trigger('change');
 
-    if ($('#default_selling_price_group').length) {
+    if ($('#default_selling_price_group').val()) {
         $('#price_group').val($('#default_selling_price_group').val());
         $('#price_group').change();
     }

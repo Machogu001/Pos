@@ -305,8 +305,6 @@ class SellPosController extends Controller
 
         $register_details = $this->cashRegisterUtil->getCurrentCashRegister(auth()->user()->id);
 
-        $walk_in_customer = $this->contactUtil->getWalkInCustomer($business_id);
-
         $business_details = $this->businessUtil->getDetails($business_id);
         $taxes = TaxRate::forBusinessDropdown($business_id, true, true);
 
@@ -327,7 +325,17 @@ class SellPosController extends Controller
                 $default_location = BusinessLocation::findOrFail($id);
                 break;
             }
+
         }
+
+        $pos_location_customer_defaults = $this->contactUtil->getPosLocationDefaults(
+            $business_details, $business_locations->keys()->all()
+        );
+        $initial_customer_default = $pos_location_customer_defaults[$default_location->id ?? 0] ?? [
+            'customer' => $this->contactUtil->getPosDefaultCustomer($business_details), 'unavailable' => false,
+        ];
+        $walk_in_customer = $initial_customer_default['customer'];
+        $pos_default_customer_unavailable = $initial_customer_default['unavailable'];
 
         $bcService = app(BusinessCentralSyncService::class);
         $bc_branch_routing = $bcService->routesCustomerLocationsFor((int) $business_id);
@@ -405,6 +413,8 @@ class SellPosController extends Controller
                 'taxes',
                 'payment_types',
                 'walk_in_customer',
+                'pos_default_customer_unavailable',
+                'pos_location_customer_defaults',
                 'payment_lines',
                 'default_location',
                 'shortcuts',

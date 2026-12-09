@@ -114,6 +114,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'local_id' => $importedCustomer->id,
             'bc_number' => 'CUS001',
         ]);
+        $business->update(['pos_default_customer_configured' => true, 'pos_default_customer_id' => $importedCustomer->id]);
         AdminSetting::first()->update(['business_central_enabled' => false]);
         Http::fake();
 
@@ -132,6 +133,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'id' => $importedCustomer->id,
             'is_default' => 0,
         ]);
+        $this->assertSame($importedCustomer->id, app(\App\Utils\ContactUtil::class)->getPosDefaultCustomer($business->fresh())['id']);
         Http::assertNothingSent();
     }
 
@@ -2460,6 +2462,59 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->actingAs($owner)->withSession($session)->post('http://localhost/test-location-sale', $input)
             ->assertRedirect()->assertSessionHas('status.success', 0);
         $this->assertSame($count, Transaction::count());
+    }
+
+    public function test_pos_create_uses_customer_card_default_and_allows_it_to_be_cleared(): void
+    {
+        DB::connection()->getPdo()->sqliteCreateFunction('IF', fn ($condition, $yes, $no) => $condition ? $yes : $no, 3);
+        DB::connection()->getPdo()->sqliteCreateFunction('CONCAT', fn (...$parts) => implode('', $parts));
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('DEFAULT-CUSTOMER');
+        $owner = User::findOrFail($business->owner_id);
+        foreach (['sell.create', 'access_all_locations'] as $name) {
+            $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($name));
+        }
+        \App\CashRegister::create([
+            'business_id' => $business->id, 'user_id' => $owner->id,
+            'location_id' => $sale->location_id, 'status' => 'open',
+        ]);
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class)->makePartial();
+        $module->shouldReceive('isSubscribed', 'isQuotaAvailable')->andReturn(true);
+        $module->shouldReceive('hasThePermissionInSubscription')->andReturn(false);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-pos-default-create', [\App\Http\Controllers\SellPosController::class, 'create']
+        )->name('pos.test-default-create');
+        $session = [
+            'user.business_id' => $business->id, 'user.id' => $owner->id,
+            'business.pos_settings' => json_encode(['enable_cash_denomination_on' => 'disabled']),
+            'business.enabled_modules' => [],
+            'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
+        ];
+        $business->update(['pos_default_customer_configured' => true, 'pos_default_customer_id' => $sale->contact_id]);
+        $response = $this->actingAs($owner)->withSession($session)->get('http://localhost/test-pos-default-create')->assertOk();
+        $this->assertSame($sale->contact_id, $response->viewData('walk_in_customer')['id']);
+        $branchCustomer = Contact::create([
+            'business_id' => $business->id, 'type' => 'customer', 'name' => 'Branch Default',
+            'mobile' => '-', 'contact_status' => 'active', 'created_by' => $owner->id,
+        ]);
+        DB::table('pos_location_customer_defaults')->insert([
+            'business_id' => $business->id, 'location_id' => $sale->location_id, 'contact_id' => $branchCustomer->id,
+        ]);
+        $response = $this->actingAs($owner)->withSession($session)->get('http://localhost/test-pos-default-create')->assertOk();
+        $this->assertSame($branchCustomer->id, $response->viewData('walk_in_customer')['id']);
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $this->assertFalse(app(BusinessCentralSyncService::class)->syncAll()['enabled']);
+        $response = $this->actingAs($owner)->withSession($session)->get('http://localhost/test-pos-default-create')->assertOk();
+        $this->assertSame($branchCustomer->id, $response->viewData('walk_in_customer')['id']);
+        $branchCustomer->update(['contact_status' => 'inactive']);
+        $response = $this->actingAs($owner)->withSession($session)->get('http://localhost/test-pos-default-create')->assertOk();
+        $this->assertNull($response->viewData('walk_in_customer'));
+        $this->assertTrue($response->viewData('pos_default_customer_unavailable'));
+        DB::table('pos_location_customer_defaults')->where('location_id', $sale->location_id)->delete();
+        $business->update(['pos_default_customer_id' => null]);
+        $this->actingAs($owner)->withSession($session)->get('http://localhost/test-pos-default-create')
+            ->assertOk()->assertViewHas('walk_in_customer', null);
     }
 
     public function test_pos_offers_to_close_a_register_at_a_revoked_location(): void
