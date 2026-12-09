@@ -15,7 +15,7 @@
                     <x-help-tooltip :label="__('contact.pos_default_customer')" :message="__('contact.pos_default_customer_help')" />
                 </form>
                 @if(!empty($pos_default_locations) && count($pos_default_locations))
-                    <form method="POST" action="{{ route('contacts.pos-default-locations', $contact->id) }}" class="form-group">
+                    <form method="POST" action="{{ route('contacts.pos-default-locations', $contact->id) }}" class="form-group" style="max-width: 320px;">
                         @csrf
                         {!! Form::label('pos_default_locations', __('contact.pos_default_locations')) !!}
                         <x-help-tooltip :label="__('contact.pos_default_locations')" :message="__('contact.pos_default_locations_help')" />
