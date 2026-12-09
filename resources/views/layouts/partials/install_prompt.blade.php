@@ -55,7 +55,7 @@
         telemetry: "{{ url('pwa/telemetry-public') }}",
         installed: "{{ url('pwa/installed') }}",
         dismissed: "{{ url('pwa/dismissed') }}",
-        serviceWorker: "{{ asset('service-worker.js?v=' . $asset_v) }}"
+        serviceWorker: "{{ asset('service-worker.js?v=' . filemtime(public_path('service-worker.js'))) }}"
     };
 
     function parseStoredDismissedAt(rawValue) {
@@ -123,7 +123,8 @@
 
     let deferredPrompt = null;
     const isIos = /iphone|ipad|ipod/i.test(window.navigator.userAgent);
-    const isInStandaloneMode = ('standalone' in window.navigator) && window.navigator.standalone;
+    const isInStandaloneMode = (('standalone' in window.navigator) && window.navigator.standalone) ||
+        (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
 
     // Elements
     const installModal = document.getElementById('pwa-install-modal');
@@ -197,6 +198,7 @@
     // Show modal helper using bootstrap (both v4 & v5 compatible check)
     function showModal() {
         try {
+            if (isInStandaloneMode) return;
             // Developer/test bypass: if URL has ?pwa_test=1 force-show the modal regardless of saved state
             const urlParams = new URLSearchParams(window.location.search);
             const forceShow = urlParams.get('pwa_test') === '1' || urlParams.get('pwa_test') === 'true';

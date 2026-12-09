@@ -254,8 +254,9 @@
                 <div class="checkbox">
                 <br>
                   <label>
+                    {!! Form::hidden('pos_settings[disable_credit_sale_button]', 0) !!}
                     {!! Form::checkbox('pos_settings[disable_credit_sale_button]', 1,  
-                    empty($pos_settings['disable_credit_sale_button']) ? 0 : 1 , 
+                    (bool) ($pos_settings['disable_credit_sale_button'] ?? 1),
                     [ 'class' => 'input-icheck']); !!} {{ __( 'lang_v1.disable_credit_sale_button' ) }}
                   </label>
                   @show_tooltip(__('lang_v1.show_credit_sale_btn_help'))

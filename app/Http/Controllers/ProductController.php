@@ -32,6 +32,8 @@ use Yajra\DataTables\Facades\DataTables;
 use App\Events\ProductsCreatedOrModified;
 use App\TransactionSellLine;
 use App\Services\BusinessCentralSyncService;
+use App\Services\WeighingScaleBarcode;
+use Illuminate\Validation\ValidationException;
 
 class ProductController extends Controller
 {
@@ -1479,14 +1481,14 @@ if ($product->type == 'single') {
                 }
 
                 //Check if product is added as an ingredient of any recipe
-                if ($this->moduleUtil->isModuleInstalled('Manufacturing')) {
+                if (Schema::hasTable('mfg_recipe_ingredients')) {
                     $variation_ids = $product->variations->pluck('id');
 
-                    $exists_as_ingredient = \Modules\Manufacturing\Entities\MfgRecipeIngredient::whereIn('variation_id', $variation_ids)
+                    $exists_as_ingredient = DB::table('mfg_recipe_ingredients')->whereIn('variation_id', $variation_ids)
                         ->exists();
                     if ($exists_as_ingredient) {
                         $can_be_deleted = false;
-                        $error_msg = __('manufacturing::lang.added_as_ingredient');
+                        $error_msg = __('lang_v1.product_used_as_manufacturing_ingredient');
                     }
                 }
             
@@ -1736,6 +1738,16 @@ if ($product->type == 'single') {
             $price_group_id = request()->input('price_group', '');
             $product_types = request()->get('product_types', []);
 
+            if (request()->boolean('weighing_barcode_lookup')) {
+                $isBcBarcode = request()->boolean('bc_barcode_lookup')
+                    && app(BusinessCentralSyncService::class)->syncsItemBarcodesFor((int) $business_id)
+                    && Product::where('business_id', $business_id)->where('bc_barcode', trim((string) $search_term))
+                        ->whereNotIn('barcode_type', ['EAN13', 'EAN-13'])->exists();
+                if (!$isBcBarcode) {
+                    return $this->getWeighingBarcodeProduct((int) $business_id, trim((string) $search_term), $location_id, $price_group_id);
+                }
+            }
+
             if (request()->boolean('bc_barcode_lookup')) {
                 if (! app(BusinessCentralSyncService::class)->syncsItemBarcodesFor((int) $business_id)) {
                     return response()->json(['found' => false]);
@@ -1786,6 +1798,72 @@ if ($product->type == 'single') {
 
             return json_encode($result);
         }
+    }
+
+    private function getWeighingBarcodeProduct(int $businessId, string $barcode, $locationId, $priceGroupId)
+    {
+        $business = Business::findOrFail($businessId);
+        $posSettings = empty($business->pos_settings) ? [] : json_decode($business->pos_settings, true, 512, JSON_THROW_ON_ERROR);
+        if (empty($posSettings['enable_weighing_scale'])) {
+            return response()->json(['found' => false]);
+        }
+        $locations = auth()->user()->permitted_locations();
+        if (empty($locationId)
+            || ! BusinessLocation::where('business_id', $businessId)->whereKey($locationId)->exists()
+            || ($locations !== 'all' && ! in_array($locationId, $locations))) {
+            return response()->json(['message' => __('lang_v1.weighing_scan_location_required')], 403);
+        }
+
+        // Ordinary SKUs remain exact matches. A stored scale label in BC's
+        // barcode field must not bypass decoding its changing quantity.
+        $fields = ['sku', 'sub_sku'];
+        if (app(BusinessCentralSyncService::class)->syncsItemBarcodesFor($businessId)) {
+            $fields[] = 'bc_barcode';
+        }
+        $ordinary = $this->productUtil->filterProduct($businessId, $barcode, $locationId, 0, $priceGroupId, [], $fields, false, 'exact');
+        if ($ordinary->count() > 1) {
+            return response()->json(['message' => __('lang_v1.weighing_scan_ambiguous')], 409);
+        }
+        if ($ordinary->count() === 1) {
+            $ordinaryProduct = Product::findOrFail($ordinary->first()->product_id);
+            if (!in_array($ordinaryProduct->barcode_type, ['EAN13', 'EAN-13'], true)
+                || $ordinary->first()->sub_sku === $barcode || $ordinaryProduct->sku === $barcode) {
+                return response()->json(['found' => true, 'item' => $ordinary->first()]);
+            }
+        }
+
+        try {
+            $parsed = app(WeighingScaleBarcode::class)->parse($barcode, $business->weighing_scale_setting ?? []);
+        } catch (ValidationException $exception) {
+            return response()->json(['message' => $exception->validator->errors()->first()], 422);
+        }
+        $sku = $parsed['sku'];
+        $query = Variation::whereHas('product', function ($query) use ($businessId) {
+            $query->where('business_id', $businessId)->whereIn('barcode_type', ['EAN13', 'EAN-13']);
+        });
+        $matches = (clone $query)->where('sub_sku', $sku)->get();
+        if ($matches->isEmpty() && $parsed['unpadded_sku'] !== $sku) {
+            $sku = $parsed['unpadded_sku'];
+            $matches = $query->where('sub_sku', $sku)->get();
+        }
+        if ($matches->count() !== 1) {
+            return response()->json(['message' => $matches->isEmpty()
+                ? __('lang_v1.sku_not_match', ['sku' => $sku]) : __('lang_v1.weighing_scan_ambiguous')], $matches->isEmpty() ? 422 : 409);
+        }
+        if ($ordinary->count() === 1 && (int) $ordinary->first()->variation_id !== (int) $matches->first()->id) {
+            return response()->json(['message' => __('lang_v1.weighing_scan_ambiguous')], 409);
+        }
+        $items = $this->productUtil->filterProduct($businessId, $sku, $locationId, 0, $priceGroupId, [], ['sub_sku'], false, 'exact')
+            ->where('variation_id', $matches->first()->id);
+        if ($items->count() !== 1) {
+            return response()->json(['message' => __('lang_v1.weighing_scan_unavailable')], 422);
+        }
+
+        $parsed = app(WeighingScaleBarcode::class)->parse(
+            $barcode, $business->weighing_scale_setting ?? [], (bool) $matches->first()->product->unit->allow_decimal
+        );
+
+        return response()->json(['found' => true, 'item' => $items->first(), 'quantity' => $parsed['quantity']]);
     }
 
     /**
@@ -2163,17 +2241,17 @@ if ($product->type == 'single') {
                                     ->get();
                 $deletable_products = [];
 
-                $is_mfg_installed = $this->moduleUtil->isModuleInstalled('Manufacturing');
+                $has_manufacturing_ingredients = Schema::hasTable('mfg_recipe_ingredients');
 
                 DB::beginTransaction();
 
                 foreach ($products as $product) {
                     $can_be_deleted = true;
                     //Check if product is added as an ingredient of any recipe
-                    if ($is_mfg_installed) {
+                    if ($has_manufacturing_ingredients) {
                         $variation_ids = $product->variations->pluck('id');
 
-                        $exists_as_ingredient = \Modules\Manufacturing\Entities\MfgRecipeIngredient::whereIn('variation_id', $variation_ids)
+                        $exists_as_ingredient = DB::table('mfg_recipe_ingredients')->whereIn('variation_id', $variation_ids)
                             ->exists();
                         $can_be_deleted = ! $exists_as_ingredient;
                     }

@@ -40,6 +40,7 @@
                 @if(app(\App\Services\BusinessCentralSyncService::class)->syncsItemBarcodesFor((int) session('user.business_id')))
                     <input type="hidden" id="bc_barcode_scan_enabled" value="1">
                 @endif
+                @include('sale_pos.partials.weighing_scale_scan')
 				<span class="input-group-btn">
 
 					<!-- Show button for weighing scale modal -->

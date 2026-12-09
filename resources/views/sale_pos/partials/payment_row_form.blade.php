@@ -1,15 +1,19 @@
 <div class="row">
 	<input type="hidden" class="payment_row_index" value="{{ $row_index}}">
 	@php
+		$show_optional_payment_fields = empty($pos_cash_checkout) || auth()->user()->checkPermissionTo('pos.view_optional_payment_fields');
 		$col_class = 'col-md-6';
-		if(!empty($accounts)){
+		if(!empty($accounts) && $show_optional_payment_fields){
 			$col_class = 'col-md-4';
 		}
 		$readonly = $payment_line['method'] == 'advance' ? true : false;
 	@endphp
+	@if(!empty($pos_cash_checkout))
+		{!! Form::hidden("payment[$row_index][cash_tendered]", !empty($payment_line['id']) && $payment_line['method'] == 'cash' ? @num_format($payment_line['amount']) : '', ['class' => 'pos-cash-tendered']) !!}
+	@endif
 	<div class="{{$col_class}}">
 		<div class="form-group">
-			{!! Form::label("amount_$row_index" ,__('sale.amount') . ':*') !!}
+			{!! Form::label("amount_$row_index" ,__('sale.amount') . ':*', ['class' => 'payment-amount-label', 'data-default-label' => __('sale.amount') . ':*']) !!}
 			<div class="input-group">
 				<span class="input-group-addon">
 					<i class="fas fa-money-bill-alt"></i>
@@ -120,22 +124,24 @@
             <div class="clearfix"></div>
         @endif
 	@if(!empty($accounts))
-		<div class="{{$col_class}}">
+		<div class="{{$col_class}} @if(!$show_optional_payment_fields) hide @endif"
+			data-pos-optional-payment-fields @if(!$show_optional_payment_fields) hidden @endif>
 			<div class="form-group @if($readonly) hide @endif">
 				{!! Form::label("account_$row_index" , __('lang_v1.payment_account') . ':') !!}
+				<x-help-tooltip :label="__('lang_v1.payment_account')" :message="__('lang_v1.runtime_payment_account_help')" />
 				<div class="input-group">
 					<span class="input-group-addon">
 						<i class="fas fa-money-bill-alt"></i>
 					</span>
 					{!! Form::select("payment[$row_index][account_id]", $accounts, !empty($payment_line['account_id']) ? $payment_line['account_id'] : '' , ['class' => 'form-control select2 account-dropdown', 'id' => !$readonly ? "account_$row_index" : "account_advance_$row_index", 'style' => 'width:100%;', 'disabled' => $readonly]); !!}
 				</div>
-				<p class="help-block">@lang('lang_v1.runtime_payment_account_help')</p>
 			</div>
 		</div>
 	@endif
 	<div class="clearfix"></div>
 		@include('sale_pos.partials.payment_type_details')
-	<div class="col-md-12">
+	<div class="col-md-12 @if(!$show_optional_payment_fields) hide @endif"
+		data-pos-optional-payment-fields @if(!$show_optional_payment_fields) hidden @endif>
 		<div class="form-group">
 			{!! Form::label("note_$row_index", __('sale.payment_note') . ':') !!}
 			{!! Form::textarea("payment[$row_index][note]", $payment_line['note'], ['class' => 'form-control', 'rows' => 3, 'id' => "note_$row_index"]); !!}

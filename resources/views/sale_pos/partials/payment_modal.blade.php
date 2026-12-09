@@ -1,9 +1,31 @@
+@php
+    // Keep these fields opt-in even for roles with the Admin authorization bypass.
+    $show_optional_pos_payment_fields = auth()->user()->checkPermissionTo('pos.view_optional_payment_fields');
+    $change_account_id = \App\TransactionPayment::resolveDefaultAccountMapping('change_return', session('user.business_id'));
+    $payment_account_id = \App\TransactionPayment::resolveDefaultAccountMapping('payment', session('user.business_id'));
+    $change_return_accounts = $accounts;
+    if (!empty($accounts)) {
+        $extra_account_ids = array_diff(array_filter([$change_account_id, $payment_account_id, $change_return['account_id'] ?? null]), array_keys($accounts));
+        if ($extra_account_ids) {
+            $change_return_accounts += \App\Account::where('business_id', session('user.business_id'))
+                ->where('is_closed', 0)->whereIn('id', $extra_account_ids)->pluck('name', 'id')->all();
+        }
+    }
+@endphp
 <div class="modal fade" tabindex="-1" role="dialog" id="modal_payment"
+    data-bc-retain-mpesa-excess="{{ app(\App\Services\BusinessCentralSyncService::class)->retainsManualMpesaExcessFor((int) session('user.business_id')) ? '1' : '0' }}"
+    data-cash-label="{{ __('payment.cash_given') }}"
+    data-cash-required="{{ __('payment.cash_amount_required') }}"
+    data-cash-balance-required="{{ __('payment.cash_balance_required') }}"
     data-receipt-messages="{{ json_encode([
         'loading' => __('messages.loading'), 'failed' => __('payment.c2b_lookup_failed'),
         'used' => __('payment.mpesa_already_used'), 'confirmed' => __('payment.payment_confirmed'),
         'partial' => __('payment.c2b_partial'), 'empty' => __('payment.c2b_no_receipts'),
         'removeExtra' => __('payment.c2b_remove_extra'),
+        'giveChange' => __('payment.c2b_give_change_confirm'),
+        'approvalChanged' => __('payment.c2b_change_approval_changed'),
+        'approvalUnavailable' => __('lang_v1.pos_supervisor_unavailable'),
+        'yes' => __('messages.yes'), 'no' => __('messages.no'),
     ]) }}">
     <div class="modal-dialog modal-lg" role="document" style="margin-top:20px;margin-bottom:20px;">
         <div class="modal-content" style="max-height:calc(100vh - 40px);display:flex;flex-direction:column;">
@@ -61,12 +83,14 @@
                         <br>
                         <div class="row @if ($change_return['amount'] == 0) hide @endif payment_row"
                             id="change_return_payment_data">
-                            <div class="col-md-12">
+                            <div class="col-md-12 @if (!$show_optional_pos_payment_fields) hide @endif"
+                                data-pos-optional-payment-fields @if (!$show_optional_pos_payment_fields) hidden @endif>
                                 <div class="box box-solid payment_row bg-lightgray">
                                     <div class="box-body">
                                         <div class="col-md-4">
                                             <div class="form-group">
                                                 {!! Form::label('change_return_method', __('lang_v1.change_return_payment_method') . ':*') !!}
+                                                <x-help-tooltip :label="__('lang_v1.change_return_payment_method')" :message="__('business.default_change_return_method_help')" />
                                                 <div class="input-group">
                                                     <span class="input-group-addon">
                                                         <i class="fas fa-money-bill-alt"></i>
@@ -74,10 +98,7 @@
                                                     @php
                                                         $_payment_method = empty($change_return['method']) && array_key_exists('cash', $payment_types) ? 'cash' : $change_return['method'];
 
-                                                        $_payment_types = $payment_types;
-                                                        if (isset($_payment_types['advance'])) {
-                                                            unset($_payment_types['advance']);
-                                                        }
+                                                        $_payment_types = (new \App\Utils\Util)->payment_types(null, false, session('user.business_id'));
                                                     @endphp
                                                     {!! Form::select('payment[change_return][method]', $_payment_types, $_payment_method, [
                                                         'class' => 'form-control col-md-12 payment_types_dropdown',
@@ -91,15 +112,21 @@
                                             <div class="col-md-4">
                                                 <div class="form-group">
                                                     {!! Form::label('change_return_account', __('lang_v1.change_return_payment_account') . ':') !!}
+                                                    <x-help-tooltip :label="__('lang_v1.change_return_payment_account')" :message="__('business.default_account_change_return_help')" />
                                                     <div class="input-group">
                                                         <span class="input-group-addon">
                                                             <i class="fas fa-money-bill-alt"></i>
                                                         </span>
                                                         {!! Form::select(
                                                             'payment[change_return][account_id]',
-                                                            $accounts,
+                                                            $change_return_accounts,
                                                             !empty($change_return['account_id']) ? $change_return['account_id'] : '',
-                                                            ['class' => 'form-control select2', 'id' => 'change_return_account', 'style' => 'width:100%;'],
+                                                            [
+                                                                'class' => 'form-control select2', 'id' => 'change_return_account', 'style' => 'width:100%;',
+                                                                'data-change-account' => $change_account_id,
+                                                                'data-payment-account' => $payment_account_id,
+                                                                'data-default-account-error' => __('business.change_return_account_invalid'),
+                                                            ],
                                                         ) !!}
                                                     </div>
                                                 </div>
@@ -114,7 +141,8 @@
                                 </div>
                             </div>
                         </div>
-                        <div class="row">
+                        <div class="row @if (!$show_optional_pos_payment_fields) hide @endif"
+                            data-pos-optional-payment-fields @if (!$show_optional_pos_payment_fields) hidden @endif>
                             <div class="col-md-6">
                                 <div class="form-group">
                                     {!! Form::label('sale_note', __('sale.sell_note') . ':') !!}
@@ -146,6 +174,14 @@
                                     </strong>
                                     <br />
                                     <span class="lead text-bold total_quantity">0</span>
+                                </div>
+
+                                <div class="col-md-12 hide" id="mpesa_retained_excess_data">
+                                    <hr>
+                                    <strong>@lang('payment.c2b_retained_excess'):</strong>
+                                    <br />
+                                    <span class="lead text-bold mpesa_retained_excess_span">0</span>
+                                    <p>@lang('payment.c2b_retained_excess_help')</p>
                                 </div>
 
                                 <div class="col-md-12">

@@ -35,6 +35,36 @@ The current integration supports one BC company with multiple mapped BC location
 
 If the integration is disabled, the scheduler and sale listener skip BC processing and POS continues to work independently.
 
+### Permission-controlled manual sync
+
+Grant **Sync Business Central and view progress** under **Roles > Business
+Central**. The permission can only be newly granted while BC integration is
+enabled for that role's business. Existing grants remain saved but inactive
+when integration is disabled. Apply
+`2026_12_09_000001_add_business_central_sync_permission.php` first; it does not
+automatically grant access to any role.
+
+Permitted users see **BC Sync** in the normal and POS headers. It starts the
+existing background synchronization without opening integration settings or
+saving configuration. The separate progress window shows the current step,
+percentage, record counts, completion, warnings and errors. Closing it does not
+stop the job; click **BC Sync** again to view an active run. Both start and
+progress requests enforce permission, enabled integration and the user's own
+business. Users do not gain access to the integration modal or its settings.
+Concurrent requests reuse an active run, and the existing command lock prevents
+duplicate synchronization. Failed startup and unavailable progress report
+explicit errors instead of leaving the window spinning indefinitely.
+
+BC failures display only the original BC message with a **Business Central** label,
+including SOAP faults, API errors and failed codeunit JSON results. Messages are
+not shortened or stripped of field names such as `<Item No.>`. The persistent
+error popup displays them as plain text, preserves line breaks and scrolls long
+details. Posting-operation prefixes remain in the logs, not in the displayed
+BC message. A separate popup footer states whether POS saved the sale or rolled
+it back. Strict mode still rolls back POS; default mode still saves POS and
+warns that BC will retry. Connection and protocol diagnostics remain visible
+even when BC did not return a business-error message.
+
 ## Branch mapping example
 
 | POS branch | BC location code | Result |
@@ -206,6 +236,20 @@ The barcode is stored separately from the SKU, including leading zeroes; BC item
 
 On Add Sale and POS, type the barcode to find it in product suggestions, or scan into either item search field with a scanner configured to send Enter. Barcode suggestions are included when SKU searching is enabled. An exact barcode scan adds the item using the selected permitted branch and the normal stock checks; scanning it again increments the existing line when it does not require serial numbers or modifiers. The search field remains ready for the next scan. Conflicts with another product's barcode or SKU are reported instead of choosing a product. Ordinary searches and SKU entry continue to work. Disabling the toggle stops barcode lookup and synchronization but retains stored values; re-enable and synchronize before scanning again.
 
+#### Weighing-scale labels
+
+Enable **Weighing Scale** in POS settings and select **EAN-13** for scale products. In **Weighing Scale barcode Setting**, **Quantity digit length (total)** includes the fractional digits; **Quantity decimal places (weight units)** places the decimal within that field, not after additional digits. For prefix `21`, SKU length `5`, quantity length `5` and decimal places `3`:
+
+- `2110011000253` resolves item `10011` with **25** pieces when its base unit disallows decimals.
+- `2110010002104` resolves item `10010` with **0.210 KG** when its base unit allows decimals.
+- `2110010008502` resolves the same weight item with **0.850 KG**.
+
+The optional product SKU prefix (for example `ITM`) is prepended only for product lookup and does not occupy barcode digits. The final printed digit is always a GS1 modulo-10 checksum. Standard EAN-13 labels remain 13 digits; custom-length numeric scale labels use the configured prefix length + SKU length + total quantity length + one checksum digit. Both scanning and pasting followed by Enter use the same decoding and base-unit quantity.
+
+Repeated scale labels for the same variation add their decoded quantity or weight to the existing base-unit line, regardless of the normal item-addition setting. For example, 25 + 40 pieces becomes 65, and 0.210 + 0.850 KG becomes 1.060 KG. Each label is still server-validated before changing the line; totals and stock validation refresh after accumulation. Different sale units or selected lots, serial-number items and items with modifiers keep separate lines rather than mixing incompatible quantities or details.
+
+Existing saved split integer/fraction layouts retain their behavior until settings are saved. The settings form converts their quantity width to total digits when saving the new layout. Set pieces units to disallow decimals and weight units to allow decimals; names such as `PC` or `KG` alone do not control this. Users with an existing session should sign in again after another administrator changes the scale layout so their scanner configuration is refreshed.
+
 ## Customer synchronization
 
 All BC customers synchronize to POS customers. The BC customer number is stored in POS contact custom field 1 and in the integration mapping used when a POS sale is sent to BC.
@@ -264,6 +308,18 @@ Closed invoices are checked again so an unapplied payment can reopen the invoice
 
 This requires extension **1.5.1.0+**, the `posCustomerInvoiceLedgers` API, its ledger read permissions, and the invoice-payment snapshot migration. Settlements update only payment status and balance snapshots: no POS cash-register receipt, local payment line, or bank-account posting is invented. Existing local payment history is retained and is not authoritative for BC invoice settlement.
 
+### Optional POS checkout fields
+
+Under **User Management → Roles → POS Sale**, **Show optional POS checkout fields (accounts and notes)** controls the visibility of the change-return method/account, payment account and its help text, sell note, staff note, and payment note. This permission is not granted automatically, including to Admin roles. It affects POS checkout and dynamically added payment rows only; Add Sale, purchase and expense forms are unchanged.
+
+Hidden controls remain in the form so location/payment-method account mappings, cash and M-Pesa change processing, and existing notes/account selections are preserved. Amount, payment method, required payment-specific details, balance and change totals remain available. This permission controls screen visibility, not financial posting or integration settings.
+
+Configure the defaults under **Business Settings → System → Default account mappings (by transaction type)**. **Default change return payment method** uses Cash when unset. For **Default change return payment account**, an explicit cashier selection is preserved; otherwise the configured change account wins, followed by the enabled location account for the change method, then **Default Payment Account**. Leaving the setting on **Automatic** uses that fallback without creating a separate change ledger account. Defaults are applied server-side for new POS sales, sale edits and payment-only updates, even when the optional controls are hidden.
+
+The settings and visible checkout controls include keyboard-focusable help icons. Cash overpayments and M-Pesa cash refunds remain cash-only; changing the default method does not bypass those policies or enable change for other non-cash modes. Closed, deleted or other-business accounts cannot be configured as change defaults. These are POS ledger mappings only: continue to configure BC Payment Method Codes and balancing accounts in Operations Hub.
+
+After deploying the permission migration, run `sudo -A -u www-data php artisan permission:cache-reset` (use the web-service account on other hosts). An ordinary CLI user may be unable to clear the web-owned file cache even when the permission was created successfully.
+
 ### Automatic POS payments
 
 Publish extension **1.9.0.0+** and apply migration
@@ -291,13 +347,36 @@ payment method. Multiple POS databases sharing a BC company must not reuse these
 ID combinations. Changing posted tenders, codes or allocations requires manual
 BC reconciliation, not automatic replacement accounting entries.
 
-Cash change requires the **Cash Change Payment Method Code**. POS allocates
-change once against cash first, confirmed M-Pesa second, then other tender
-lines in ID order. Each affected tender posts its full amount plus the cash
-refund atomically; its net amount is applied to the invoice. Partial payments
-are allowed, but negative tenders, noncash returns, excess change and net
-overpayment are rejected. A later tender failure retains the posted invoice;
-retries verify previously posted tenders without duplicating them.
+Publish extension **1.13.0.0** and apply
+`2026_12_08_000001_add_bc_change_payment_settings.php`. **BC Payment Settings**
+now retains only the **Post M-Pesa change in BC** switch.
+In **BC Payment Settings**, focus, hover over or tap the help icons
+beside the title, M-Pesa switch and payment posting rules for setup requirements
+and ON/OFF behavior. Cash always posts net
+of change, regardless of old cash-change settings. With the M-Pesa switch on,
+BC posts the full confirmed receipt and a separate refund using the existing
+**Cash Payment Method Code** and its balancing cash account. There is no separate
+change code. With the switch off, the full manual M-Pesa receipt posts, only the
+invoice amount is applied, and excess stays open on the BC customer account for
+manual reconciliation. POS does not record or give cash change for that excess,
+or make it available as POS advance credit. Publish an extension supporting
+unapplied payments; an unsupported codeunit fails before invoice posting.
+Other non-cash modes cannot fund change, even if an old change setting is enabled.
+Change is allocated once against cash first, then confirmed M-Pesa.
+Legacy per-mode codes are ignored for new payment plans; the original migration
+may have enabled M-Pesa from a shared change code, so review its switch before use.
+The payment plan is retained after posting starts so retries do not silently
+change accounting when settings change. Changed POS payment lines require
+manual reconciliation. Negative tenders, noncash returns, excess cash change
+and unsupported overpayments are rejected.
+
+POS credit sales are **disabled by default**, including when an older settings
+record has no credit-sale setting. Under **Business Settings > POS**, uncheck
+**Disable credit sale button** to enable them, or check it to disable them.
+Explicit saved choices are retained. The server rejects forged credit-sale
+requests and underpaid POS finalization while disabled, including payment-only
+edits. Ordinary paid POS checkout, drafts/suspended sales and Add Sale invoices
+are unaffected.
 
 Turning the toggle off preserves normal invoice synchronization and local POS
 payments without payment-mapping checks. It does not reverse prior BC entries.
@@ -366,20 +445,40 @@ by receipt, phone or payer name. Only unused receipts for the authorized sale
 branch are available. Selecting one fixes the payment line to its confirmed
 amount. A smaller receipt enables **Multipay / split payment** and adds a row
 for the remainder; the remaining payment can use the same or another method.
-An overpayment produces cash change. Finalization requires payments minus cash
-change to equal the sale total exactly to the cent. Receipt consumption is
+An overpayment produces cash change when change posting is enabled (or BC
+automatic payment posting is disabled). With automatic posting enabled and the
+M-Pesa change switch off, excess is retained in BC instead. Finalization requires
+payments minus actual cash change and retained M-Pesa excess to equal the sale
+total exactly to the cent. Receipt consumption is
 locked inside the sale transaction and rolled back if the sale fails. A receipt
 cannot be split across different sales or reused after successful finalization.
 
-For automatic BC posting of cash change with all tenders, publish extension **1.9.0.0+** and set
-the **Cash Change Payment Method Code** in **BC Payment Settings**. Its balancing
-account must represent the cash drawer/bank or G/L cash account. BC posts the
-full customer payment to its configured balancing account, applies the net
-amount to the invoice, then posts a customer refund for the returned cash and
-applies it to the remaining payment credit. Payment and refund share the receipt
-number but have different document types. Retries verify both amounts and
-applications without creating duplicates. Missing cash configuration blocks
-posting; disabled BC auto-post keeps the normal local receipt/change flow.
+For automatic BC posting of M-Pesa change, enable the M-Pesa change switch and
+configure the Cash Payment Method Code as described under Automatic POS payments.
+With it on, the full receipt and cash refund are posted and applied. With it off,
+the full receipt posts with excess unapplied in BC; no cash is paid out for that
+excess. Previously saved retry plans retain their
+original allocations, including any unapplied credit. Disabled BC auto-post keeps
+the normal local receipt/change flow, but manual M-Pesa change still requires approval.
+
+At finalization, a fetched manual M-Pesa receipt exceeding the **remaining
+payable balance** in split payments requires supervisor approval in either
+mode. Cash funds change first; cash-funded change alone does not require this
+approval. With the M-Pesa switch on, POS asks **Are you giving cash change to the
+customer?** **No** or cancellation leaves the sale unposted. **Yes** opens the
+supervisor password/PIN popup. With the switch off, POS displays **M-Pesa excess
+retained in BC** separately from cash change and opens supervisor approval
+directly, without asking about a cash payout. The supervisor must be active, have supervisor
+access, and be permitted at the sale location. This check is mandatory even when
+the unrelated line-removal/cancellation supervisor setting is off.
+The single-use approval expires after 15 minutes and binds the cashier, business,
+location, customer, payable total, receipts, payment amounts and the change
+disposition. Changing the M-Pesa switch invalidates the approval. Finalization
+revalidates it under receipt locks. Changed, expired, reused or revoked approvals
+are rejected without consuming the receipt. If a later sale error rolls back the
+transaction, obtain fresh approval before retrying. Exact manual payments, STK
+payments and change fully funded by cash do not trigger this manual-receipt popup.
+No supervisor password or PIN is included in the sale submission.
 
 Apply migration `2026_12_07_000001_add_pos_c2b_receipts.php` before activating
 the matching POS code. Confirm the BC payment, refund, dimensions and account

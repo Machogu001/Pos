@@ -6,7 +6,7 @@
     <meta charset="utf-8">
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <!-- Tell the browser to be responsive to screen width -->
-    <meta content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" name="viewport">
+    <meta content="width=device-width, initial-scale=1" name="viewport">
 
     @php
         $faviconPath = 'favicon-bremac360.ico';
@@ -145,7 +145,7 @@
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', function() {
-                navigator.serviceWorker.register('{{ url("service-worker.js") }}?v={{ $asset_v }}')
+                navigator.serviceWorker.register('{{ url("service-worker.js") }}?v={{ filemtime(public_path('service-worker.js')) }}', { updateViaCache: 'none' })
                     .then(function() {})
                     .catch(function() {});
             });

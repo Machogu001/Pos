@@ -2,6 +2,92 @@ document.addEventListener('DOMContentLoaded', function () {
     var modal = document.getElementById('modal_payment');
     if (!modal) return;
     var messages = JSON.parse(modal.dataset.receiptMessages);
+    var approvalState = null;
+
+    window.posClearMpesaChangeApproval = function (form) {
+        $(form).find('input[name="mpesa_change_approval"], input[name="mpesa_change_given"], input[name="mpesa_excess_retained"]').remove();
+        approvalState = null;
+    };
+
+    function approvalSnapshot(form) {
+        return JSON.stringify([modal.dataset.bcRetainMpesaExcess, $(form).serializeArray().filter(function (field) {
+            return /^payment\[/.test(field.name) || ['contact_id', 'location_id', 'final_total', 'change_return', 'change_return_id'].includes(field.name);
+        })]);
+    }
+
+    window.posApproveMpesaChange = function (form) {
+        var total = Math.round(__read_number($('#final_total_input')) * 100);
+        var paid = 0;
+        var cash = 0;
+        var manual = 0;
+        $('#payment_rows_div .payment_row').each(function () {
+            var row = $(this);
+            var amount = Math.round(__read_number(row.find('.payment-amount').first()) * 100);
+            paid += amount;
+            if (row.find('.payment_types_dropdown').first().val() === 'cash') cash += amount;
+            if (row.find('.payment_types_dropdown').first().val() === 'mpesa'
+                && (row.find('.mpesa_payment_id').val()
+                    || (row.find('.mpesa_receipt_number').val() && !row.find('.checkout_request_id').val()))) manual += amount;
+        });
+        if (manual <= 0 || paid - total - cash <= 0) {
+            window.posClearMpesaChangeApproval(form);
+            return true;
+        }
+        var snapshot = approvalSnapshot(form);
+        if (approvalState && approvalState.snapshot === snapshot && approvalState.approved) return true;
+        if (approvalState && approvalState.pending) return false;
+        window.posClearMpesaChangeApproval(form);
+        if (typeof Swal === 'undefined' || typeof Swal.fire !== 'function' || typeof window.__pos_supervisor_approval !== 'function') {
+            toastr.error(messages.approvalUnavailable);
+            return false;
+        }
+        approvalState = { snapshot: snapshot, pending: true };
+        var details = {};
+        $(form).serializeArray().forEach(function (field) {
+            if (/^payment\[/.test(field.name) || field.name === 'change_return_id') details[field.name] = field.value;
+        });
+        details.contact_id = $('#customer_id').val();
+        details.final_total = __read_number($('#final_total_input'));
+        var retainExcess = modal.dataset.bcRetainMpesaExcess === '1';
+        details.change_return = (retainExcess ? Math.min(paid - total, cash) : paid - total) / 100;
+        var confirmation = retainExcess ? Promise.resolve({ isConfirmed: true }) : Swal.fire({
+            target: $(modal).hasClass('in') ? modal : document.body,
+            title: messages.giveChange.replace(':amount', __currency_trans_from_en((paid - total) / 100, true)),
+            showCancelButton: true,
+            confirmButtonText: messages.yes,
+            cancelButtonText: messages.no,
+        });
+        confirmation.then(function (answer) {
+            if (!answer.isConfirmed) return null;
+            if (approvalSnapshot(form) !== snapshot) {
+                toastr.error(messages.approvalChanged);
+                return null;
+            }
+            $('#change_return_method').val('cash').trigger('change');
+            details['payment[change_return][method]'] = 'cash';
+            snapshot = approvalSnapshot(form);
+            return window.__pos_supervisor_approval('mpesa_overpayment', null, null, $('#location_id').val(), details);
+        }).then(function (approval) {
+            if (!approval || !approval.success || !approval.token) {
+                window.posClearMpesaChangeApproval(form);
+                return;
+            }
+            if (approvalSnapshot(form) !== snapshot) {
+                window.posClearMpesaChangeApproval(form);
+                toastr.error(messages.approvalChanged);
+                return;
+            }
+            $('<input>', { type: 'hidden', name: 'mpesa_change_approval', value: approval.token }).appendTo(form);
+            $('<input>', { type: 'hidden', name: retainExcess ? 'mpesa_excess_retained' : 'mpesa_change_given', value: '1' }).appendTo(form);
+            approvalState = { snapshot: snapshot, approved: true };
+            $(form).submit();
+        }).catch(function (error) {
+            window.posClearMpesaChangeApproval(form);
+            console.error('M-Pesa supervisor approval failed:', error);
+            toastr.error(messages.approvalUnavailable);
+        });
+        return false;
+    };
 
     async function searchReceipts(row) {
         var picker = row.querySelector('.mpesa-receipt-picker');

@@ -433,6 +433,7 @@
 							@if(app(\App\Services\BusinessCentralSyncService::class)->syncsItemBarcodesFor((int) session('user.business_id')))
 								<input type="hidden" id="bc_barcode_scan_enabled" value="1">
 							@endif
+							@include('sale_pos.partials.weighing_scale_scan')
 							<span class="input-group-btn">
 								<button type="button" class="btn btn-default bg-white btn-flat pos_add_quick_product" data-href="{{action([\App\Http\Controllers\ProductController::class, 'quickAdd'])}}" data-container=".quick_add_product_modal"><i class="fa fa-plus-circle text-primary fa-lg"></i></button>
 							</span>

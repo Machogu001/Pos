@@ -9,16 +9,19 @@ The Bremac POS application is configured as a Progressive Web App (PWA), allowin
 
 1. **Manifest File** (`public/manifest.json`)
    - App name: "Bremac POS"
-   - Start URL: `/`
+   - Start URL and scope: the directory containing the manifest (supports root and subdirectory deployments)
+   - The existing `/` app ID is retained to avoid changing the identity of installed apps.
    - Display mode: `standalone` (fullscreen app-like experience)
    - Theme color: `#1976d2`
-   - Icons: 192x192 and 512x512 PNG + SVG formats
+   - Icons: 192x192 and 512x512 PNG files, resolved relative to the manifest
+   - Screen orientation follows the device, including landscape.
 
 2. **Service Worker** (`public/service-worker.js`)
    - Enables offline support
-   - Caches assets for faster loading
-   - Network fallback strategy
-   - Automatic cache updates
+   - Only the offline page and installation icons are kept in the worker cache
+   - Pages use the network, with the offline page shown only when navigation fails
+   - Authenticated requests, payments, scripts and styles use normal browser networking
+   - Content-versioned worker registration updates existing installations without reinstalling
 
 3. **PWA HTML Meta Tags** (in `resources/views/layouts/app.blade.php`)
    - Manifest link with asset versioning
@@ -34,6 +37,17 @@ The Bremac POS application is configured as a Progressive Web App (PWA), allowin
      - Dismissal tracking (client-side localStorage + server-side database)
      - Telemetry tracking (shown, accepted, dismissed events)
      - Close button (X) with proper event handling ✅ **FIXED**
+
+The interface defaults to the device-width layout. The header view toggle can select
+desktop view on smaller screens and switch back; an existing saved preference is kept.
+Installed standalone apps do not show the install prompt. Existing installations may
+need time to receive the updated manifest from their browser.
+
+BC error dialogs use the browser's top layer where supported so checkout windows
+cannot cover the message. Errors remain visible until acknowledged, including in
+the installed Windows app. In-app messages do not need Windows notification
+permission. After an update, close and reopen the installed app while online to
+receive the current pages and worker. This is an online POS, not offline checkout.
 
 ## Recent Improvements
 

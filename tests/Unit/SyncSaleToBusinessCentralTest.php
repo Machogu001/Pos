@@ -7,7 +7,6 @@ use App\Listeners\SyncSaleToBusinessCentral;
 use App\Services\BusinessCentralSyncService;
 use App\Transaction;
 use Illuminate\Support\Facades\Log;
-use RuntimeException;
 use Tests\TestCase;
 
 class SyncSaleToBusinessCentralTest extends TestCase
@@ -32,6 +31,8 @@ class SyncSaleToBusinessCentralTest extends TestCase
 
     public function test_a_bc_failure_does_not_fail_the_finalized_pos_sale(): void
     {
+        $error = str_repeat('BC posting group is missing. ', 45)."\nField <Item No.> needs a value.";
+        $exception = new \App\Exceptions\BusinessCentralResponseException($error, 'Business Central could not post POS sale');
         $transaction = new Transaction(['status' => 'final', 'type' => 'sell']);
         $transaction->id = 15;
         $transaction->business_id = 1;
@@ -40,24 +41,24 @@ class SyncSaleToBusinessCentralTest extends TestCase
         $service->shouldReceive('syncSale')
             ->once()
             ->with($transaction)
-            ->andThrow(new RuntimeException('BC unavailable'));
+            ->andThrow($exception);
         Log::shouldReceive('warning')
             ->once()
             ->with(
                 'Immediate Business Central sale sync failed; the scheduled sync will retry it.',
                 [
                     'transaction_id' => 15,
-                    'error' => 'BC unavailable',
+                    'error' => $exception->getMessage(),
                 ]
             );
 
         $result = (new SyncSaleToBusinessCentral($service))->handle(new SellCreatedOrModified($transaction));
 
         $this->assertFalse($result['success']);
-        $this->assertSame('BC unavailable', $result['error']);
-        $this->assertStringContainsString('Sale saved in POS', $result['message']);
-        $this->assertStringContainsString('BC unavailable', $result['message']);
-        $this->assertStringContainsString('retry automatically', $result['message']);
+        $this->assertSame($error, $result['error']);
+        $this->assertSame($error, $result['message']);
+        $this->assertStringContainsString('Sale saved in POS', $result['notice']);
+        $this->assertStringContainsString('retry automatically', $result['notice']);
     }
 
     public function test_disabled_bc_integration_uses_the_normal_pos_flow(): void

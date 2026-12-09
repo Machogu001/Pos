@@ -70,9 +70,11 @@
                     @endif
                 @endif
 
+                <input type="hidden" name="is_credit_sale" value="0" id="is_credit_sale"
+                    data-disabled="{{ (bool) ($pos_settings['disable_credit_sale_button'] ?? 1) ? '1' : '0' }}"
+                    data-disabled-message="{{ __('payment.pos_credit_sale_disabled') }}">
                 @if (!Gate::check('disable_credit_sale') || auth()->user()->can('superadmin') || auth()->user()->can('admin'))
-                    @if (empty($pos_settings['disable_credit_sale_button']))
-                        <input type="hidden" name="is_credit_sale" value="0" id="is_credit_sale">
+                    @if (!(bool) ($pos_settings['disable_credit_sale_button'] ?? 1))
                         <button type="button"
                             class=" tw-font-bold tw-text-gray-700 tw-cursor-pointer tw-text-xs md:tw-text-sm tw-flex tw-flex-col tw-items-center tw-justify-center tw-gap-1 no-print pos-express-finalize @if ($is_mobile) col-xs-6 @endif"
                             data-pay_method="credit_sale" title="@lang('lang_v1.tooltip_credit_sale')"

@@ -2221,7 +2221,12 @@
         <div class="modal-dialog">
             <div class="modal-content">
                 <div class="modal-header">
-                    <h5 class="modal-title" id="bcPaymentSettingsTitle">BC Payment Settings</h5>
+                    <h5 class="modal-title" id="bcPaymentSettingsTitle">
+                        BC Payment Settings
+                        <button type="button" class="btn btn-link btn-sm p-0 text-info" data-toggle="tooltip" data-placement="auto top" data-container="#bcPaymentSettingsModal"
+                                title="Map each payment mode to an existing BC Payment Method Code with a balancing bank or G/L account. Publish extension 1.9.0.0 or later, then enable Automatically post and apply POS payments in section 1, Integration mode. Missing mappings stop payment posting with an error."
+                                aria-label="Help with BC payment setup"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
+                    </h5>
                     <button type="button" class="close" data-dismiss="modal" aria-label="Close">
                         <span aria-hidden="true">&times;</span>
                     </button>
@@ -2235,10 +2240,30 @@
                     @endforeach
                     <label class="form-label" for="bc_mpesa_payment_method">M-Pesa Payment Method Code</label>
                     <input id="bc_mpesa_payment_method" form="businessCentralSettingsForm" class="form-control" maxlength="10" name="business_central_mpesa_payment_method" value="{{ $settings?->business_central_mpesa_payment_method ?? '' }}" placeholder="e.g. MPESA">
-                    <label class="form-label mt-3" for="bc_mpesa_change_payment_method">Cash Change Payment Method Code</label>
-                    <input id="bc_mpesa_change_payment_method" form="businessCentralSettingsForm" class="form-control" maxlength="10" name="business_central_mpesa_change_payment_method" value="{{ $settings?->business_central_mpesa_change_payment_method ?? '' }}" placeholder="e.g. CASH">
-                    <p class="small text-muted">Required when giving cash change: BC posts the full tender and a customer refund using this cash balancing bank or G/L account. Change is allocated once, against cash first, then confirmed M-Pesa, then other tenders.</p>
-                    <p class="small text-muted mt-2">Configure an existing BC Payment Method Code and balancing bank or G/L account for every payment mode you use. Enable Automatically post and apply POS payments in section 1, Integration mode, after publishing extension 1.9.0.0 or later. Missing mappings report an explicit error. Advance uses existing customer funds and remains BC-managed; Add Sale credit invoices are excluded. When off, invoice sync and POS payments work as before and saved codes are retained.</p>
+                    <h6 class="mt-4">M-Pesa change</h6>
+                    <p class="small text-muted">Choose how to handle excess from a manual M-Pesa receipt.</p>
+                    <input type="hidden" form="businessCentralSettingsForm" name="business_central_change_methods[mpesa][enabled]" value="0">
+                    <div class="bc-toggle-card mb-2">
+                        <div class="bc-toggle-copy">
+                            <label for="bc_change_enabled_mpesa">Post M-Pesa change in BC</label>
+                            <button type="button" class="btn btn-link btn-sm p-0 text-info" data-toggle="tooltip" data-placement="auto top" data-container="#bcPaymentSettingsModal"
+                                    title="ON: Post the full receipt and give cash change using the Cash Payment Method Code. OFF: Apply the invoice amount; excess stays in the BC customer account for manual reconciliation; do not give cash change. Both require supervisor approval above the remaining payable balance. Automatic posting must be on; retained excess needs extension 1.13.0.0 or later."
+                                    aria-label="Help with M-Pesa change posting"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
+                        </div>
+                        <div class="bc-toggle-control">
+                            <input class="bc-toggle-input" type="checkbox" id="bc_change_enabled_mpesa" form="businessCentralSettingsForm"
+                                   name="business_central_change_methods[mpesa][enabled]" value="1"
+                                   @checked(!empty($settings?->business_central_change_methods['mpesa']['enabled']))>
+                            <label class="bc-toggle-slider" for="bc_change_enabled_mpesa"><span class="sr-only">Toggle M-Pesa change posting</span></label>
+                            <span class="bc-toggle-state" aria-hidden="true"></span>
+                        </div>
+                    </div>
+                    <p class="small text-muted mt-2">
+                        Payment posting rules
+                        <button type="button" class="btn btn-link btn-sm p-0 text-info" data-toggle="tooltip" data-placement="auto top" data-container="#bcPaymentSettingsModal"
+                                title="Cash posts net of change. Other non-cash modes must match the remaining payable amount. Advance uses existing customer funds in BC; Add Sale credit invoices are excluded. Turning automatic payment posting off keeps normal invoice sync, local POS payments and saved codes. Existing retries keep their original accounting."
+                                aria-label="Help with payment posting rules"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
+                    </p>
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-dismiss="modal">Close</button>

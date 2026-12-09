@@ -85,7 +85,8 @@
                 } catch (e) { /* noop */ }
                 // Standalone check
                 try {
-                    if (('standalone' in window.navigator) && window.navigator.standalone) return true;
+                    if ((('standalone' in window.navigator) && window.navigator.standalone) ||
+                        (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)) return true;
                 } catch (e) { /* noop */ }
                 return false;
             }
@@ -160,7 +161,7 @@
             var lbl = document.getElementById('view-toggle-label');
 
             function getPreferred() {
-                return localStorage.getItem('preferred_view') || 'desktop';
+                return localStorage.getItem('preferred_view') || 'mobile';
             }
 
             var desktopViewLabel = @json(__('lang_v1.desktop_view'));
@@ -168,24 +169,13 @@
 
             function updateLabel(p) {
                 if (!lbl) return;
-                lbl.textContent = (p === 'desktop') ? desktopViewLabel : mobileViewLabel;
-            }
-
-            // Treat phones as <= 767px. Devices with width >= 1024 are considered desktop by layout, but
-            // we only show the toggle on phones (<=767px) and hide it when the user preference is 'desktop'.
-            function isPhone() {
-                try {
-                    return window.matchMedia && window.matchMedia('(max-width: 767px)').matches;
-                } catch (e) {
-                    return (window.innerWidth || document.documentElement.clientWidth) <= 767;
-                }
+                lbl.textContent = (p === 'desktop') ? mobileViewLabel : desktopViewLabel;
             }
 
             function updateViewToggleVisibility() {
                 if (!btn) return;
                 var pref = getPreferred();
-                // Show only on phones, and only when pref !== 'desktop'
-                if (!isPhone() || pref === 'desktop') {
+                if (pref !== 'desktop' && window.innerWidth >= 1024) {
                     btn.style.display = 'none';
                 } else {
                     btn.style.display = '';

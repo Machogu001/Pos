@@ -743,6 +743,8 @@ class TransactionUtil extends Util
                 'payment' => 'Add Sale invoice payments are managed in Business Central. Use POS for over-the-counter payments.',
             ]);
         }
+        app(\App\Services\BusinessCentralSyncService::class)->validatePosChangeUntilCreditAvailable($transaction, $payments, $uf_data);
+        app(\App\Services\PosCashCheckout::class)->validateCreditSale($transaction, $payments, false, $uf_data);
         app(\App\Services\PosMpesaReceiptService::class)->validateAndConsume($transaction, $payments, $uf_data);
         $c = 0;
         $prefix_type = 'sell_payment';
@@ -1736,6 +1738,12 @@ class TransactionUtil extends Util
             $output['total_paid_label'] = $il->paid_label;
             $output['total_due'] = ($due == 0) ? 0 : $this->num_f($due, $show_currency, $business_details);
             $output['total_due_label'] = $il->total_due_label;
+            if ($due < 0 && ! $transaction->is_direct_sale
+                && \App\MpesaPayment::where('consumed_by_transaction_id', $transaction->id)
+                    ->whereNotNull('c2b_receipt_id')->exists()) {
+                $output['total_due'] = $this->num_f(-$due, $show_currency, $business_details);
+                $output['total_due_label'] = __('payment.c2b_retained_excess');
+            }
 
             if ($il->show_previous_bal == 1) {
                 $all_due = $this->getContactDue($transaction->contact_id);
@@ -5873,12 +5881,6 @@ protected function mapPurchaseSellForStocktakeReduction($business_id, $sell_line
                 ->leftJoin(
                     'transactions AS SR',
                     'transactions.id',
-                    'transactions.business_id',
-                    'transactions.sub_type',
-                    'transactions.bc_invoice_amount',
-                    'transactions.bc_invoice_remaining_amount',
-                    'transactions.bc_invoice_open',
-                    'transactions.bc_invoice_payment_synced_at',
                     '=',
                     'SR.return_parent_id'
                 )
@@ -5892,6 +5894,12 @@ protected function mapPurchaseSellForStocktakeReduction($business_id, $sell_line
                 ->where('transactions.type', $sale_type)
                 ->select(
                     'transactions.id',
+                    'transactions.business_id',
+                    'transactions.sub_type',
+                    'transactions.bc_invoice_amount',
+                    'transactions.bc_invoice_remaining_amount',
+                    'transactions.bc_invoice_open',
+                    'transactions.bc_invoice_payment_synced_at',
                     'transactions.transaction_date',
                     'transactions.type',
                     'transactions.is_direct_sale',

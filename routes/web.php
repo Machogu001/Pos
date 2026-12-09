@@ -243,6 +243,8 @@ Route::middleware(['setData', 'auth', 'SetSessionData', 'language', 'timezone', 
     });
 
     Route::get('pos/payment/{id}', [SellPosController::class, 'edit'])->name('edit-pos-payment');
+    Route::post('business-central/sync', [AdminController::class, 'runBusinessCentralSync'])->name('business-central.sync');
+    Route::get('business-central/sync-status', [AdminController::class, 'userBusinessCentralSyncStatus'])->name('business-central.sync-status');
     Route::get('service-staff-availability', [SellPosController::class, 'showServiceStaffAvailibility']);
     Route::get('pause-resume-service-staff-timer/{user_id}', [SellPosController::class, 'pauseResumeServiceStaffTimer']);
     Route::get('mark-as-available/{user_id}', [SellPosController::class, 'markAsAvailable']);

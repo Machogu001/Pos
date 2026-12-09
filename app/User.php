@@ -314,6 +314,13 @@ class User extends Authenticatable
         return $this->is_pos_supervisor || $this->can('pos.approve_removal');
     }
 
+    public function canSyncBusinessCentral(int $businessId): bool
+    {
+        return $businessId > 0 && (int) $this->business_id === $businessId
+            && $this->can('business_central.sync')
+            && app(\App\Services\BusinessCentralSyncService::class)->enabledFor($businessId);
+    }
+
     public function canAccessSuspendedSale(Transaction $sale): bool
     {
         if ($sale->type !== 'sell' || ! $sale->is_suspend || $sale->business_id != $this->business_id) {

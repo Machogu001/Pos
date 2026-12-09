@@ -31,6 +31,14 @@ class TransactionPayment extends Model
                         'payment' => 'Add Sale invoice payments are managed in Business Central. Use POS for over-the-counter payments.',
                     ]);
                 }
+                if ($transaction && $transaction->type === 'sell' && ! $transaction->is_direct_sale
+                    && $payment->is_return && empty($payment->account_id)) {
+                    $defaults = static::resolveChangeReturnDefaults(
+                        (int) $transaction->business_id, $transaction->location_id, ['method' => $payment->method]
+                    );
+                    $payment->method = $defaults['method'];
+                    $payment->account_id = $defaults['account_id'];
+                }
             }
         });
 
@@ -39,7 +47,7 @@ class TransactionPayment extends Model
                 if (empty($payment->account_id) && $payment->method != 'advance' && ! empty($payment->transaction_id)) {
                     $transaction = $payment->transaction ?: Transaction::find($payment->transaction_id);
 
-                    if ($transaction) {
+                    if ($transaction && ! ($payment->is_return && $transaction->type === 'sell' && ! $transaction->is_direct_sale)) {
                         $payment->account_id = static::resolveDefaultAccountId(
                             $payment->method,
                             $transaction->location ?? null,
@@ -58,6 +66,41 @@ class TransactionPayment extends Model
                 Log::error('Failed to set default account on TransactionPayment creating: '.$e->getMessage());
             }
         });
+    }
+
+    /**
+     * Resolve POS change defaults without replacing an explicit payment selection.
+     */
+    public static function resolveChangeReturnDefaults(int $businessId, $location = null, array $payment = []): array
+    {
+        $business = Business::findOrFail($businessId);
+        $method = ! empty($payment['method'])
+            ? $payment['method']
+            : ($business->common_settings['change_return_method'] ?? 'cash');
+        $method = $method ?: 'cash';
+        $methods = (new \App\Utils\Util)->payment_types(null, false, $businessId);
+        if (! is_string($method) || ! array_key_exists($method, $methods)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'payment.change_return.method' => __('business.change_return_method_invalid'),
+            ]);
+        }
+        if (! empty($payment['account_id'])
+            && filter_var($payment['account_id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'payment.change_return.account_id' => __('business.change_return_account_invalid'),
+            ]);
+        }
+        $accountId = ! empty($payment['account_id']) ? (int) $payment['account_id'] : (
+            static::resolveDefaultAccountMapping('change_return', $businessId)
+                ?: static::resolveDefaultAccountId($method, $location, $businessId)
+        );
+        if ($accountId && ! Account::where('business_id', $businessId)->where('is_closed', 0)->whereKey($accountId)->exists()) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'payment.change_return.account_id' => __('business.change_return_account_invalid'),
+            ]);
+        }
+
+        return array_replace($payment, ['method' => $method, 'account_id' => $accountId]);
     }
 
     /**

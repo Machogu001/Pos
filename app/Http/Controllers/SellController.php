@@ -136,7 +136,8 @@ class SellController extends Controller
             }
 
             $partial_permissions = ['view_own_sell_only', 'view_commission_agent_sell', 'access_own_shipping', 'access_commission_agent_shipping'];
-            if (! auth()->user()->can('direct_sell.view')
+            if (! $is_admin && ! auth()->user()->can('direct_sell.view')
+                && ! ($sale_type === 'sell' && ! request()->suspended && auth()->user()->can('sell.view'))
                 && ! (request()->suspended && ($is_admin || auth()->user()->isPosSupervisor()))) {
                 $sells->where(function ($q) {
                     if (auth()->user()->hasAnyPermission(['view_own_sell_only', 'access_own_shipping'])) {
