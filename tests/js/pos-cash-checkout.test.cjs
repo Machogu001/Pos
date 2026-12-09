@@ -6,7 +6,7 @@ const puppeteer = require('puppeteer');
 
 const publicJs = path.resolve(__dirname, '../../public/js');
 
-async function setup(browser) {
+async function setup(browser, fixture = {}) {
     const page = await browser.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -45,7 +45,7 @@ async function setup(browser) {
             <input id="change_return" name="change_return" value="0"><span class="change_return_span"></span>
             <div id="mpesa_retained_excess_data" class="hide"><span class="mpesa_retained_excess_span"></span></div>
             <button type="submit" id="pos-save">Finalize</button>
-        </div></form>`);
+        </div>${fixture.inside || ''}</form>${fixture.outside || ''}`);
     await page.addScriptTag({ path: path.join(publicJs, 'vendor.js') });
     await page.evaluate(() => {
         window.LANG = { something_went_wrong: 'Error', paid_amount_is_less_than_payable: 'Short payment' };
@@ -135,6 +135,82 @@ async function setupManualChangeApproval(browser, retainExcess = false) {
     await page.evaluate(() => document.dispatchEvent(new Event('DOMContentLoaded')));
     return page;
 }
+
+test('location changes select location defaults and BC customer routing keeps the chosen customer', async () => {
+    const defaults = {
+        1: { customer: { id: 11, name: 'Branch A customer', shipping_address: 'A', pay_term_number: 3, pay_term_type: 'days', bc_location_code: 'A' }, unavailable: false },
+        2: { customer: { id: 22, name: 'Branch B customer', shipping_address: 'B', pay_term_number: 7, pay_term_type: 'days', bc_location_code: 'B' }, unavailable: false },
+        3: { customer: null, unavailable: false },
+    };
+    const routing = {
+        locations: { A: { id: 1, name: 'A', allowed: true }, B: { id: 2, name: 'B', allowed: true } },
+        attributes: {}, fallbackId: '1', fallbackName: 'A', defaultCustomerLocation: 'A',
+    };
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await setup(browser, {
+            inside: '<input id="default_customer_id" value="11"><input id="default_customer_name" value="Branch A customer">' +
+                '<input id="default_customer_balance" value=""><input id="default_customer_address" value="A">' +
+                '<input id="default_customer_pay_term_number" value="3"><input id="default_customer_pay_term_type" value="days">' +
+                '<input id="default_selling_price_group" value=""><input id="pay_term_number"><input id="pay_term_type">' +
+                '<input id="shipping_address"><select id="customer_id" name="contact_id" required><option value="">Select</option></select>',
+            outside: '<select id="select_location_id"><option value="1">A</option><option value="2">B</option><option value="3">C</option></select>' +
+                '<div id="bc-sale-branch-label"></div><div id="pos_default_customer_warning" class="hide"></div>' +
+                `<script type="application/json" id="pos_location_customer_defaults">${JSON.stringify(defaults)}</script>` +
+                `<script type="application/json" id="bc-branch-routing">${JSON.stringify(routing)}</script>`,
+        });
+        await page.evaluate(() => { window.pos_total_row = () => {}; });
+        assert.equal(await page.$eval('#customer_id', el => el.value), '11');
+        await page.evaluate(() => $('#select_location_id').val('2').trigger('change'));
+        assert.equal(await page.$eval('#customer_id', el => el.value), '22');
+        assert.equal(await page.$eval('#pay_term_number', el => el.value), '7');
+        assert.equal(await page.$eval('#shipping_address', el => el.value), 'B');
+        await page.evaluate(() => {
+            $('tr.product_row').remove();
+            const event = $.Event('select2:selecting');
+            event.params = { args: { data: { id: 99, bc_location_code: 'A' } } };
+            $('#customer_id').trigger(event);
+            $('#customer_id').append(new Option('Chosen customer', '99', true, true)).trigger('change');
+        });
+        assert.equal(await page.$eval('#location_id', el => el.value), '1');
+        assert.equal(await page.$eval('#customer_id', el => el.value), '99');
+        await page.evaluate(() => $('#select_location_id').val('3').trigger('change'));
+        assert.equal(await page.$eval('#customer_id', el => el.value), '');
+        assert.equal(await page.$eval('#customer_id', el => el.validity.valueMissing), true);
+        assert.equal(await page.$eval('#shipping_address', el => el.value), '');
+    } finally {
+        await browser.close();
+    }
+});
+
+test('POS restores the configured default customer or leaves it blank when switched off', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await setup(browser);
+        await page.evaluate(() => {
+            $('#add_pos_sell_form').append(
+                '<input id="default_customer_id" value="42"><input id="default_customer_name" value="Customer A">' +
+                '<input id="default_customer_balance" value="0"><input id="default_customer_address" value="">' +
+                '<select id="customer_id" name="contact_id" required><option value="">Select</option><option value="7">Other</option></select>'
+            );
+            set_default_customer();
+        });
+        assert.equal(await page.$eval('#customer_id', el => el.value), '42');
+        await page.evaluate(() => {
+            $('#customer_id').val('7');
+            set_default_customer();
+        });
+        assert.equal(await page.$eval('#customer_id', el => el.value), '42');
+        await page.evaluate(() => {
+            $('#default_customer_id').val('');
+            set_default_customer();
+        });
+        assert.equal(await page.$eval('#customer_id', el => el.value), '');
+        assert.equal(await page.$eval('#customer_id', el => el.validity.valueMissing), true);
+    } finally {
+        await browser.close();
+    }
+});
 
 test('change-return account defaults follow configured, location and payment fallbacks without bypassing cash rules', async () => {
     const browser = await puppeteer.launch({ headless: true });

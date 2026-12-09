@@ -1,6 +1,35 @@
 <span id="view_contact_page"></span>
 <div class="row">
     <div class="col-md-12">
+        @if(in_array($contact->type, ['customer', 'both']) && auth()->user()->can('customer.update'))
+            <div class="col-sm-12">
+                <form method="POST" action="{{ route('contacts.pos-default', $contact->id) }}">
+                    @csrf
+                    @php $is_pos_default = (int) $pos_default_customer_id === (int) $contact->id; @endphp
+                    <input type="hidden" name="enabled" value="{{ $is_pos_default ? 0 : 1 }}">
+                    <button type="submit" class="btn {{ $is_pos_default ? 'btn-primary' : 'btn-default' }}"
+                        role="switch" aria-checked="{{ $is_pos_default ? 'true' : 'false' }}"
+                        @if(!$is_pos_default && $contact->contact_status !== 'active') disabled @endif>
+                        @lang('contact.pos_default_customer'): {{ $is_pos_default ? __('messages.yes') : __('messages.no') }}
+                    </button>
+                    <x-help-tooltip :label="__('contact.pos_default_customer')" :message="__('contact.pos_default_customer_help')" />
+                </form>
+                @if(!empty($pos_default_locations) && count($pos_default_locations))
+                    <form method="POST" action="{{ route('contacts.pos-default-locations', $contact->id) }}" class="form-group">
+                        @csrf
+                        {!! Form::label('pos_default_locations', __('contact.pos_default_locations')) !!}
+                        <x-help-tooltip :label="__('contact.pos_default_locations')" :message="__('contact.pos_default_locations_help')" />
+                        {!! Form::select('locations[]', $pos_default_locations, $pos_default_location_ids ?? [], [
+                            'id' => 'pos_default_locations', 'class' => 'form-control select2', 'multiple' => true, 'style' => 'width: 100%;',
+                        ]) !!}
+                        @if($errors->has('locations') || $errors->has('locations.*'))
+                            <span class="text-danger" role="alert">{{ $errors->first('locations') ?: $errors->first('locations.*') }}</span>
+                        @endif
+                        <button type="submit" class="btn btn-default">@lang('messages.save')</button>
+                    </form>
+                @endif
+            </div>
+        @endif
         <div class="col-sm-3">
             @include('contact.contact_basic_info')
         </div>

@@ -4,6 +4,8 @@
 
 @section('content')
     <section class="content no-print">
+        <div id="pos_default_customer_warning" class="alert alert-warning {{ empty($pos_default_customer_unavailable) ? 'hide' : '' }}" role="alert">@lang('contact.pos_default_customer_unavailable')</div>
+        <script type="application/json" id="pos_location_customer_defaults">@json($pos_location_customer_defaults)</script>
         @include('sale_pos.partials.bc_branch_routing')
         <input type="hidden" id="default_sale_unit_page" value="pos">
         <input type="hidden" id="amount_rounding_method" value="{{ $pos_settings['amount_rounding_method'] ?? '' }}">

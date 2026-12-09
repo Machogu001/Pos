@@ -82,6 +82,8 @@ filesystem or cache permissions.
 
 ## POS checkout defaults
 
+On a customer card, users with customer update permission can enable a **Business-wide default POS customer**, select one or more accessible locations for a location-specific default, or both. A location default takes priority; removing it restores the business-wide default. Only one customer can be selected for each location. When the business-wide toggle is switched off, locations without an override have no selected customer. Until the toggle is first used, the existing Walk-In Customer remains the business-wide default. Refresh open POS screens after changing defaults. BC customer-driven branch changes keep the selected customer. Add Sale and BC sync defaults are unchanged.
+
 Configure change payouts under **Business Settings → System → Default account mappings (by transaction type)**:
 
 - **Default change return payment method** falls back to **Cash**.

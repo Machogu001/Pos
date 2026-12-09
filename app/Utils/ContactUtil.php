@@ -3,6 +3,7 @@
 namespace App\Utils;
 
 use App\Contact;
+use App\Business;
 use App\Transaction;
 use DB;
 
@@ -35,6 +36,60 @@ class ContactUtil extends Util
         } else {
             return null;
         }
+
+    }
+
+    public function getPosDefaultCustomer(Business $business)
+    {
+        if (! $business->pos_default_customer_configured) {
+            return $this->getWalkInCustomer($business->id);
+        }
+
+        if (! $business->pos_default_customer_id) {
+            return null;
+        }
+
+        $contact = Contact::where('contacts.business_id', $business->id)
+            ->where('contacts.id', $business->pos_default_customer_id)
+            ->whereIn('contacts.type', ['customer', 'both'])
+            ->active()
+            ->leftJoin('customer_groups as cg', 'cg.id', '=', 'contacts.customer_group_id')
+            ->select('contacts.*', 'cg.amount as discount_percent', 'cg.price_calculation_type', 'cg.selling_price_group_id')
+            ->first();
+
+        return $contact ? $contact->toArray() : null;
+    }
+
+    public function getPosLocationDefaults(Business $business, array $locationIds): array
+    {
+        $fallback = $this->getPosDefaultCustomer($business);
+        $fallbackUnavailable = (bool) ($business->pos_default_customer_configured
+            && $business->pos_default_customer_id && ! $fallback);
+        $overrides = DB::table('pos_location_customer_defaults')
+            ->where('business_id', $business->id)->whereIn('location_id', $locationIds)
+            ->pluck('contact_id', 'location_id');
+        $customers = Contact::where('contacts.business_id', $business->id)
+            ->whereIn('contacts.id', $overrides->values()->all())
+            ->whereIn('contacts.type', ['customer', 'both'])->active()
+            ->leftJoin('customer_groups as cg', 'cg.id', '=', 'contacts.customer_group_id')
+            ->select('contacts.*', 'cg.amount as discount_percent', 'cg.price_calculation_type', 'cg.selling_price_group_id')
+            ->get()->keyBy('id');
+
+        $result = [];
+        foreach ($locationIds as $locationId) {
+            $hasOverride = $overrides->has($locationId);
+            $contact = $hasOverride ? $customers->get($overrides->get($locationId)) : null;
+            $customer = $hasOverride ? ($contact ? $contact->toArray() : null) : $fallback;
+            $result[$locationId] = [
+                'customer' => $customer ? array_intersect_key($customer, array_flip([
+                    'id', 'name', 'balance', 'shipping_address', 'pay_term_number', 'pay_term_type',
+                    'price_calculation_type', 'selling_price_group_id', 'bc_location_code',
+                ])) : null,
+                'unavailable' => $hasOverride ? ! $contact : $fallbackUnavailable,
+            ];
+        }
+
+        return $result;
     }
 
     /**

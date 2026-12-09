@@ -721,8 +721,80 @@ class ContactController extends Controller
            ->latest()
            ->get();
 
+        $pos_default_customer_id = Business::whereKey($business_id)->value('pos_default_customer_id');
+        $pos_default_locations = BusinessLocation::forDropdown($business_id);
+        $pos_default_location_ids = DB::table('pos_location_customer_defaults')
+            ->where('business_id', $business_id)->where('contact_id', $contact->id)
+            ->whereIn('location_id', $pos_default_locations->keys()->all())
+            ->pluck('location_id')->all();
+
         return view('contact.show')
-             ->with(compact('contact', 'reward_enabled', 'contact_dropdown', 'business_locations', 'view_type', 'contact_view_tabs', 'activities'));
+             ->with(compact('contact', 'reward_enabled', 'contact_dropdown', 'business_locations', 'view_type', 'contact_view_tabs', 'activities', 'pos_default_customer_id', 'pos_default_locations', 'pos_default_location_ids'));
+    }
+
+    public function setPosDefault(Request $request, $id)
+    {
+        abort_unless(auth()->user()->can('customer.update'), 403);
+        $request->validate(['enabled' => ['required', 'boolean']]);
+        $businessId = (int) $request->session()->get('user.business_id');
+        $contact = Contact::where('business_id', $businessId)
+            ->whereIn('type', ['customer', 'both'])
+            ->findOrFail($id);
+        $enabled = $request->boolean('enabled');
+        if ($enabled && $contact->contact_status !== 'active') {
+            return back()->with('status', ['success' => false, 'msg' => __('contact.pos_default_customer_active_required')]);
+        }
+
+        $query = Business::whereKey($businessId);
+        if (! $enabled) {
+            $query->where('pos_default_customer_id', $contact->id);
+        }
+        $changed = $query->update([
+            'pos_default_customer_id' => $enabled ? $contact->id : null,
+            'pos_default_customer_configured' => true,
+        ]);
+
+        return back()->with('status', [
+            'success' => (bool) $changed,
+            'msg' => $changed ? __('contact.pos_default_customer_updated') : __('contact.pos_default_customer_changed'),
+        ]);
+    }
+
+    public function setPosDefaultLocations(Request $request, $id)
+    {
+        abort_unless(auth()->user()->can('customer.update'), 403);
+        $validated = $request->validate([
+            'locations' => ['nullable', 'array'],
+            'locations.*' => ['required', 'integer', 'distinct'],
+        ]);
+        $businessId = (int) $request->session()->get('user.business_id');
+        $contact = Contact::where('business_id', $businessId)
+            ->whereIn('type', ['customer', 'both'])->findOrFail($id);
+        $locations = array_map('intval', $validated['locations'] ?? []);
+        $allowed = BusinessLocation::forDropdown($businessId)->keys()->map(fn ($value) => (int) $value)->all();
+        if (array_diff($locations, $allowed)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'locations' => __('contact.pos_default_location_invalid'),
+            ]);
+        }
+        if ($locations && $contact->contact_status !== 'active') {
+            return back()->with('status', ['success' => false, 'msg' => __('contact.pos_default_customer_active_required')]);
+        }
+
+        DB::transaction(function () use ($businessId, $contact, $locations, $allowed) {
+            Business::whereKey($businessId)->lockForUpdate()->firstOrFail();
+            DB::table('pos_location_customer_defaults')->where('business_id', $businessId)
+                ->where('contact_id', $contact->id)->whereIn('location_id', $allowed)
+                ->whereNotIn('location_id', $locations)->delete();
+            foreach ($locations as $locationId) {
+                DB::table('pos_location_customer_defaults')->updateOrInsert(
+                    ['location_id' => $locationId],
+                    ['business_id' => $businessId, 'contact_id' => $contact->id]
+                );
+            }
+        });
+
+        return back()->with('status', ['success' => true, 'msg' => __('contact.pos_default_customer_updated')]);
     }
 
     /**
