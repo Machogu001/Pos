@@ -34,21 +34,50 @@ class System extends Model
      * @param $key string
      * @return mixed
      */
+    /**
+     * Per-request memo of property values and the system table check.
+     * Properties change rarely (module versions, superadmin settings), so
+     * they are also kept in the shared cache until modified via setProperty,
+     * addProperty or removeProperty.
+     */
+    private static array $propertyMemo = [];
+
+    private static ?bool $systemTableExists = null;
+
+    private static function systemTableExists(): bool
+    {
+        if (self::$systemTableExists === null) {
+            self::$systemTableExists = Schema::hasTable('system');
+        }
+
+        return self::$systemTableExists;
+    }
+
+    private static function forgetCachedProperty($key): void
+    {
+        unset(self::$propertyMemo[$key]);
+        \Cache::forget('system.property.'.$key);
+    }
+
     public static function getProperty($key)
     {
+        if (array_key_exists($key, self::$propertyMemo)) {
+            return self::$propertyMemo[$key];
+        }
+
         try {
-            if (! Schema::hasTable('system')) {
+            if (! self::systemTableExists()) {
                 return null;
             }
 
-            $row = System::where('key', $key)
-                    ->first();
+            // Wrapped in an array so cached null values are also remembered.
+            $wrapped = \Cache::remember('system.property.'.$key, now()->addDay(), function () use ($key) {
+                $row = System::where('key', $key)->first();
 
-            if (isset($row->value)) {
-                return $row->value;
-            } else {
-                return null;
-            }
+                return ['v' => $row->value ?? null];
+            });
+
+            return self::$propertyMemo[$key] = $wrapped['v'] ?? null;
         } catch (\Exception $e) {
             // Log but don't crash if database is unavailable during boot
             \Log::warning('System::getProperty failed to retrieve key: ' . $key, [
@@ -66,7 +95,7 @@ class System extends Model
      */
     public static function getProperties($keys, $pluck = false)
     {
-        if (! Schema::hasTable('system')) {
+        if (! self::systemTableExists()) {
             return $pluck ? collect() : [];
         }
 
@@ -88,7 +117,7 @@ class System extends Model
      */
     public static function getCurrency()
     {
-        if (! Schema::hasTable('system')) {
+        if (! self::systemTableExists()) {
             return null;
         }
 
@@ -110,12 +139,13 @@ class System extends Model
      */
     public static function setProperty($key, $value)
     {
-        if (! Schema::hasTable('system')) {
+        if (! self::systemTableExists()) {
             return;
         }
 
         System::where('key', $key)
             ->update(['value' => $value]);
+        self::forgetCachedProperty($key);
     }
 
     /**
@@ -126,12 +156,13 @@ class System extends Model
      */
     public static function removeProperty($key)
     {
-        if (! Schema::hasTable('system')) {
+        if (! self::systemTableExists()) {
             return;
         }
 
         System::where('key', $key)
             ->delete();
+        self::forgetCachedProperty($key);
     }
 
     /**
@@ -143,7 +174,7 @@ class System extends Model
      */
     public static function addProperty($key, $value)
     {
-        if (! Schema::hasTable('system')) {
+        if (! self::systemTableExists()) {
             return;
         }
 
@@ -151,5 +182,6 @@ class System extends Model
             ['key' => $key],
             ['value' => $value]
         );
+        self::forgetCachedProperty($key);
     }
 }
