@@ -2162,8 +2162,9 @@ class SellPosController extends Controller
 
                 $usedApprovalTokens = [];
                 if (! $is_direct_sale && $transaction_before->type === 'sell') {
-                    $existingLineIds = $transaction_before->sell_lines()
-                        ->whereNull('parent_sell_line_id')->lockForUpdate()->pluck('id')->map(fn ($id) => (int) $id)->all();
+                    $existingLines = $transaction_before->sell_lines()
+                        ->whereNull('parent_sell_line_id')->lockForUpdate()->get();
+                    $existingLineIds = $existingLines->pluck('id')->map(fn ($id) => (int) $id)->all();
                     $submittedLineIds = collect($input['products'])
                         ->pluck('transaction_sell_lines_id')->filter()->map(fn ($id) => (int) $id)->all();
                     if (count($submittedLineIds) !== count(array_unique($submittedLineIds))
@@ -2186,6 +2187,48 @@ class SellPosController extends Controller
                             return ['success' => 0, 'msg' => __('lang_v1.pos_supervisor_required')];
                         }
                         $usedApprovalTokens[] = $token;
+                    }
+                    if ($transaction_before->business->requiresPosSupervisor()) {
+                        foreach ($input['products'] as $product) {
+                            if (empty($product['transaction_sell_lines_id'])) {
+                                continue;
+                            }
+                            $line = $existingLines->firstWhere('id', $product['transaction_sell_lines_id']);
+                            if ((int) $line->product_id !== (int) ($product['product_id'] ?? 0)) {
+                                DB::rollBack();
+
+                                return ['success' => 0, 'msg' => __('lang_v1.pos_supervisor_required')];
+                            }
+                            $multiplier = 1;
+                            if (! empty($product['sub_unit_id'])
+                                && ($product['sub_unit_id'] != ($product['product_unit_id'] ?? null))) {
+                                $multiplier = $this->transactionUtil->getProductUnitMultiplier(
+                                    $business_id, $product['product_id'], $product['sub_unit_id'], $product['product_unit_id'] ?? null
+                                );
+                            } elseif (! empty($product['base_unit_multiplier'])) {
+                                $multiplier = $product['base_unit_multiplier'];
+                            }
+                            $newQuantity = round($this->transactionUtil->num_uf($product['quantity'] ?? 0) * (float) $multiplier, 4);
+                            if ($newQuantity >= round((float) $line->quantity, 4)) {
+                                continue;
+                            }
+                            $lineId = (int) $line->id;
+                            $token = $request->input('pos_quantity_approvals.'.$lineId);
+                            $approval = is_string($token) ? $request->session()->get('pos_line_approvals.'.$token) : null;
+                            if (! is_array($approval)
+                                || ($approval['cashier_id'] ?? null) != $user_id
+                                || ($approval['sale_id'] ?? null) != $transaction_before->id
+                                || ($approval['action'] ?? null) !== 'reduce_quantity'
+                                || ($approval['line_id'] ?? null) != $lineId
+                                || ($approval['expires_at'] ?? 0) < now()->timestamp
+                                || ! is_numeric($approval['minimum_base_quantity'] ?? null)
+                                || $newQuantity < round((float) $approval['minimum_base_quantity'], 4)) {
+                                DB::rollBack();
+
+                                return ['success' => 0, 'msg' => __('lang_v1.pos_supervisor_required')];
+                            }
+                            $usedApprovalTokens[] = $token;
+                        }
                     }
                 }
 

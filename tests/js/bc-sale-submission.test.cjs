@@ -47,6 +47,12 @@ test('one durable sale identity survives reload and stale tabs cannot post it as
 
         await first.evaluate(() => bcForgetSaleSubmission(document.querySelector('#sale')));
         await first.waitForFunction(() => localStorage.getItem('test-sale-key') === null);
+        const staleToken = await second.evaluate(async () => {
+            await bcPrepareSaleSubmission(document.querySelector('#sale'));
+            return document.querySelector('.bc-submission-token').value;
+        });
+        assert.equal(staleToken, recovered);
+        assert.equal(await first.evaluate(() => localStorage.getItem('test-sale-key')), null);
         const next = await first.evaluate(async () => {
             await bcPrepareSaleSubmission(document.querySelector('#sale'));
             return document.querySelector('.bc-submission-token').value;
@@ -76,6 +82,7 @@ test('adding the first item reserves the identity later used for posting', async
                 success: true, html_content: '<tr class="product_row"><td></td></tr>', enable_sr_no: '0',
             });
             window.pos_each_row = () => {};
+            window.posSupervisorRememberQuantity = () => {};
             window.pos_total_row = () => {};
             window.__read_number = () => 0;
             window.__getUnitMultiplier = () => 1;

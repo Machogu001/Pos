@@ -1669,6 +1669,9 @@
                     <input type="hidden" name="recent_limit" value="{{ $settings?->recent_limit ?? 5 }}">
                     <input type="hidden" name="business_central_enabled" value="0">
                     <input type="hidden" name="business_central_require_sale_sync" value="0">
+                    @if(\Illuminate\Support\Facades\Schema::hasColumn('admin_settings', 'business_central_recover_held_sales'))
+                        <input type="hidden" name="business_central_recover_held_sales" value="0">
+                    @endif
                     <input type="hidden" name="business_central_pos_balance_sync_enabled" value="0">
                     <input type="hidden" name="business_central_item_tracking_enabled" value="0">
                     <input type="hidden" name="business_central_item_barcodes_enabled" value="0">
@@ -1760,7 +1763,7 @@
                                 </span>
                                 @can('admin')
                                 @if(auth()->user()->isAdmin() && \Illuminate\Support\Facades\Schema::hasTable('bc_sale_submission_guards'))
-                                    <a class="ms-2" href="{{ route('admin.settings.business-central.sale-review') }}">Review held sales</a>
+                                    <a class="ms-2" href="{{ route('admin.settings.business-central.sale-review') }}">Review unsynced and held sales</a>
                                 @endif
                                 @endcan
                             </div>
@@ -1861,6 +1864,21 @@
                                                 <span class="bc-toggle-state" aria-hidden="true"></span>
                                             </div>
                                         </div>
+                                        @if(\Illuminate\Support\Facades\Schema::hasColumn('admin_settings', 'business_central_recover_held_sales'))
+                                        <div class="bc-toggle-card mt-3">
+                                            <div class="bc-toggle-copy">
+                                                <label class="fw-bold mb-1" for="businessCentralRecoverHeldSales">Automatically recover verified held sales</label>
+                                                <small class="text-muted d-block">Requires BC extension 1.14.2.0 or later. The scheduler only links saved POS sales when BC verifies the original posted invoice and may apply their saved payment plans. Unverified sales, missing payment plans and rolled-back sales remain for manual review. This never reposts the invoice. Turning it off prevents future checks but does not stop one already in progress.</small>
+                                            </div>
+                                            <div class="bc-toggle-control">
+                                                <input class="bc-toggle-input" type="checkbox" name="business_central_recover_held_sales"
+                                                       id="businessCentralRecoverHeldSales" value="1"
+                                                       {{ ($settings?->business_central_recover_held_sales ?? false) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralRecoverHeldSales"><span class="sr-only">Toggle automatic recovery of verified held sales</span></label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
+                                        @endif
                                         <div class="bc-toggle-card mt-3">
                                             <div class="bc-toggle-copy">
                                                 <label class="fw-bold mb-1" for="businessCentralPosBalanceSync">Sync POS credit-sale balances from BC</label>

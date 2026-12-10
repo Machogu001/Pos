@@ -22,9 +22,10 @@ class PosSupervisorApprovalController extends Controller
     {
         $data = $request->validate([
             'password' => 'required|string|max:255',
-            'action' => 'required|in:remove_line,cancel,mpesa_overpayment',
+            'action' => 'required|in:remove_line,reduce_quantity,cancel,mpesa_overpayment',
             'transaction_id' => 'nullable|integer',
             'line_id' => 'nullable|integer',
+            'new_base_quantity' => 'required_if:action,reduce_quantity|nullable|numeric|min:0',
             'location_id' => 'required|integer',
             'contact_id' => 'required_if:action,mpesa_overpayment|nullable|integer',
             'final_total' => 'required_if:action,mpesa_overpayment|nullable|numeric|min:0',
@@ -56,7 +57,7 @@ class PosSupervisorApprovalController extends Controller
                 : $cashier->can('sell.update'), 403);
         }
         if (! empty($data['line_id'])) {
-            abort_unless($sale && $data['action'] === 'remove_line'
+            abort_unless($sale && in_array($data['action'], ['remove_line', 'reduce_quantity'], true)
                 && $sale->sell_lines()->whereNull('parent_sell_line_id')->whereKey($data['line_id'])->exists(), 422);
         }
 
@@ -138,6 +139,7 @@ class PosSupervisorApprovalController extends Controller
                 'sale_id' => $sale->id,
                 'action' => $data['action'],
                 'line_id' => ! empty($data['line_id']) ? (int) $data['line_id'] : null,
+                'minimum_base_quantity' => $data['action'] === 'reduce_quantity' ? (float) $data['new_base_quantity'] : null,
                 'expires_at' => now()->addMinutes(15)->timestamp,
             ]);
         }

@@ -38,5 +38,6 @@ return [
     ],
 
     'business_central_pos_balance_sync' => env('BUSINESS_CENTRAL_POS_BALANCE_SYNC', false),
+    'business_central_recover_held_sales' => env('BUSINESS_CENTRAL_RECOVER_HELD_SALES', false),
 
 ];

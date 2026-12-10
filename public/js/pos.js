@@ -11,7 +11,8 @@ function bcPrepareSaleSubmission(form) {
     return navigator.locks.request(input.attr('data-storage-key'), function() {
         var storageKey = input.attr('data-storage-key');
         var storedToken = localStorage.getItem(storageKey);
-        var token = input.val() || storedToken;
+        var existingToken = input.val();
+        var token = existingToken || storedToken;
         if (!token) {
             var bytes = new Uint8Array(16);
             window.crypto.getRandomValues(bytes);
@@ -19,7 +20,7 @@ function bcPrepareSaleSubmission(form) {
                 return value.toString(16).padStart(2, '0');
             }).join('');
         }
-        if (!storedToken) {
+        if (!storedToken && !existingToken) {
             localStorage.setItem(storageKey, token);
         }
         input.val(token);
@@ -78,6 +79,79 @@ function posPaymentPrecision(value) {
     var configured = typeof __currency_precision === 'undefined' ? 2 : Number(__currency_precision);
     var fraction = Math.abs(value).toFixed(4).split('.')[1].replace(/0+$/, '');
     return Math.max(configured || 0, fraction.length);
+}
+
+function posSupervisorQuantityState(row) {
+    var quantity = row.find('input.pos_quantity').first();
+    var unit = row.find('select.sub_unit').first();
+    var multiplier = unit.length ? Number(unit.find(':selected').data('multiplier')) :
+        Number(row.find('input.base_unit_multiplier').val() || 1);
+    return {
+        quantity: quantity.val(),
+        unit: unit.val(),
+        base: __read_number(quantity) * (Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1),
+    };
+}
+
+function posSupervisorRememberQuantity(row) {
+    if ($('#pos_supervisor_approval').length && row.find('input.pos_quantity').length) {
+        row.data('supervisor-quantity', posSupervisorQuantityState(row));
+    }
+}
+
+function posSupervisorQuantityPending() {
+    return $('table#pos_table tbody tr').filter(function() {
+        return !!$(this).data('supervisor-quantity-pending');
+    }).length > 0;
+}
+
+function posSupervisorGuardQuantity(row, source) {
+    if (!$('#pos_supervisor_approval').length) return true;
+    var previous = row.data('supervisor-quantity');
+    var next = posSupervisorQuantityState(row);
+    if (!previous || row.data('supervisor-quantity-approved') ||
+        Math.round(next.base * 10000) >= Math.round(previous.base * 10000)) {
+        row.removeData('supervisor-quantity-approved');
+        row.data('supervisor-quantity', next);
+        return true;
+    }
+    row.find('input.pos_quantity').first().val(previous.quantity);
+    row.find('select.sub_unit').first().val(previous.unit);
+    if (row.data('supervisor-quantity-pending')) return false;
+    if (typeof window.__pos_supervisor_approval !== 'function') {
+        toastr.error($('#pos_supervisor_approval').data('unavailable'));
+        return false;
+    }
+    var lineId = row.find('input[name$="[transaction_sell_lines_id]"]').first().val();
+    row.data('supervisor-quantity-pending', true);
+    window.__pos_supervisor_approval('reduce_quantity', lineId, null, null, {
+        product_name: row.find('.pos-product-name').first().text().trim(),
+        previous_base_quantity: Math.round(previous.base * 10000) / 10000,
+        new_base_quantity: Math.round(next.base * 10000) / 10000,
+    }).then(function(approval) {
+        row.removeData('supervisor-quantity-pending');
+        if (!approval || !document.contains(row[0]) || row.data('supervisor-quantity') !== previous) return;
+        if (lineId) {
+            if (!approval.token) {
+                toastr.error($('#pos_supervisor_approval').data('unavailable'));
+                return;
+            }
+            var form = row.closest('form');
+            form.find('input[name="pos_quantity_approvals[' + lineId + ']"]').remove();
+            $('<input>', {
+                type: 'hidden', name: 'pos_quantity_approvals[' + lineId + ']', value: approval.token,
+            }).appendTo(form);
+        }
+        row.find('input.pos_quantity').first().val(next.quantity);
+        row.find('select.sub_unit').first().val(next.unit);
+        row.data('supervisor-quantity-approved', true);
+        row.find(source === 'unit' ? 'select.sub_unit' : 'input.pos_quantity').first().trigger('change');
+    }).catch(function(error) {
+        row.removeData('supervisor-quantity-pending');
+        console.error('Unable to request supervisor quantity approval.', error);
+        toastr.error($('#pos_supervisor_approval').data('unavailable'));
+    });
+    return false;
 }
 
 function notifyDashboardSaleFinalized(payload) {
@@ -162,6 +236,27 @@ $(document).ready(function() {
     }
     if ($('form#edit_pos_sell_form').length > 0 || $('form#add_pos_sell_form').length > 0) {
         initialize_printer();
+    }
+    $('table#pos_table tbody tr').each(function() {
+        posSupervisorRememberQuantity($(this));
+    });
+    if ($('#pos_supervisor_approval').length) {
+        document.addEventListener('click', function(event) {
+            if (posSupervisorQuantityPending() && $(event.target).closest(
+                '.pos-form-actions button, #pos-save, #pos-draft, #pos-quotation, #pos-finalize, ' +
+                '.pos-express-finalize, #pos-save-card, #pos-suspend'
+            ).length) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+            }
+        }, true);
+        pos_form_obj.on('submit', function(event) {
+            if (posSupervisorQuantityPending()) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                return false;
+            }
+        });
     }
 
     $('select#select_location_id').change(function() {
@@ -718,6 +813,7 @@ $(document).ready(function() {
 
     //Update line total and check for quantity not greater than max quantity
     $('table#pos_table tbody').on('change', 'input.pos_quantity', function() {
+        posSupervisorGuardQuantity($(this).closest('tr'), 'quantity');
         if (sell_form_validator) {
             sell_form.valid();
         }
@@ -2026,6 +2122,7 @@ $(document).ready(function() {
 
     $('table#pos_table').on('change', 'select.sub_unit', function() {
         var tr = $(this).closest('tr');
+        if (!posSupervisorGuardQuantity(tr, 'unit')) return;
         var base_unit_selling_price = tr.find('input.hidden_base_unit_sell_price').val();
 
         var selected_option = $(this).find(':selected');
@@ -2454,6 +2551,7 @@ function pos_product_row(variation_id = null, purchase_line_id = null, weighing_
                     if(__getUnitMultiplier(this_row) != 1){
                         this_row.find('select.sub_unit').trigger('change');
                     }
+                    posSupervisorRememberQuantity(this_row);
 
                     if (result.enable_sr_no == '1') {
                         this_row.find('.row_edit_product_price_model').modal('show');
@@ -3173,6 +3271,10 @@ $('table#pos_table tbody').on('change', 'input.pos_line_total', function() {
     var unit_price_inc_tax = __read_number(tr.find('input.pos_unit_price_inc_tax'));
     var quantity = subtotal / unit_price_inc_tax;
     __write_number(quantity_element, quantity);
+    if ($('#pos_supervisor_approval').length) {
+        quantity_element.trigger('change');
+        return;
+    }
 
     __write_number($(this), subtotal, false);
 
@@ -3746,6 +3848,7 @@ $("#sales_order_ids").on("select2:select", function (e) {
                     if(__getUnitMultiplier(this_row) > 1){
                         this_row.find('select.sub_unit').trigger('change');
                     }
+                    posSupervisorRememberQuantity(this_row);
 
                     round_row_to_iraqi_dinnar(this_row);
                     __currency_convert_recursively(this_row);

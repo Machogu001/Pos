@@ -14,7 +14,10 @@ window.__pos_supervisor_approval = function(action, lineId, saleId, locationId, 
     var activeModal = $('.modal.in:visible').last();
     return Swal.fire({
         target: activeModal.length ? activeModal[0] : document.body,
-        title: config.data('title'),
+        titleText: action === 'reduce_quantity'
+            ? config.data('quantity-title') + (details.product_name ? ': ' + details.product_name : '') +
+                ' (' + Number(details.previous_base_quantity) + ' -> ' + Number(details.new_base_quantity) + ')'
+            : config.data('title'),
         html: '<input id="pos-supervisor-password" class="swal2-input" type="password" autocomplete="off">',
         showCancelButton: true,
         showLoaderOnConfirm: true,

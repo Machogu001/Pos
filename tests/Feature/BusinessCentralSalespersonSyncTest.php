@@ -520,6 +520,94 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->actingAs($cashier->fresh())->withSession($session)->get($url)->assertOk()->assertSee('RECENT-OTHER')->assertSee('RECENT-RESTRICTED');
     }
 
+    public function test_saved_pos_quantity_reduction_requires_a_matching_supervisor_approval(): void
+    {
+        $business = $this->configureIntegration();
+        $business->update(['pos_settings' => json_encode(['require_pos_supervisor' => 1])]);
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $sale = ($this->createSaleFixture($business))('SUPERVISOR-QUANTITY');
+        $sale->update(['is_suspend' => 1, 'is_direct_sale' => 0]);
+        $line = $sale->sell_lines->first();
+        $line->update(['quantity' => 5]);
+        $line->product->update(['enable_stock' => false]);
+        $cashier = User::findOrFail($business->owner_id);
+        $supervisor = User::factory()->create([
+            'business_id' => $business->id, 'is_pos_supervisor' => true, 'status' => 'active',
+            'allow_login' => 1, 'pos_supervisor_pin' => bcrypt('654321'),
+        ]);
+        foreach ([$cashier, $supervisor] as $user) {
+            $user->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('location.'.$sale->location_id));
+        }
+        $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('sell.create'));
+        \App\CashRegister::create([
+            'business_id' => $business->id, 'user_id' => $cashier->id,
+            'location_id' => $sale->location_id, 'status' => 'open',
+        ]);
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class)->makePartial();
+        $module->shouldReceive('isModuleEnabled')->andReturn(false);
+        $module->shouldReceive('getModuleData')->andReturn([]);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+        $notification = \Mockery::mock(\App\Utils\NotificationUtil::class);
+        $notification->shouldReceive('autoSendNotification')->andReturn(null);
+        $this->app->instance(\App\Utils\NotificationUtil::class, $notification);
+        $audit = \Mockery::mock(\App\Services\SellPostingAuditService::class);
+        $audit->shouldReceive('reconcileTransaction')->andReturn([]);
+        $this->app->instance(\App\Services\SellPostingAuditService::class, $audit);
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-pos-quantity-approval', [\App\Http\Controllers\PosSupervisorApprovalController::class, 'store']
+        );
+        \Illuminate\Support\Facades\Route::middleware('web')->put(
+            '/test-pos-quantity-update/{id}', [\App\Http\Controllers\SellPosController::class, 'update']
+        );
+        $session = [
+            'user.business_id' => $business->id, 'user.id' => $cashier->id,
+            'business.accounting_method' => 'fifo',
+            'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
+        ];
+        $input = [
+            'status' => 'final', 'is_suspend' => 1, 'contact_id' => $sale->contact_id,
+            'location_id' => $sale->location_id, 'discount_type' => 'fixed', 'discount_amount' => 0,
+            'tax_rate_id' => null, 'final_total' => 30,
+            'products' => [[
+                'transaction_sell_lines_id' => $line->id, 'product_id' => $line->product_id,
+                'variation_id' => $line->variation_id, 'quantity' => 2, 'unit_price' => 15,
+                'unit_price_inc_tax' => 15, 'line_discount_type' => 'fixed', 'line_discount_amount' => 0,
+                'item_tax' => 0, 'tax_id' => null, 'enable_stock' => 0, 'product_type' => 'single',
+                'product_unit_id' => $line->product->unit_id,
+            ]],
+        ];
+        $url = 'http://localhost/test-pos-quantity-update/'.$sale->id;
+        $this->actingAs($cashier)->withSession($session)->putJson($url, $input)
+            ->assertOk()->assertJson(['success' => 0, 'msg' => __('lang_v1.pos_supervisor_required')]);
+        $approval = [
+            'password' => 'wrong', 'action' => 'reduce_quantity', 'transaction_id' => $sale->id,
+            'line_id' => $line->id, 'location_id' => $sale->location_id, 'new_base_quantity' => 2,
+        ];
+        $this->actingAs($cashier)->withSession($session)
+            ->postJson('http://localhost/test-pos-quantity-approval', $approval)->assertUnprocessable();
+        $approval['password'] = '654321';
+        $token = $this->actingAs($cashier)->withSession($session)
+            ->postJson('http://localhost/test-pos-quantity-approval', $approval)->assertOk()->json('token');
+        $input['pos_quantity_approvals'] = [$line->id => $token];
+        $input['products'][0]['quantity'] = 1;
+        $this->actingAs($cashier)->withSession($session)->putJson($url, $input)
+            ->assertOk()->assertJson(['success' => 0, 'msg' => __('lang_v1.pos_supervisor_required')]);
+        $this->assertEquals(5, $line->fresh()->quantity);
+        $input['products'][0]['quantity'] = 1;
+        $input['products'][0]['base_unit_multiplier'] = 2;
+        $this->actingAs($cashier)->withSession($session)->putJson($url, $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $this->assertEquals(2, $line->fresh()->quantity);
+        $this->assertNull(session('pos_line_approvals.'.$token));
+        $business->update(['pos_settings' => json_encode(['require_pos_supervisor' => 0])]);
+        unset($input['pos_quantity_approvals']);
+        $input['products'][0]['quantity'] = 1;
+        unset($input['products'][0]['base_unit_multiplier']);
+        $this->actingAs($cashier)->withSession($session)->putJson($url, $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $this->assertEquals(1, $line->fresh()->quantity);
+    }
+
     public function test_saved_pos_line_cannot_be_removed_without_a_matching_supervisor_approval(): void
     {
         $business = $this->configureIntegration();
@@ -2651,6 +2739,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             ],
             'business_central_mpesa_auto_post_enabled' => 1,
             'business_central_pos_balance_sync_enabled' => 1,
+            'business_central_recover_held_sales' => 1,
             'business_central_vat_enabled' => 1,
             'business_central_vat_catalog_group' => 'LOCAL',
             'business_central_auth_type' => $settings->business_central_auth_type,
@@ -2683,6 +2772,8 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertStringNotContainsString('id="bc_change_enabled_{{', $template);
         $this->assertTrue(AdminSetting::first()->business_central_mpesa_auto_post_enabled);
         $this->assertTrue(AdminSetting::first()->business_central_pos_balance_sync_enabled);
+        $this->assertTrue(AdminSetting::first()->business_central_recover_held_sales);
+        $this->assertStringContainsString('name="business_central_recover_held_sales"', $template);
         $this->assertStringContainsString('name="business_central_pos_balance_sync_enabled"', $template);
         $this->assertStringContainsString('id="businessCentralPosBalanceSync"', $template);
         $this->assertSame(1, preg_match('/<input class="bc-toggle-input" type="checkbox" name="business_central_pos_balance_sync_enabled".*?}}\s*>/s', $template, $posBalanceSwitch));
@@ -2691,10 +2782,15 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertSame('LOCAL', AdminSetting::first()->business_central_vat_catalog_group);
         $input['business_central_mpesa_auto_post_enabled'] = 0;
         $input['business_central_pos_balance_sync_enabled'] = 0;
+        $input['business_central_recover_held_sales'] = 0;
         $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $input)
             ->assertOk()->assertJson(['success' => true]);
         $this->assertFalse(AdminSetting::first()->business_central_mpesa_auto_post_enabled);
         $this->assertFalse(AdminSetting::first()->business_central_pos_balance_sync_enabled);
+        $this->assertFalse(AdminSetting::first()->business_central_recover_held_sales);
+        $invalidRecovery = array_replace($input, ['business_central_recover_held_sales' => 'invalid']);
+        $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $invalidRecovery)
+            ->assertUnprocessable()->assertJsonValidationErrors('business_central_recover_held_sales');
         $this->assertStringNotContainsString('checked', \Illuminate\Support\Facades\Blade::render($posBalanceSwitch[0], ['settings' => AdminSetting::first()], true));
         $invalidBalanceSync = array_replace($input, ['business_central_pos_balance_sync_enabled' => 'invalid']);
         $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $invalidBalanceSync)
