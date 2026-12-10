@@ -47,6 +47,11 @@ class BusinessCentralSaleSubmission
         return self::key('sale|'.$businessId.'|'.$transactionId);
     }
 
+    public static function displayReference(string $postingKey): string
+    {
+        return 'P-'.implode('-', str_split(substr($postingKey, 1), 4));
+    }
+
     private static function key(string $value): string
     {
         $installationId = DB::table('bc_posting_guard_settings')->where('id', 1)->value('installation_id');
@@ -203,7 +208,7 @@ class BusinessCentralSaleSubmission
 
         return [
             'completed' => false,
-            'message' => 'This sale is being processed or requires Business Central reconciliation. Do not post it again. Reference: '.$postingKey,
+            'message' => 'This sale is being processed or requires Business Central reconciliation. Do not post it again. Reference: '.self::displayReference($postingKey),
         ];
     }
 }

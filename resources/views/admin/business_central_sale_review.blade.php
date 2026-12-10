@@ -2,39 +2,206 @@
 
 @section('title', 'Business Central sale review')
 
+@section('css')
+<style>
+    .bc-review { max-width: 1300px; margin: 0 auto; color: #233247; }
+    .bc-review-header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; align-items: center; margin-bottom: 22px; }
+    .bc-review-header h1 { font-size: 27px; font-weight: 700; margin: 0 0 6px; }
+    .bc-review-muted { color: #617185; }
+    .bc-review-card { background: #fff; border: 1px solid #dfe6ee; border-radius: 12px; box-shadow: 0 4px 18px rgba(35, 50, 71, .05); margin-bottom: 20px; overflow: hidden; }
+    .bc-review-card-body { padding: 22px; }
+    .bc-review-card h2 { font-size: 20px; font-weight: 700; margin: 0 0 8px; }
+    .bc-review-card h3 { font-size: 16px; font-weight: 700; margin: 0 0 10px; }
+    .bc-review-banner { background: #fff8e7; border-left: 4px solid #d99a19; padding: 16px 20px; margin-bottom: 20px; border-radius: 8px; }
+    .bc-review-banner p:last-child { margin-bottom: 0; }
+    .bc-review-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; margin: 18px 0; }
+    .bc-review-tile { background: #f5f8fc; border-radius: 8px; padding: 13px 15px; min-width: 0; }
+    .bc-review-tile small { display: block; color: #617185; margin-bottom: 4px; }
+    .bc-review-reference { font-family: monospace; overflow-wrap: anywhere; word-break: break-word; }
+    .bc-review-badge { display: inline-block; padding: 5px 10px; border-radius: 20px; font-size: 12px; font-weight: 700; background: #fff0cc; color: #805500; }
+    .bc-review-badge.is-pending { background: #e7f1ff; color: #24599b; }
+    .bc-review-badge.is-failed { background: #fce9e8; color: #9f332b; }
+    .bc-review-guidance { background: #f5f8fc; border-radius: 8px; padding: 16px 20px; margin: 18px 0; }
+    .bc-review-guidance ol { padding-left: 20px; margin: 0; }
+    .bc-review-guidance li + li { margin-top: 8px; }
+    .bc-review-table { margin-bottom: 0; }
+    .bc-review-table > thead > tr > th { color: #617185; font-size: 12px; text-transform: uppercase; border-bottom: 1px solid #dfe6ee; }
+    .bc-review-table > tbody > tr > td, .bc-review-table > thead > tr > th { padding: 14px 18px; vertical-align: middle; }
+    .bc-review details { margin-top: 14px; }
+    .bc-review summary { cursor: pointer; color: #286090; font-weight: 600; }
+    .bc-review-error { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 10px; }
+    .bc-review-search { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 15px; }
+    .bc-review-search input { max-width: 480px; min-width: 220px; flex: 1; }
+    #sale-details { scroll-margin-top: 85px; }
+    @media (max-width: 600px) {
+        .bc-review-card-body { padding: 16px; }
+        .bc-review-header h1 { font-size: 23px; }
+    }
+</style>
+@endsection
+
 @section('content')
-<section class="content">
-    <h1>Business Central sale review</h1>
-    <p>These submissions may still be processing. Do not retry or release them based only on this screen,
-        including when no BC guard is found. Check the BC invoice and payments and involve an administrator.</p>
-    <p><a href="{{ route('admin.dashboard') }}">Back to dashboard</a></p>
-    <table class="table table-striped">
-        <thead><tr><th>Reference</th><th>Cashier ID</th><th>POS status</th><th>Last updated</th></tr></thead>
-        <tbody>
-        @foreach($guards as $guard)
-            <tr>
-                <td><a href="{{ route('admin.settings.business-central.sale-review', ['reference' => $guard->posting_key]) }}">{{ $guard->posting_key }}</a></td>
-                <td>{{ $guard->user_id }}</td><td>{{ $guard->status }}</td><td>{{ $guard->updated_at }}</td>
-            </tr>
-        @endforeach
-        </tbody>
-    </table>
+@php
+    $statusLabels = [
+        'pending' => 'Waiting to sync',
+        'failed' => 'Sync failed',
+        'held' => 'Needs review',
+        'posting' => 'Posting in progress',
+        'processing' => 'Processing',
+    ];
+    $displayReference = fn ($key) => \App\Services\BusinessCentralSaleSubmission::displayReference($key);
+    $cashierName = function ($id) use ($cashiers) {
+        $user = $cashiers->get($id);
+        return $user ? (trim($user->surname.' '.$user->first_name.' '.$user->last_name) ?: $user->username) : 'User #'.$id;
+    };
+@endphp
+<section class="content bc-review">
+    <div class="bc-review-header">
+        <div>
+            <h1>Business Central sale review</h1>
+            <p class="bc-review-muted">Find sales that need synchronization or an administrator's attention.</p>
+        </div>
+        <a class="btn btn-default" href="{{ route('admin.dashboard') }}"><i class="fas fa-arrow-left"></i> Back to dashboard</a>
+    </div>
+
+    <div class="bc-review-banner">
+        <strong><i class="fas fa-shield-alt"></i> Avoid duplicate sales</strong>
+        <p>Do not post the same sale again while its outcome is uncertain. Check both the BC invoice and its payments first.</p>
+    </div>
+
     @if($selected)
-        <h2>Review {{ $selected->posting_key }}</h2>
-        @if($bcError)
-            <div class="alert alert-danger">{{ $bcError }}</div>
-        @else
-            <h3>Business Central guard</h3>
-            <pre>{{ json_encode($bcStatus, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) }}</pre>
-        @endif
-        <h3>Submitted sale details</h3>
-        <p>These are submitted values for investigation, not proof of the final POS or BC accounting entries.
-            Card details are excluded. Check BC payments separately.</p>
-        @if($snapshot !== null)
-            <pre>{{ json_encode($snapshot, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) }}</pre>
-        @else
-            <p>No saved sale details are available for this reference.</p>
-        @endif
+        @php
+            $savedSale = isset($selected->transaction_id);
+            $paymentMismatch = !empty($selected->last_error) && stripos($selected->last_error, 'Payment Method Code must be equal to') !== false;
+        @endphp
+        <div class="bc-review-card" id="sale-details" tabindex="-1">
+            <div class="bc-review-card-body">
+                <span class="bc-review-badge {{ $selected->status === 'failed' ? 'is-failed' : (in_array($selected->status, ['pending', 'posting', 'processing'], true) ? 'is-pending' : '') }}">{{ $statusLabels[$selected->status] ?? 'Needs review' }}</span>
+                <h2 style="margin-top: 12px;">{{ $savedSale ? 'POS sale '.$selected->invoice_no : 'Sale not saved in POS' }}</h2>
+                <p class="bc-review-muted">
+                    @if($savedSale)
+                        This sale is saved in POS. Review its BC status and payments before taking action.
+                    @else
+                        No saved POS sale was found for this submission. An administrator must reconcile it manually.
+                    @endif
+                </p>
+                <div class="bc-review-grid">
+                    <div class="bc-review-tile"><small>Cashier</small><strong>{{ $cashierName($selected->user_id) }}</strong></div>
+                    <div class="bc-review-tile"><small>Last updated</small><strong>{{ \Carbon\Carbon::parse($selected->updated_at)->format('d M Y, H:i') }}</strong></div>
+                    <div class="bc-review-tile"><small>Recorded BC invoice</small><strong>{{ $selected->bc_number ?? 'Not recorded in POS' }}</strong></div>
+                </div>
+                <details>
+                    <summary>Technical reference for support</summary>
+                    <p class="bc-review-muted">This unique reference cannot be decoded. Share it in full if support asks for it.</p>
+                    <strong class="bc-review-reference">{{ $displayReference($selected->posting_key) }}</strong>
+                </details>
+
+                @if(!empty($selected->last_error))
+                    <div class="bc-review-guidance">
+                        <h3><i class="fas fa-exclamation-circle"></i> {{ $paymentMismatch ? 'Payment method does not match in BC' : 'Last synchronization issue' }}</h3>
+                        @if($paymentMismatch)
+                            <p>BC found an existing payment with a different payment method from the one POS attempted to use. Check the original POS payment, BC payment entry and configured payment method together before making any correction.</p>
+                        @else
+                            <p>BC did not complete synchronization. Review the error details and check the sale and its payments in both systems.</p>
+                        @endif
+                        <details><summary>Show technical error</summary><div class="bc-review-error">{{ $selected->last_error }}</div></details>
+                    </div>
+                @endif
+
+                <div class="bc-review-guidance">
+                    <h3>Business Central check</h3>
+                    @if($bcError)
+                        <p>{{ $bcError }}</p>
+                    @elseif(($bcStatus['success'] ?? false) !== true || !isset($bcStatus['found']) || !is_bool($bcStatus['found']))
+                        <p>BC returned an unclear response. Check the connection and investigate the sale manually.</p>
+                    @elseif(!$bcStatus['found'])
+                        <p>No posting record was found for this reference in BC. <strong>This does not prove that an invoice was not posted or that it is safe to retry.</strong></p>
+                    @elseif(($bcStatus['completed'] ?? null) === true)
+                        <p>BC reports that posting completed
+                            @if(!empty($bcStatus['postedInvoiceNumber']))
+                                for invoice <strong>{{ $bcStatus['postedInvoiceNumber'] }}</strong>
+                            @endif
+                            . Check the invoice and its payments separately.</p>
+                    @elseif(($bcStatus['completed'] ?? null) === false)
+                        <p>BC reports that posting is not complete. It may still be processing or require investigation; do not retry.</p>
+                    @else
+                        <p>BC returned an unclear posting status. Investigate the sale manually before taking action.</p>
+                    @endif
+                </div>
+
+                <div class="bc-review-guidance">
+                    <h3>What to do next</h3>
+                    <ol>
+                        <li>Find the POS sale and compare its customer, total and payments with Business Central.</li>
+                        <li>Search BC for the invoice and any related payment entries, including the recorded BC invoice above if available.</li>
+                        <li>If anything is missing or different, ask the BC administrator to reconcile it. Do not create another sale or payment until the original outcome is confirmed.</li>
+                    </ol>
+                    <p class="bc-review-muted" style="margin: 12px 0 0;">Waiting and failed sales may be retried by the scheduler. Held sales require verification; an absent BC posting record alone is not enough to release them.</p>
+                </div>
+
+                @if($snapshot !== null)
+                    <details>
+                        <summary>Submitted sale details for investigation</summary>
+                        <p class="bc-review-muted">These submitted values are not proof of final POS or BC entries. Card details are excluded; check payments separately.</p>
+                        @foreach($snapshot as $name => $value)
+                            @if(is_array($value))
+                                <h3>{{ ucfirst(str_replace('_', ' ', $name)) }}</h3>
+                                @foreach($value as $item)
+                                    @if(is_array($item))
+                                        <ul>
+                                            @foreach($item as $field => $fieldValue)
+                                                @if(is_scalar($fieldValue))
+                                                    <li><strong>{{ ucfirst(str_replace('_', ' ', $field)) }}:</strong> {{ $fieldValue }}</li>
+                                                @endif
+                                            @endforeach
+                                        </ul>
+                                    @endif
+                                @endforeach
+                            @elseif(is_scalar($value))
+                                <p><strong>{{ ucfirst(str_replace('_', ' ', $name)) }}:</strong> {{ $value }}</p>
+                            @endif
+                        @endforeach
+                    </details>
+                @endif
+            </div>
+        </div>
     @endif
+
+    <div class="bc-review-card">
+        <div class="bc-review-card-body">
+            <h2>Sales requiring attention</h2>
+            <p class="bc-review-muted">Showing up to 100 recent sales. Select a sale for its status and next steps.</p>
+            <form class="bc-review-search" method="get" action="{{ route('admin.settings.business-central.sale-review') }}">
+                <label class="sr-only" for="bc-review-reference">Full sale reference</label>
+                <input class="form-control" id="bc-review-reference" name="reference" placeholder="Paste full sale reference" required>
+                <button class="btn btn-primary" type="submit">Find reference</button>
+            </form>
+        </div>
+        @if($guards->isEmpty())
+            <div class="bc-review-card-body bc-review-muted">No unsynced or held sales were found.</div>
+        @else
+            <div class="table-responsive">
+                <table class="table table-hover bc-review-table">
+                    <thead><tr><th>POS sale</th><th>Cashier</th><th>Status</th><th>Last updated</th><th><span class="sr-only">Action</span></th></tr></thead>
+                    <tbody>
+                    @foreach($guards as $guard)
+                        <tr>
+                            <td>
+                                <strong>{{ $guard->invoice_no ?? 'Not saved in POS' }}</strong>
+                                @if(empty($guard->invoice_no))
+                                    <details><summary>Technical reference</summary><small class="bc-review-reference">{{ $displayReference($guard->posting_key) }}</small></details>
+                                @endif
+                            </td>
+                            <td>{{ $cashierName($guard->user_id) }}</td>
+                            <td><span class="bc-review-badge {{ $guard->status === 'failed' ? 'is-failed' : (in_array($guard->status, ['pending', 'posting', 'processing'], true) ? 'is-pending' : '') }}">{{ $statusLabels[$guard->status] ?? 'Needs review' }}</span></td>
+                            <td>{{ \Carbon\Carbon::parse($guard->updated_at)->format('d M Y, H:i') }}</td>
+                            <td><a class="btn btn-default btn-sm" href="{{ route('admin.settings.business-central.sale-review', ['reference' => $guard->posting_key]) }}#sale-details">{{ $selected && $selected->posting_key === $guard->posting_key ? 'Viewing details above' : 'Review' }} <span class="sr-only">{{ $guard->invoice_no ?? $displayReference($guard->posting_key) }}</span></a></td>
+                        </tr>
+                    @endforeach
+                    </tbody>
+                </table>
+            </div>
+        @endif
+    </div>
 </section>
 @endsection

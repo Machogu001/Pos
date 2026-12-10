@@ -14,6 +14,7 @@ use App\BusinessLocation;
 use App\BusinessCentralLocationMapping;
 use App\BusinessCentralSalesperson;
 use App\Services\BusinessCentralClient;
+use App\Services\BusinessCentralSaleSubmission;
 use App\Services\BusinessCentralSyncService;
 use App\Services\SellPostingAuditService;
 use Illuminate\Support\Facades\Schema;
@@ -744,21 +745,45 @@ class AdminController extends Controller
         abort_unless(Schema::hasTable('bc_sale_submission_guards'), 503, 'The sale posting guard is not installed.');
         $settings = AdminSetting::firstOrFail();
         $businessId = (int) $settings->business_central_business_id;
-        $reference = (string) $request->query('reference', '');
+        $reference = strtoupper(preg_replace('/[\s-]+/', '', (string) $request->query('reference', '')));
+        if ($reference !== '') {
+            abort_unless((bool) preg_match('/\AP[0-9A-F]{40}\z/', $reference), 422, 'Invalid sale reference.');
+        }
         $guards = DB::table('bc_sale_submission_guards')->where('business_id', $businessId)
             ->whereIn('status', ['held', 'processing'])->orderByDesc('updated_at')->limit(100)
-            ->get(['posting_key', 'user_id', 'status', 'updated_at']);
+            ->get(['posting_key', 'user_id', 'status', 'updated_at'])
+            ->keyBy('posting_key');
+        $mappingQuery = DB::table('business_central_mappings as m')
+            ->join('transactions as t', 't.id', '=', 'm.local_id')
+            ->where('m.business_id', $businessId)->where('t.business_id', $businessId)
+            ->where('m.entity_type', 'sale')->whereIn('m.status', ['pending', 'failed', 'held', 'posting'])
+            ->orderByDesc('m.updated_at')
+            ->select('t.id as transaction_id', 't.invoice_no', 't.bc_posting_key', 't.created_by as user_id',
+                'm.status', 'm.updated_at', 'm.last_error', 'm.bc_number');
+        $selectedMapping = null;
+        if ($reference === '') {
+            $mappingQuery->limit(100);
+        }
+        foreach ($mappingQuery->cursor() as $mapping) {
+            $mapping->posting_key = $mapping->bc_posting_key
+                ?: BusinessCentralSaleSubmission::existingSaleKey($businessId, (int) $mapping->transaction_id);
+            if ($mapping->posting_key === $reference) {
+                $selectedMapping = $mapping;
+            }
+            $guards->put($mapping->posting_key, $mapping);
+        }
+        $guards = $guards->sortByDesc('updated_at')->take(100);
         $snapshot = null;
         $bcStatus = null;
         $bcError = null;
         $selected = null;
         if ($reference !== '') {
-            abort_unless((bool) preg_match('/\AP[0-9A-F]{40}\z/', $reference), 422, 'Invalid sale reference.');
-            $selected = DB::table('bc_sale_submission_guards')->where('business_id', $businessId)
+            $submission = DB::table('bc_sale_submission_guards')->where('business_id', $businessId)
                 ->where('posting_key', $reference)->whereIn('status', ['held', 'processing'])->first();
-            abort_if($selected === null, 404);
-            if ($selected->recovery_snapshot !== null) {
-                $snapshot = json_decode(Crypt::decryptString($selected->recovery_snapshot), true, 512, JSON_THROW_ON_ERROR);
+            abort_if($submission === null && $selectedMapping === null, 404);
+            $selected = $selectedMapping ?: $submission;
+            if ($submission && $submission->recovery_snapshot !== null) {
+                $snapshot = json_decode(Crypt::decryptString($submission->recovery_snapshot), true, 512, JSON_THROW_ON_ERROR);
             }
             try {
                 $bcStatus = (new BusinessCentralClient($settings))->saleGuardStatus($reference);
@@ -770,8 +795,15 @@ class AdminController extends Controller
             }
         }
 
+        $userIds = $guards->pluck('user_id');
+        if ($selected) {
+            $userIds->push($selected->user_id);
+        }
+        $cashiers = \App\User::whereIn('id', $userIds->unique())
+            ->get(['id', 'surname', 'first_name', 'last_name', 'username'])->keyBy('id');
+
         return response()->view('admin.business_central_sale_review', compact(
-            'guards', 'selected', 'snapshot', 'bcStatus', 'bcError'
+            'guards', 'selected', 'snapshot', 'bcStatus', 'bcError', 'cashiers'
         ))->header('Cache-Control', 'private, no-store');
     }
 
@@ -1060,6 +1092,7 @@ class AdminController extends Controller
             'run_top_selling_low_stock_dry_run' => 'nullable|boolean',
             'business_central_enabled' => 'nullable|boolean',
             'business_central_require_sale_sync' => 'nullable|boolean',
+            'business_central_recover_held_sales' => 'nullable|boolean',
             'business_central_pos_balance_sync_enabled' => 'nullable|boolean',
             'business_central_item_tracking_enabled' => 'nullable|boolean',
             'business_central_item_barcodes_enabled' => 'nullable|boolean',
@@ -1230,6 +1263,7 @@ class AdminController extends Controller
             'top_selling_low_stock_alert_whatsapp_message_param',
             'business_central_enabled',
             'business_central_require_sale_sync',
+            'business_central_recover_held_sales',
             'business_central_pos_balance_sync_enabled',
             'business_central_item_tracking_enabled',
             'business_central_item_barcodes_enabled',

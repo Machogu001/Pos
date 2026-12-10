@@ -382,6 +382,7 @@ class BusinessCentralClient
                 120
             );
         }
+
         if (! empty($payload['validateVat'])) {
             $payload['usePosLocation'] = $usePosLocation;
 
@@ -399,6 +400,18 @@ class BusinessCentralClient
             $usePosLocation ? 'PostSaleV5' : 'PostSaleV4',
             ['saleJson' => json_encode($payload, JSON_THROW_ON_ERROR)],
             'post POS sale',
+            120
+        );
+    }
+
+    public function verifyPostedSale(array $payload, bool $usePosLocation): array
+    {
+        $payload['usePosLocation'] = $usePosLocation;
+
+        return $this->callSalesCodeunit(
+            'VerifyPostedSale',
+            ['saleJson' => json_encode($payload, JSON_THROW_ON_ERROR)],
+            'verify the posted POS sale',
             120
         );
     }

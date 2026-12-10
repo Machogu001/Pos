@@ -49,6 +49,10 @@ class BusinessCentralSaleSubmissionTest extends TestCase
         $outcome = BusinessCentralSaleSubmission::duplicateOutcome($key, 1, 2);
         $this->assertFalse($outcome['completed']);
         $this->assertStringContainsString('reconciliation', $outcome['message']);
+        $formatted = BusinessCentralSaleSubmission::displayReference($key);
+        $this->assertMatchesRegularExpression('/\AP(?:-[0-9A-F]{4}){10}\z/', $formatted);
+        $this->assertSame($key, str_replace('-', '', $formatted));
+        $this->assertStringContainsString($formatted, $outcome['message']);
     }
 
     public function test_locally_rejected_submission_can_be_retried_without_remote_posting(): void

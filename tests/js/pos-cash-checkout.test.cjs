@@ -589,6 +589,28 @@ test('split payments require approval when a manual M-Pesa receipt exceeds the r
     }
 });
 
+test('checkout records its recovery state before sending the sale', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await setup(browser, {
+            inside: '<div id="pos_sale_recovery" data-key="checkout-recovery" data-error="Recovery failed"></div>',
+        });
+        await page.evaluate(() => { toastr.info = () => {}; });
+        await page.addScriptTag({ path: path.join(publicJs, 'pos-sale-recovery.js') });
+        await page.waitForFunction(() => !!window.posSaleRecovery);
+        await page.click('.pos-express-finalize');
+        await page.$eval('.payment-amount', input => { input.value = '25'; input.dispatchEvent(new Event('input', { bubbles: true })); });
+        await page.click('#pos-save');
+        await page.waitForFunction(() => posts.length === 1);
+        const snapshot = await page.evaluate(() => JSON.parse(sessionStorage.getItem('checkout-recovery')));
+        assert.equal(snapshot.pending, true);
+        assert.equal(snapshot.rows.length, 1);
+        assert.ok(!JSON.stringify(snapshot).includes('payment[0]'));
+    } finally {
+        await browser.close();
+    }
+});
+
 test('cash checkout requires tender, blocks short payment, and sends the calculated change', async () => {
     const browser = await puppeteer.launch({ headless: true });
     try {

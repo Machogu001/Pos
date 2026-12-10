@@ -37,9 +37,21 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         return (new ReflectionMethod($fixtures, 'createSaleFixture'))->invoke($fixtures, $business);
     }
 
+    public function test_recovery_setting_migration_preserves_existing_environment_choice(): void
+    {
+        ($this->saleFactory())('GUARD-MIGRATION');
+        $migration = require database_path('migrations/2026_12_10_000005_add_business_central_held_sale_recovery_setting.php');
+        $migration->down();
+        config(['services.business_central_recover_held_sales' => true]);
+        $migration->up();
+
+        $this->assertTrue(AdminSetting::first()->business_central_recover_held_sales);
+    }
+
     public function test_lost_response_holds_sale_and_blocks_automatic_retry(): void
     {
         $sale = ($this->saleFactory())('GUARD-TIMEOUT');
+        config(['services.business_central_recover_held_sales' => true]);
         $attempts = 0;
         Http::fake([
             '*' => function () use (&$attempts) {
@@ -92,6 +104,267 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         ]);
     }
 
+    public function test_held_sale_recovers_only_after_bc_verifies_the_original_payload(): void
+    {
+        $sale = ($this->saleFactory())('GUARD-RECOVER');
+        AdminSetting::first()->update([
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_payment_methods' => ['cash' => 'CASH'],
+        ]);
+        $payment = $sale->payment_lines()->create([
+            'business_id' => $sale->business_id, 'method' => 'cash', 'amount' => 15,
+            'paid_on' => now(), 'created_by' => $sale->created_by,
+        ]);
+        AdminSetting::first()->update(['business_central_recover_held_sales' => true]);
+        $original = null;
+        $operations = [];
+        Http::fake(['*' => function ($request) use (&$original, &$operations) {
+            $action = $request->header('SOAPAction')[0];
+            $operation = substr($action, strrpos($action, ':') + 1);
+            $operations[] = $operation;
+            if ($operation === 'PostSaleV7' || $operation === 'VerifyPostedSale') {
+                $xml = new \DOMDocument();
+                $xml->loadXML($request->body());
+                $payload = $xml->getElementsByTagName('saleJson')->item(0)->textContent;
+                if ($operation === 'PostSaleV7') {
+                    $original = $payload;
+                    throw new ConnectionException('Simulated lost response');
+                }
+                $this->assertSame($original, $payload);
+            }
+            $json = $operation === 'VerifyPostedSale'
+                ? '{"success":true,"id":"posted-id","number":"BC-TEST"}'
+                : '{"success":true}';
+
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<'.$operation.'_Result><return_value>'.$json.'</return_value></'.$operation.'_Result>'
+                .'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
+        }]);
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('The lost response must hold the sale.');
+        } catch (BusinessCentralSaleReconciliationRequired $error) {
+            $this->assertStringContainsString('reconciliation', $error->getMessage());
+        }
+        $mapping = BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $sale->id)->firstOrFail();
+        $this->assertNotNull($mapping->payment_plan);
+        $payment->update(['amount' => 14]);
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
+        $this->assertSame(['PostSaleV7'], $operations);
+        $this->assertSame('held', $mapping->fresh()->status);
+        $this->assertStringContainsString('Simulated lost response', $mapping->fresh()->last_error);
+        $this->assertStringContainsString('POS payments changed', $mapping->fresh()->last_error);
+        $payment->update(['amount' => 15]);
+        $this->assertSame(1, app(BusinessCentralSyncService::class)->syncPendingSales());
+        $this->assertSame(['PostSaleV7', 'VerifyPostedSale', 'ApplyPosPayment'], $operations);
+        $this->assertSame('synced', $mapping->fresh()->status);
+        $this->assertSame('BC-TEST', $mapping->fresh()->bc_number);
+        $this->assertNull($mapping->fresh()->payment_plan);
+    }
+
+    public function test_unverified_or_changed_held_sales_remain_held_without_posting(): void
+    {
+        $sale = ($this->saleFactory())('GUARD-UNVERIFIED');
+        $attempts = [];
+        AdminSetting::first()->update(['business_central_recover_held_sales' => true]);
+        Http::fake(['*' => function ($request) use (&$attempts) {
+            $action = $request->header('SOAPAction')[0];
+            $attempts[] = substr($action, strrpos($action, ':') + 1);
+            if (count($attempts) === 1) {
+                throw new ConnectionException('Simulated lost response');
+            }
+
+            return Http::response('Verification unavailable or sale does not match', 500);
+        }]);
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+        } catch (BusinessCentralSaleReconciliationRequired $error) {
+            $this->assertStringContainsString('reconciliation', $error->getMessage());
+        }
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
+        $this->assertSame(['PostSaleV7', 'VerifyPostedSale'], $attempts);
+        $this->assertDatabaseHas('business_central_mappings', [
+            'entity_type' => 'sale', 'local_id' => $sale->id, 'status' => 'held',
+        ]);
+    }
+
+    public function test_successful_sale_accepts_later_payments_without_posting_another_invoice(): void
+    {
+        $sale = ($this->saleFactory())('GUARD-LATER-PAYMENT');
+        AdminSetting::first()->update([
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_payment_methods' => ['cash' => 'CASH'],
+        ]);
+        $sale->payment_lines()->create([
+            'business_id' => $sale->business_id, 'method' => 'cash', 'amount' => 5,
+            'paid_on' => now(), 'created_by' => $sale->created_by,
+        ]);
+        $operations = [];
+        Http::fake(['*' => function ($request) use (&$operations) {
+            $action = $request->header('SOAPAction')[0];
+            $operation = substr($action, strrpos($action, ':') + 1);
+            $operations[] = $operation;
+            $json = $operation === 'PostSaleV7'
+                ? '{"success":true,"id":"posted-id","number":"BC-TEST"}' : '{"success":true}';
+
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<'.$operation.'_Result><return_value>'.$json.'</return_value></'.$operation.'_Result>'
+                .'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
+        }]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        $sale->payment_lines()->create([
+            'business_id' => $sale->business_id, 'method' => 'cash', 'amount' => 10,
+            'paid_on' => now(), 'created_by' => $sale->created_by,
+        ]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale->fresh()));
+        $this->assertSame(['PostSaleV7', 'ApplyPosPayment', 'ApplyPosPayment', 'ApplyPosPayment'], $operations);
+    }
+
+    public function test_legacy_held_sale_with_unrecorded_payment_plan_is_not_replayed(): void
+    {
+        $sale = ($this->saleFactory())('GUARD-LEGACY-PAYMENT');
+        $sale->payment_lines()->create([
+            'business_id' => $sale->business_id, 'method' => 'cash', 'amount' => 15,
+            'paid_on' => now(), 'created_by' => $sale->created_by,
+        ]);
+        BusinessCentralMapping::create([
+            'business_id' => $sale->business_id, 'entity_type' => 'sale',
+            'local_id' => $sale->id, 'status' => 'held',
+        ]);
+        AdminSetting::first()->update(['business_central_recover_held_sales' => true]);
+        Http::fake();
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
+        $this->assertDatabaseHas('business_central_mappings', [
+            'entity_type' => 'sale', 'local_id' => $sale->id, 'status' => 'held',
+        ]);
+        Http::assertNothingSent();
+    }
+
+    /** @dataProvider posBalanceSyncModes */
+    public function test_legacy_settled_invoice_reconciles_without_reposting_and_preserves_payment_history(bool $syncBalance): void
+    {
+        $sale = ($this->saleFactory())('GUARD-LEGACY-SETTLED');
+        AdminSetting::first()->update([
+            'business_central_recover_held_sales' => true,
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_pos_balance_sync_enabled' => $syncBalance,
+            'business_central_payment_methods' => ['cash' => 'CASH'],
+        ]);
+        $payment = $sale->payment_lines()->create([
+            'business_id' => $sale->business_id, 'method' => 'cash', 'amount' => 15,
+            'paid_on' => now(), 'created_by' => $sale->created_by,
+        ]);
+        $mapping = BusinessCentralMapping::create([
+            'business_id' => $sale->business_id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+            'status' => 'held', 'bc_id' => '{ABCDEF01-1234-1234-1234-123456789012}',
+            'bc_number' => 'BC-SETTLED', 'last_synced_at' => now(),
+        ]);
+        $invoice = [
+            'id' => 'abcdef01-1234-1234-1234-123456789012', 'number' => 'BC-SETTLED',
+            'externalDocumentNumber' => $sale->invoice_no, 'customerNumber' => 'CUS003018',
+            'status' => 'Paid', 'totalAmountIncludingTax' => 15,
+        ];
+        $ledger = [
+            'customerNumber' => 'CUS003018', 'documentNumber' => 'BC-SETTLED',
+            'amount' => 15, 'remainingAmount' => 0, 'open' => false,
+        ];
+        $changeDuringCheck = false;
+        $invoiceCount = 1;
+        $ledgerCount = 1;
+        $offline = false;
+        Http::fake(function ($request) use (&$invoice, &$ledger, &$changeDuringCheck, &$invoiceCount, &$ledgerCount, &$offline, $payment) {
+            if ($request->method() !== 'GET') {
+                $this->fail('Settlement reconciliation must not post to BC.');
+            }
+            if ($offline) {
+                throw new ConnectionException('Business Central unavailable');
+            }
+            if (str_contains($request->url(), '/salesInvoices?')) {
+                return Http::response(['value' => array_fill(0, $invoiceCount, $invoice)]);
+            }
+            if (str_contains($request->url(), '/posCustomerInvoiceLedgers?')) {
+                if ($changeDuringCheck) {
+                    $payment->update(['amount' => 14]);
+                }
+                return Http::response(['value' => array_fill(0, $ledgerCount, $ledger)]);
+            }
+            $this->fail('Unexpected BC request: '.$request->url());
+        });
+        foreach ([
+            ['field' => 'id', 'value' => 'different'],
+            ['field' => 'externalDocumentNumber', 'value' => 'OTHER-SALE'],
+            ['field' => 'customerNumber', 'value' => 'OTHER-CUSTOMER'],
+            ['field' => 'totalAmountIncludingTax', 'value' => 16],
+            ['field' => 'totalAmountIncludingTax', 'value' => 15.004],
+            ['field' => 'status', 'value' => 'Open'],
+        ] as $mismatch) {
+            $field = $mismatch['field'];
+            $original = $invoice[$field];
+            $invoice[$field] = $mismatch['value'];
+            $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
+            $this->assertSame('held', $mapping->fresh()->status);
+            $invoice[$field] = $original;
+        }
+        foreach ([0, 2] as $count) {
+            $invoiceCount = $count;
+            $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
+            $this->assertSame('held', $mapping->fresh()->status);
+            $invoiceCount = 1;
+            $ledgerCount = $count;
+            $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
+            $this->assertSame('held', $mapping->fresh()->status);
+            $ledgerCount = 1;
+        }
+        $offline = true;
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
+        $this->assertSame('held', $mapping->fresh()->status);
+        $offline = false;
+        $ledger['open'] = true;
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
+        $this->assertSame('held', $mapping->fresh()->status);
+        $ledger['open'] = false;
+        $ledger['remainingAmount'] = 1;
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
+        $this->assertSame('held', $mapping->fresh()->status);
+        $ledger['remainingAmount'] = 0;
+        $changeDuringCheck = true;
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
+        $this->assertSame('held', $mapping->fresh()->status);
+        $changeDuringCheck = false;
+        $payment->update(['amount' => 15]);
+        $this->assertSame(1, app(BusinessCentralSyncService::class)->syncPendingSales());
+        $this->assertSame('synced', $mapping->fresh()->status);
+        $this->assertTrue($mapping->fresh()->payment_plan['bc_settled']);
+        $this->assertSame('paid', $sale->fresh()->payment_status);
+        if ($syncBalance) {
+            $this->assertSame(0.0, (float) $sale->fresh()->bc_invoice_remaining_amount);
+            $this->assertNotNull($sale->fresh()->bc_invoice_payment_synced_at);
+        } else {
+            $this->assertNull($sale->fresh()->bc_invoice_payment_synced_at);
+        }
+        $requests = count(Http::recorded());
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale->fresh()));
+        $this->assertSame($requests, count(Http::recorded()));
+        $this->assertTrue($mapping->fresh()->payment_plan['bc_settled']);
+        $payment->update(['amount' => 14]);
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale->fresh());
+            $this->fail('Changed reconciled payments must require manual review.');
+        } catch (BusinessCentralSaleReconciliationRequired $error) {
+            $this->assertSame('held', $mapping->fresh()->status);
+        }
+        $payment->update(['amount' => 15]);
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
+        $this->assertSame('held', $mapping->fresh()->status);
+        $this->assertTrue($mapping->fresh()->payment_plan['bc_settled']);
+        $this->assertSame($requests, count(Http::recorded()));
+    }
+
+    public static function posBalanceSyncModes(): array
+    {
+        return ['BC balance sync enabled' => [true], 'BC balance sync disabled' => [false]];
+    }
+
     public function test_strict_rollback_keeps_the_submission_on_hold(): void
     {
         $makeSale = $this->saleFactory();
@@ -121,6 +394,8 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         $this->assertDatabaseHas('bc_sale_submission_guards', ['posting_key' => $key, 'status' => 'held']);
         $this->assertDatabaseMissing('transactions', ['bc_posting_key' => $key]);
         $this->assertNull(BusinessCentralSaleSubmission::acquire($key, $businessId, $userId));
+        AdminSetting::first()->update(['business_central_recover_held_sales' => true]);
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
         $this->assertSame(1, $attempts);
     }
 
@@ -205,8 +480,81 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         )]);
         $this->actingAs($owner)->withSession($session)
             ->get(route('admin.settings.business-central.sale-review', ['reference' => $key]))
-            ->assertOk()->assertSee('contact_id')->assertSee('42')->assertDontSee('987')
+            ->assertOk()->assertSee('Contact id')->assertSee('42')->assertDontSee('987')
+            ->assertSee('BC reports that posting is not complete')
+            ->assertSee('Sale not saved in POS')
             ->assertHeader('Cache-Control', 'no-store, private');
+    }
+
+    public function test_sale_review_includes_saved_unsynced_sales_even_when_submission_is_completed(): void
+    {
+        $makeSale = $this->saleFactory();
+        $sale = $makeSale('GUARD-SAVED-HELD');
+        $owner = \App\User::findOrFail($sale->created_by);
+        $owner->role = 'admin';
+        $owner->save();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('admin'));
+        $key = BusinessCentralSaleSubmission::webKey(str_repeat('b', 32), $sale->business_id, $owner->id);
+        $sale->update(['bc_posting_key' => $key]);
+        DB::table('bc_sale_submission_guards')->insert([
+            'posting_key' => $key, 'business_id' => $sale->business_id, 'user_id' => $owner->id,
+            'transaction_id' => $sale->id, 'status' => 'completed', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        BusinessCentralMapping::create([
+            'business_id' => $sale->business_id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+            'status' => 'held', 'bc_number' => 'BC-TEST',
+            'last_error' => "Payment Method Code must be equal to 'CASH'. Current value is 'TILL'.",
+        ]);
+        for ($i = 0; $i < 100; $i++) {
+            DB::table('bc_sale_submission_guards')->insert([
+                'posting_key' => 'P'.str_pad(strtoupper(dechex($i)), 40, '0', STR_PAD_LEFT),
+                'business_id' => $sale->business_id, 'user_id' => $owner->id,
+                'status' => 'held', 'created_at' => now()->subDay(), 'updated_at' => now()->subDay(),
+            ]);
+        }
+        $bcGuard = '{"success":true,"found":false}';
+        Http::fake(['*' => function () use (&$bcGuard) {
+            return Http::response(
+                '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<GetSaleGuardStatus_Result><return_value>'.$bcGuard.'</return_value>'
+                .'</GetSaleGuardStatus_Result></soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']
+            );
+        }]);
+        $this->actingAs($owner)
+            ->get(route('admin.settings.business-central.sale-review'))
+            ->assertOk()->assertSee('GUARD-SAVED-HELD')->assertSee('#sale-details');
+        $this->actingAs($owner)
+            ->get(route('admin.settings.business-central.sale-review', ['reference' => $key]))
+            ->assertOk()->assertSee('GUARD-SAVED-HELD')->assertSee('BC-TEST')
+            ->assertSee(BusinessCentralSaleSubmission::displayReference($key))
+            ->assertSee('Viewing details above')
+            ->assertSee('Payment method does not match in BC')
+            ->assertSee('This does not prove that an invoice was not posted')
+            ->assertDontSee('&quot;found&quot;', false);
+        $this->actingAs($owner)
+            ->get(route('admin.settings.business-central.sale-review', [
+                'reference' => strtolower(BusinessCentralSaleSubmission::displayReference($key)),
+            ]))
+            ->assertOk()->assertSee('GUARD-SAVED-HELD');
+        $this->actingAs($owner)
+            ->get(route('admin.settings.business-central.sale-review', ['reference' => 'P-INVALID']))
+            ->assertStatus(422);
+
+        $bcGuard = '{"success":true,"found":true,"completed":true,"postedInvoiceNumber":"BC-TEST"}';
+        $this->actingAs($owner)
+            ->get(route('admin.settings.business-central.sale-review', ['reference' => $key]))
+            ->assertOk()->assertSee('BC reports that posting completed')
+            ->assertSee('Check the invoice and its payments separately');
+
+        $legacy = $makeSale('GUARD-LEGACY-HELD');
+        BusinessCentralMapping::create([
+            'business_id' => $legacy->business_id, 'entity_type' => 'sale',
+            'local_id' => $legacy->id, 'status' => 'held',
+        ]);
+        $legacyKey = BusinessCentralSaleSubmission::existingSaleKey($legacy->business_id, $legacy->id);
+        $this->actingAs($owner)
+            ->get(route('admin.settings.business-central.sale-review', ['reference' => $legacyKey]))
+            ->assertOk()->assertSee('GUARD-LEGACY-HELD');
     }
 
     public function test_pos_repeated_submission_does_not_create_another_sale(): void
@@ -221,6 +569,12 @@ class BusinessCentralDuplicateGuardTest extends TestCase
             ->assertJsonPath('msg', 'This sale was already saved in POS. Check the sales list before making another sale.');
 
         $this->assertSame(1, \App\Transaction::where('invoice_no', 'GUARD-CHECKOUT')->count());
+        $input['invoice_no'] = 'GUARD-NEXT-SALE';
+        $input['bc_submission_token'] = str_repeat('b', 32);
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $this->assertSame(1, \App\Transaction::where('invoice_no', 'GUARD-NEXT-SALE')->count());
+        $this->assertSame(2, DB::table('bc_sale_submission_guards')->where('status', 'completed')->count());
     }
 
     public function test_standalone_sale_needs_no_guard_token_after_migration(): void

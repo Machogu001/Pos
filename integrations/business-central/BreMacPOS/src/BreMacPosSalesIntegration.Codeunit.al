@@ -97,6 +97,30 @@ codeunit 50603 "BreMac POS Sales Integration"
         exit(ResponseJson);
     end;
 
+    procedure VerifyPostedSale(SaleJson: Text): Text
+    var
+        Guard: Record "BreMac POS Post Guard";
+        Invoice: Record "Sales Invoice Header";
+        CryptographyManagement: Codeunit "Cryptography Management";
+        Payload: JsonObject;
+        HashAlgorithm: Option MD5,SHA1,SHA256,SHA384,SHA512;
+        PostingKey: Text;
+    begin
+        Payload.ReadFrom(SaleJson);
+        PostingKey := GetRequiredText(Payload, 'postingKey');
+        if (StrLen(PostingKey) > MaxStrLen(Guard."Posting Key")) or not Guard.Get(PostingKey) then
+            Error('The POS posting guard was not found. Reconciliation is required.');
+        if not Guard.Completed then
+            Error('This POS sale is still pending or requires reconciliation.');
+        if Guard."Payload Hash" <> CryptographyManagement.GenerateHash(SaleJson, HashAlgorithm::SHA256) then
+            Error('The POS sale no longer matches the original posting request. Reconciliation is required.');
+        if not Invoice.Get(Guard."Posted Invoice No.") then
+            Error('The posted invoice for this POS sale could not be found. Reconcile it before retrying.');
+        Invoice.TestField("External Document No.", Guard."External Document No.");
+        Invoice.TestField("Sell-to Customer No.", Guard."Customer No.");
+        exit(PostedInvoiceResponse(Invoice));
+    end;
+
     procedure GetSaleGuardStatus(PostingKeyText: Text): Text
     var
         Guard: Record "BreMac POS Post Guard";

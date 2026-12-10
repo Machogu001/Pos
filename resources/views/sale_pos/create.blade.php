@@ -29,6 +29,7 @@
                 data-storage-key="bc_sale_submission_{{ session('user.business_id') }}_{{ session('user.id') }}">
         @endif
         @include('sale_pos.partials.supervisor_approval')
+        @include('sale_pos.partials.sale_recovery')
         @if(!empty($bc_branch_routing))
             <input type="hidden" name="bc_routing_location_code" id="bc_routing_location_code">
         @endif
@@ -122,6 +123,7 @@
 @section('javascript')
     @include('sale_pos.partials.supervisor_approval_scripts')
     <script src="{{ asset('js/pos.js?v=' . filemtime(public_path('js/pos.js'))) }}"></script>
+    <script src="{{ asset('js/pos-sale-recovery.js?v=' . filemtime(public_path('js/pos-sale-recovery.js'))) }}"></script>
     <script src="{{ asset('js/printer.js?v=' . $asset_v) }}"></script>
     <script src="{{ asset('js/product.js?v=' . $asset_v) }}"></script>
     <script src="{{ asset('js/opening_stock.js?v=' . $asset_v) }}"></script>
