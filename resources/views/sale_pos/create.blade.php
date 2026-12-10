@@ -24,6 +24,10 @@
             'method' => 'post',
             'id' => 'add_pos_sell_form',
         ]) !!}
+        @if(!empty($bc_submission_guard))
+            <input type="hidden" name="bc_submission_token" class="bc-submission-token"
+                data-storage-key="bc_sale_submission_{{ session('user.business_id') }}_{{ session('user.id') }}">
+        @endif
         @include('sale_pos.partials.supervisor_approval')
         @if(!empty($bc_branch_routing))
             <input type="hidden" name="bc_routing_location_code" id="bc_routing_location_code">

@@ -17,6 +17,9 @@ use App\Services\BusinessCentralClient;
 use App\Services\BusinessCentralSyncService;
 use App\Services\SellPostingAuditService;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class AdminController extends Controller
 {
@@ -735,6 +738,43 @@ class AdminController extends Controller
         return response()->json(BusinessCentralSyncService::syncStatus());
     }
 
+    public function businessCentralSaleReview(Request $request)
+    {
+        $this->authorize('admin');
+        abort_unless(Schema::hasTable('bc_sale_submission_guards'), 503, 'The sale posting guard is not installed.');
+        $settings = AdminSetting::firstOrFail();
+        $businessId = (int) $settings->business_central_business_id;
+        $reference = (string) $request->query('reference', '');
+        $guards = DB::table('bc_sale_submission_guards')->where('business_id', $businessId)
+            ->whereIn('status', ['held', 'processing'])->orderByDesc('updated_at')->limit(100)
+            ->get(['posting_key', 'user_id', 'status', 'updated_at']);
+        $snapshot = null;
+        $bcStatus = null;
+        $bcError = null;
+        $selected = null;
+        if ($reference !== '') {
+            abort_unless((bool) preg_match('/\AP[0-9A-F]{40}\z/', $reference), 422, 'Invalid sale reference.');
+            $selected = DB::table('bc_sale_submission_guards')->where('business_id', $businessId)
+                ->where('posting_key', $reference)->whereIn('status', ['held', 'processing'])->first();
+            abort_if($selected === null, 404);
+            if ($selected->recovery_snapshot !== null) {
+                $snapshot = json_decode(Crypt::decryptString($selected->recovery_snapshot), true, 512, JSON_THROW_ON_ERROR);
+            }
+            try {
+                $bcStatus = (new BusinessCentralClient($settings))->saleGuardStatus($reference);
+            } catch (\Throwable $error) {
+                Log::error('Business Central sale guard status lookup failed.', [
+                    'posting_key' => $reference, 'error' => $error->getMessage(),
+                ]);
+                $bcError = 'Unable to inspect the Business Central guard. Check the connection and published extension; do not retry the sale.';
+            }
+        }
+
+        return response()->view('admin.business_central_sale_review', compact(
+            'guards', 'selected', 'snapshot', 'bcStatus', 'bcError'
+        ))->header('Cache-Control', 'private, no-store');
+    }
+
     public function userBusinessCentralSyncStatus(Request $request)
     {
         $businessId = (int) $request->session()->get('user.business_id');
@@ -1020,6 +1060,7 @@ class AdminController extends Controller
             'run_top_selling_low_stock_dry_run' => 'nullable|boolean',
             'business_central_enabled' => 'nullable|boolean',
             'business_central_require_sale_sync' => 'nullable|boolean',
+            'business_central_pos_balance_sync_enabled' => 'nullable|boolean',
             'business_central_item_tracking_enabled' => 'nullable|boolean',
             'business_central_item_barcodes_enabled' => 'nullable|boolean',
             'business_central_vat_enabled' => 'nullable|boolean',
@@ -1189,6 +1230,7 @@ class AdminController extends Controller
             'top_selling_low_stock_alert_whatsapp_message_param',
             'business_central_enabled',
             'business_central_require_sale_sync',
+            'business_central_pos_balance_sync_enabled',
             'business_central_item_tracking_enabled',
             'business_central_item_barcodes_enabled',
             'business_central_vat_enabled',

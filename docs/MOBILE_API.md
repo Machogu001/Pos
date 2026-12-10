@@ -237,7 +237,12 @@ callback URL for the POS callback endpoint, then enable the POS M-Pesa
 configuration. Disabling it retains the saved credentials and branch mappings
 but new POS payments use the previous `.env` configuration. For Till (Buy Goods), assign the
 appropriate store number to each branch; an unmapped branch cannot send an STK
-prompt. PayBill uses its shortcode as PartyB. When POS credentials have not
+prompt. PayBill normally uses its shortcode as PartyB. To use Safaricom-approved
+child PayBills, enable **Use branch child PayBills for STK prompts** and enter
+each branch's child PayBill. The parent shortcode and passkey authenticate the
+request, while the child's number is PartyB; an unmapped branch cannot send a
+prompt. These mappings apply only while POS credentials are enabled and do not
+configure C2B. When POS credentials have not
 been configured, existing `.env` credentials are used. Credential fields are
 encrypted at rest and blank secret fields retain saved values. Outstanding
 payments retain their original credentials for status queries if settings

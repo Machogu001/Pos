@@ -37,4 +37,6 @@ return [
         'base_url' => env('SMS_API_BASE_URL', 'https://api.mobilesasa.com/v1'),
     ],
 
+    'business_central_pos_balance_sync' => env('BUSINESS_CENTRAL_POS_BALANCE_SYNC', false),
+
 ];

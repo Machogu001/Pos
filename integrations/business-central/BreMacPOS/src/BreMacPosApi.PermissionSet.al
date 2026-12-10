@@ -27,6 +27,7 @@ permissionset 50600 "BreMac POS API"
         tabledata "Reservation Entry" = RIMD,
         tabledata "Sales Shipment Header" = R,
         tabledata "Salesperson/Purchaser" = R,
+        tabledata "BreMac POS Post Guard" = RIMD,
         page "BreMac POS Customer Locations" = X,
         page "BreMac POS Inventory Entries" = X,
         page "BreMac POS Item Units" = X,

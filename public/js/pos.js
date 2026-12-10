@@ -1,6 +1,52 @@
 var global_brand_id = null;
 var global_p_category_id = null;
 
+function bcPrepareSaleSubmission(form) {
+    var input = $(form).find('.bc-submission-token').first();
+    if (!input.length) return Promise.resolve(true);
+    if (!navigator.locks || !window.crypto || !window.crypto.getRandomValues) {
+        toastr.error('Cannot safely submit this sale. Use a current browser over HTTPS.');
+        return Promise.resolve(false);
+    }
+    return navigator.locks.request(input.attr('data-storage-key'), function() {
+        var storageKey = input.attr('data-storage-key');
+        var storedToken = localStorage.getItem(storageKey);
+        var token = input.val() || storedToken;
+        if (!token) {
+            var bytes = new Uint8Array(16);
+            window.crypto.getRandomValues(bytes);
+            token = Array.from(bytes, function(value) {
+                return value.toString(16).padStart(2, '0');
+            }).join('');
+        }
+        if (!storedToken) {
+            localStorage.setItem(storageKey, token);
+        }
+        input.val(token);
+        return true;
+    }).catch(function(error) {
+        console.error('Unable to reserve the Business Central sale identity.', error);
+        toastr.error('Cannot safely submit this sale. Enable browser storage and reload the page.');
+        return false;
+    });
+}
+
+function bcForgetSaleSubmission(form) {
+    var input = $(form).find('.bc-submission-token').first();
+    if (!input.length) return;
+    var storageKey = input.attr('data-storage-key');
+    var token = input.val();
+    navigator.locks.request(storageKey, function() {
+        if (localStorage.getItem(storageKey) === token) {
+            localStorage.removeItem(storageKey);
+        }
+        input.val('');
+    }).catch(function(error) {
+        console.error('Unable to clear the completed Business Central sale identity.', error);
+        toastr.error('The sale was saved, but its submission identity could not be cleared. Reload and check the sales list.');
+    });
+}
+
 function posPreparePaymentRow(row) {
     var method = row.find('select.payment_types_dropdown').first().val();
     var previous = row.data('pos-payment-method');
@@ -1338,6 +1384,13 @@ $(document).ready(function() {
                 }
                 disable_pos_form_actions();
 
+                var preparation = $('#is_suspend').val() != '1'
+                    ? bcPrepareSaleSubmission(form) : Promise.resolve(true);
+                preparation.then(function(ready) {
+                if (!ready) {
+                    enable_pos_form_actions();
+                    return;
+                }
                 var data = $(form).serialize();
                 data = data + '&status=final';
                 // Live Business Central posting status while the save runs.
@@ -1356,6 +1409,7 @@ $(document).ready(function() {
                     },
                     success: function(result) {
                         if (result.success == 1) {
+                            bcForgetSaleSubmission(form);
                             if (result.whatsapp_link) {
                                 window.open(result.whatsapp_link);
                             }
@@ -1395,6 +1449,10 @@ $(document).ready(function() {
                                 pos_print(result.receipt);
                             }
                         } else {
+                            if (result.bc_submission_completed) {
+                                bcForgetSaleSubmission(form);
+                                reset_pos_form();
+                            }
                             if (
                                 result.integration === 'business_central'
                             ) {
@@ -1444,6 +1502,7 @@ $(document).ready(function() {
                         }
                         enable_pos_form_actions();
                     },
+                });
                 });
             }
             return false;
@@ -1732,9 +1791,17 @@ $(document).ready(function() {
         }
 
         if (sell_form.valid()) {
-            window.onbeforeunload = null;
-            $(this).attr('disabled', true);
-            sell_form.submit();
+            var button = $(this).attr('disabled', true);
+            var preparation = sell_form.find('[name="status"]').val() === 'final'
+                ? bcPrepareSaleSubmission(sell_form) : Promise.resolve(true);
+            preparation.then(function(ready) {
+                if (!ready) {
+                    button.attr('disabled', false);
+                    return;
+                }
+                window.onbeforeunload = null;
+                sell_form.submit();
+            });
         }
     });
 
@@ -2361,6 +2428,10 @@ function pos_product_row(variation_id = null, purchase_line_id = null, weighing_
                         $('table#pos_table tbody').prepend(result.html_content);
                     } else {
                         $('table#pos_table tbody').append(result.html_content);
+                    }
+                    var saleForm = $('table#pos_table').closest('form');
+                    if (saleForm.find('.bc-submission-token').length) {
+                        bcPrepareSaleSubmission(saleForm);
                     }
                     //increment row count
                     $('input#product_row_count').val(parseInt(product_row) + 1);

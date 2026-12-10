@@ -10,6 +10,7 @@ use App\BusinessLocation;
 use App\Contact;
 use App\Exceptions\BusinessCentralConfigurationException;
 use App\Exceptions\BusinessCentralResponseException;
+use App\Exceptions\BusinessCentralSaleReconciliationRequired;
 use App\Product;
 use App\ProductUnitConversion;
 use App\PurchaseLine;
@@ -294,9 +295,30 @@ class BusinessCentralSyncService
             }
 
             $result['invoice_payments_unresolved'] = count($this->invoicePaymentWarnings);
-            $warningMessage = $this->invoicePaymentWarnings
-                ? count($this->invoicePaymentWarnings).' invoice balance(s) unresolved: '.implode(' ', array_slice($this->invoicePaymentWarnings, 0, 3))
-                : null;
+            $warnings = [];
+            if ($this->invoicePaymentWarnings) {
+                $warnings[] = count($this->invoicePaymentWarnings).' invoice balance(s) unresolved: '.implode(' ', array_slice($this->invoicePaymentWarnings, 0, 3));
+            }
+            if (BusinessCentralSaleSubmission::available()) {
+                $businessId = (int) $this->settings->business_central_business_id;
+                $heldSales = BusinessCentralMapping::where('business_id', $businessId)
+                    ->where('entity_type', 'sale')
+                    ->where(function ($query) {
+                        $query->where('status', 'held')
+                            ->orWhere(fn ($posting) => $posting->where('status', 'posting')->where('updated_at', '<', now()->subMinutes(5)));
+                    })->count();
+                $heldSubmissions = DB::table('bc_sale_submission_guards')
+                    ->where('business_id', $businessId)
+                    ->where(function ($query) {
+                        $query->where('status', 'held')
+                            ->orWhere(fn ($processing) => $processing->where('status', 'processing')->where('updated_at', '<', now()->subMinutes(5)));
+                    })->count();
+                $result['sales_requiring_reconciliation'] = $heldSales + $heldSubmissions;
+                if ($result['sales_requiring_reconciliation'] > 0) {
+                    $warnings[] = $result['sales_requiring_reconciliation'].' sale posting(s) require Business Central reconciliation. Do not retry them.';
+                }
+            }
+            $warningMessage = $warnings ? implode(' ', $warnings) : null;
             $this->settings->update([
                 'business_central_last_sync_at' => now(),
                 'business_central_last_error' => $warningMessage,
@@ -422,8 +444,21 @@ class BusinessCentralSyncService
         $businessId = (int) $this->settings->business_central_business_id;
         $count = 0;
         $client = $this->client();
+        $enrollPosSales = $this->settings->business_central_pos_balance_sync_enabled
+            ?? config('services.business_central_pos_balance_sync', false);
         $transactions = Transaction::where('business_id', $businessId)
-            ->where('type', 'sell')->where('status', 'final')->where('is_direct_sale', true)
+            ->where('type', 'sell')->where('status', 'final')
+            ->where(function ($query) use ($enrollPosSales) {
+                $query->where('is_direct_sale', true)
+                    ->orWhere(function ($pos) use ($enrollPosSales) {
+                        $pos->where('is_direct_sale', false)
+                            ->where('is_suspend', false)
+                            ->where(function ($balance) use ($enrollPosSales) {
+                                $balance->whereNotNull('bc_invoice_payment_synced_at')
+                                    ->when($enrollPosSales, fn ($query) => $query->orWhereIn('payment_status', ['due', 'partial']));
+                            });
+                    });
+            })
             ->where(fn ($query) => $query->whereNull('sub_type')->orWhere('sub_type', '!=', 'subscription_invoice'))
             ->whereIn('id', BusinessCentralMapping::where('business_id', $businessId)
                 ->where('entity_type', 'sale')->where('status', 'synced')->select('local_id'))
@@ -443,7 +478,7 @@ class BusinessCentralSyncService
                 $message = 'Invoice settlement unresolved: no BC customer ledger invoice was found for '
                     .$mapping->bc_number.' (POS '.$transaction->invoice_no.'). Check the BC company and historical invoice mapping; the invoice was not reposted.';
                 $mapping->update(['last_error' => $message]);
-                if ($transaction->bc_invoice_payment_synced_at === null && $transaction->payment_status !== 'due') {
+                if ($transaction->is_direct_sale && $transaction->bc_invoice_payment_synced_at === null && $transaction->payment_status !== 'due') {
                     $transaction->update(['payment_status' => 'due']);
                 }
                 $this->invoicePaymentWarnings[] = $message;
@@ -502,7 +537,40 @@ class BusinessCentralSyncService
             return false;
         }
 
+        $guarded = BusinessCentralSaleSubmission::available();
+        $postingKey = null;
+        if ($guarded) {
+            if (! $this->client()->hasSalesCodeunit()) {
+                throw new RuntimeException('Safe Business Central sale posting requires the updated BreMac POS sales codeunit.');
+            }
+            $postingKey = $transaction->bc_posting_key
+                ?: BusinessCentralSaleSubmission::existingSaleKey((int) $transaction->business_id, (int) $transaction->id);
+            $submission = BusinessCentralSaleSubmission::current();
+            if (DB::transactionLevel() > 0 && (! $submission || $submission->postingKey !== $postingKey)) {
+                throw new RuntimeException('The Business Central sale was not reserved before the POS transaction began.');
+            }
+        }
+
         $mapping = $this->mapping('sale', $transaction->id);
+        if ($guarded) {
+            $mapping->refresh();
+        }
+        $previousStatus = $mapping->status;
+        if ($guarded) {
+            if (in_array($previousStatus, ['posting', 'held'], true)) {
+                throw new BusinessCentralSaleReconciliationRequired(
+                    'This sale is being posted or requires Business Central reconciliation. Do not retry it. Reference: '.$postingKey
+                );
+            }
+            $claimed = BusinessCentralMapping::whereKey($mapping->id)
+                ->where('status', $previousStatus)
+                ->update(['status' => 'posting', 'updated_at' => now()]);
+            if ($claimed !== 1) {
+                throw new RuntimeException('This sale is already being posted. Do not retry it.');
+            }
+            $mapping->refresh();
+        }
+        $remoteStarted = false;
         try {
             $usePlan = $mapping->payment_plan !== null
                 && $this->settings->business_central_mpesa_auto_post_enabled
@@ -522,11 +590,16 @@ class BusinessCentralSyncService
                     break;
                 }
             }
-            if ($mapping->status === 'synced' || (! empty($mapping->bc_id) && $mapping->last_synced_at !== null)) {
+            if (($guarded ? $previousStatus : $mapping->status) === 'synced'
+                || (! empty($mapping->bc_id) && $mapping->last_synced_at !== null)) {
                 if ($mapping->payment_plan === null && $this->hasPaymentChange($payments)) {
                     $mapping->update(['payment_plan' => [
                         'signature' => $this->paymentPlanSignature($transaction), 'payments' => $payments,
                     ]]);
+                }
+                if ($guarded && $payments !== []) {
+                    $remoteStarted = true;
+                    BusinessCentralSaleSubmission::current()?->markRemoteStarted();
                 }
                 $this->applyPosPayments($payments, $mapping);
                 if ($mapping->status !== 'synced') {
@@ -657,8 +730,19 @@ class BusinessCentralSyncService
                         $salePayload['expectedTotalIncludingVat'] = (float) $transaction->final_total;
                         $salePayload['documentCurrencyCode'] = $vatRounding->settings['currencyCode'];
                     }
-                    $posted = $client->postSale($salePayload, $branchRouting);
+                    if ($guarded) {
+                        $salePayload['postingKey'] = $postingKey;
+                        $remoteStarted = true;
+                        BusinessCentralSaleSubmission::current()?->markRemoteStarted();
+                    }
+                    $posted = $client->postSale($salePayload, $branchRouting, $guarded);
+                    if ($guarded && (empty($posted['id']) || empty($posted['number']))) {
+                        throw new RuntimeException('Business Central did not return a posted invoice identity. Reconcile this sale before retrying.');
+                    }
                 } catch (ConnectionException $connectionError) {
+                    if ($guarded) {
+                        throw $connectionError;
+                    }
                     // BC keeps processing when the HTTP connection times out;
                     // treat the posting as done when the invoice exists so a
                     // slow posting never cancels an actually posted sale.
@@ -674,7 +758,7 @@ class BusinessCentralSyncService
                 $mapping->update([
                     'bc_id' => $posted['id'] ?? null,
                     'bc_number' => $posted['number'] ?? null,
-                    'status' => 'synced',
+                    'status' => $guarded ? 'posting' : 'synced',
                     'last_error' => null,
                     'last_synced_at' => now(),
                 ]);
@@ -684,6 +768,9 @@ class BusinessCentralSyncService
                     ]]);
                 }
                 $this->applyPosPayments($payments, $mapping);
+                if ($guarded) {
+                    $mapping->update(['status' => 'synced', 'last_error' => null]);
+                }
                 $this->reportSalePostStatus([
                     'state' => 'done',
                     'step' => 'Posted as '.($posted['number'] ?? 'a Business Central invoice'),
@@ -760,7 +847,7 @@ class BusinessCentralSyncService
 
             return true;
         } catch (Throwable $e) {
-            if (! empty($mapping->bc_id) && $mapping->last_synced_at === null) {
+            if (! $guarded && ! empty($mapping->bc_id) && $mapping->last_synced_at === null) {
                 try {
                     if ($this->client()->delete('salesInvoices('.rawurlencode($mapping->bc_id).')')) {
                         $mapping->bc_id = null;
@@ -774,12 +861,22 @@ class BusinessCentralSyncService
                     ]);
                 }
             }
-            $mapping->update(['status' => 'failed', 'last_error' => mb_substr($e->getMessage(), 0, 65535)]);
+            $mapping->update([
+                'status' => $guarded && $remoteStarted ? 'held' : 'failed',
+                'last_error' => mb_substr($e->getMessage(), 0, 65535),
+            ]);
             $this->recordFailure($e);
             $this->reportSalePostStatus([
                 'state' => 'failed',
                 'step' => $e->getMessage(),
             ]);
+            if ($guarded && $remoteStarted) {
+                throw new BusinessCentralSaleReconciliationRequired(
+                    'The Business Central outcome requires reconciliation. Do not retry this sale. Reference: '.$postingKey,
+                    0,
+                    $e
+                );
+            }
             throw $e;
         }
     }
@@ -995,7 +1092,14 @@ class BusinessCentralSyncService
             $manualReceipt = $allocated > 0 && $retainExcess && $payment['mode'] === 'mpesa'
                 && (! empty($payment['payment']['mpesa_payment_id']) || ! empty($payment['payment']['mpesa_receipt_number']))
                 && \App\MpesaPayment::where('business_id', $transaction->business_id)
-                    ->where('pos_location_id', $transaction->location_id)
+                    ->where(function ($query) use ($transaction) {
+                        $query->where('pos_location_id', $transaction->location_id);
+                        if (\Illuminate\Support\Facades\Schema::hasColumn('mpesa_payments', 'c2b_shared')) {
+                            $query->orWhere(function ($query) {
+                                $query->where('c2b_shared', true)->whereNull('pos_location_id');
+                            });
+                        }
+                    })
                     ->whereNotNull('c2b_receipt_id')->where('payment_type', 'sell')->where('transaction_status', 'paid')
                     ->where(function ($query) {
                         $query->whereNull('checkout_request_id')->orWhere('checkout_request_id', '');
@@ -1864,7 +1968,8 @@ class BusinessCentralSyncService
                         + (float) ($row['remainingQuantity'] ?? $row['inventory'] ?? 0);
                 }
 
-                DB::transaction(function () use ($inventoryByItem, $businessId, $creatorId, $locationMapping, &$count) {
+                $locationCount = DB::transaction(function () use ($inventoryByItem, $businessId, $creatorId, $locationMapping) {
+                    $locationCount = 0;
                     $reserved = DB::table('transaction_sell_lines as lines')
                         ->join('transactions as sales', 'sales.id', '=', 'lines.transaction_id')
                         ->where('sales.business_id', $businessId)
@@ -1917,10 +2022,13 @@ class BusinessCentralSyncService
                             $creatorId
                         );
                         if ($hasInventoryRow) {
-                            $count++;
+                            $locationCount++;
                         }
                     }
-                });
+
+                    return $locationCount;
+                }, 3);
+                $count += $locationCount;
                 $locationMapping->update([
                     'last_inventory_sync_at' => now(),
                     'last_error' => null,

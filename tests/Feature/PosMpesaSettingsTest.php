@@ -73,6 +73,204 @@ class PosMpesaSettingsTest extends TestCase
         $this->assertSame(1, MpesaPayment::whereNotNull('c2b_receipt_id')->count());
     }
 
+    public function test_pos_stk_callbacks_store_safaricom_names_with_the_matching_receipt_when_supplied(): void
+    {
+        [$business, $user] = $this->fixture();
+        foreach ([MpesaController::class, \App\Http\Controllers\MpesaCallbackController::class] as $index => $controller) {
+            $payment = MpesaPayment::create([
+                'business_id' => $business->id, 'user_id' => $user->id,
+                'phone_number' => '254712345678', 'amount' => 15,
+                'account_reference' => 'STK-NAME-'.$index, 'payment_type' => 'sell',
+                'merchant_request_id' => 'merchant-'.$index, 'checkout_request_id' => 'checkout-'.$index,
+                'transaction_status' => 'pending',
+            ]);
+            $callback = function (array $additionalItems, string $receipt = 'TESTRECEIPT') use ($controller, $index) {
+                $body = ['Body' => ['stkCallback' => [
+                    'MerchantRequestID' => 'merchant-'.$index, 'CheckoutRequestID' => 'checkout-'.$index,
+                    'ResultCode' => 0, 'ResultDesc' => 'Success',
+                    'CallbackMetadata' => ['Item' => array_merge([
+                        ['Name' => 'Amount', 'Value' => 15],
+                        ['Name' => 'PhoneNumber', 'Value' => '254712345678'],
+                        ['Name' => 'MpesaReceiptNumber', 'Value' => $receipt],
+                    ], $additionalItems)],
+                ]]];
+                $request = \Illuminate\Http\Request::create(
+                    '/test-mpesa-callback', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode($body)
+                );
+
+                return app($controller)->handleCallback($request);
+            };
+            $this->assertSame(200, $callback([])->getStatusCode());
+            $this->assertNull($payment->fresh()->payer_name);
+            $this->assertSame('TESTRECEIPT', $payment->fresh()->mpesa_receipt_number);
+            $name = [
+                ['Name' => 'FirstName', 'Value' => '  Jane '],
+                ['Name' => 'MiddleName', 'Value' => 'A'],
+                ['Name' => 'LastName', 'Value' => 'Doe'],
+            ];
+            $this->assertSame(200, $callback($name)->getStatusCode());
+            $this->assertSame('Jane A Doe', $payment->fresh()->payer_name);
+            $this->assertSame(200, $callback([])->getStatusCode());
+            $this->assertSame('Jane A Doe', $payment->fresh()->payer_name);
+            $callback([['Name' => 'FirstName', 'Value' => 'Other']], 'WRONGRECEIPT');
+            $this->assertSame('Jane A Doe', $payment->fresh()->payer_name);
+            $this->assertSame('TESTRECEIPT', $payment->fresh()->mpesa_receipt_number);
+        }
+    }
+
+    public function test_later_c2b_confirmation_fills_missing_stk_payer_name_without_creating_a_second_receipt(): void
+    {
+        [$business, $user, $first] = $this->fixture();
+        DB::table('business_locations')->where('id', $first)->update(['pos_mpesa_c2b_shortcode' => '5426425']);
+        $payment = MpesaPayment::create([
+            'business_id' => $business->id, 'user_id' => $user->id, 'pos_location_id' => $first,
+            'phone_number' => '254712345678', 'amount' => 150, 'payment_type' => 'sell',
+            'account_reference' => 'STK-C2B-MATCH', 'mpesa_receipt_number' => 'STKMATCH01',
+            'transaction_status' => 'paid',
+        ]);
+        $data = [
+            'TransID' => 'STKMATCH01', 'TransAmount' => '151.00', 'BusinessShortCode' => '5426425',
+            'TransTime' => '20261207065000', 'MSISDN' => '254712345678',
+            'FirstName' => 'Jane', 'LastName' => 'Doe',
+        ];
+        $url = \Illuminate\Support\Facades\URL::signedRoute('pos.mpesa.c2b.confirmation', ['location' => $first]);
+        $this->postJson($url, $data)->assertUnprocessable();
+        $this->assertNull($payment->fresh()->payer_name);
+        $data['TransAmount'] = '150.00';
+        $this->postJson($url, $data)->assertOk();
+        $this->assertSame('Jane Doe', $payment->fresh()->payer_name);
+        $this->assertNull($payment->fresh()->c2b_receipt_id);
+        $this->assertSame(1, MpesaPayment::where('mpesa_receipt_number', 'STKMATCH01')->count());
+    }
+
+    public function test_shared_paybill_receipts_are_visible_to_authorized_branches_until_claimed(): void
+    {
+        [$business, $user, $first, $second] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('sell.create'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$second));
+        DB::table('business_locations')->where('id', $first)->update([
+            'pos_mpesa_c2b_shortcode' => '600123', 'pos_c2b_registered_shared' => true,
+        ]);
+        $data = [
+            'TransID' => 'SHARED0001', 'TransAmount' => '15.00', 'BusinessShortCode' => '600123',
+            'TransTime' => '20261207065000', 'MSISDN' => '2547 ***** 126',
+        ];
+        $url = \Illuminate\Support\Facades\URL::signedRoute('pos.c2b.confirmation', ['location' => $first]);
+        $this->postJson($url, $data)->assertOk();
+        $receipt = MpesaPayment::where('mpesa_receipt_number', 'SHARED0001')->firstOrFail();
+        $this->assertNull($receipt->pos_location_id);
+        $this->assertTrue((bool) $receipt->c2b_shared);
+        Route::middleware('web')->get('/test-shared-c2b-receipts', [\App\Http\Controllers\PosMpesaC2bController::class, 'receipts']);
+        $this->actingAs($user);
+        $this->getJson('http://localhost/test-shared-c2b-receipts?location_id='.$first)->assertJsonCount(1, 'receipts');
+        $this->getJson('http://localhost/test-shared-c2b-receipts?location_id='.$second)->assertJsonCount(1, 'receipts');
+        $receipt->update(['pos_location_id' => $second]);
+        $this->getJson('http://localhost/test-shared-c2b-receipts?location_id='.$first)->assertJsonCount(0, 'receipts');
+        $this->postJson($url, $data)->assertOk();
+        $this->assertSame(1, MpesaPayment::where('mpesa_receipt_number', 'SHARED0001')->count());
+    }
+
+    public function test_successful_stk_callback_saves_the_supplied_name_with_its_receipt(): void
+    {
+        [$business, $user] = $this->fixture();
+        foreach ([MpesaController::class, \App\Http\Controllers\MpesaCallbackController::class] as $index => $controller) {
+            $payment = MpesaPayment::create([
+                'business_id' => $business->id, 'user_id' => $user->id,
+                'phone_number' => '254712345678', 'amount' => 15,
+                'account_reference' => 'STK-FIRST-'.$index, 'payment_type' => 'sell',
+                'merchant_request_id' => 'merchant-first-'.$index,
+                'checkout_request_id' => 'checkout-first-'.$index, 'transaction_status' => 'pending',
+            ]);
+            $body = ['Body' => ['stkCallback' => [
+                'MerchantRequestID' => 'merchant-first-'.$index, 'CheckoutRequestID' => 'checkout-first-'.$index,
+                'ResultCode' => 0, 'ResultDesc' => 'Success', 'CallbackMetadata' => ['Item' => [
+                    ['Name' => 'Amount', 'Value' => 15],
+                    ['Name' => 'PhoneNumber', 'Value' => '254712345678'],
+                    ['Name' => 'MpesaReceiptNumber', 'Value' => 'FIRSTRECEIPT'.$index],
+                    ['Name' => 'FirstName', 'Value' => 'Jane'],
+                    ['Name' => 'LastName', 'Value' => 'Doe'],
+                ]],
+            ]]];
+            $request = \Illuminate\Http\Request::create(
+                '/test-mpesa-callback', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode($body)
+            );
+            if ($controller === MpesaController::class) {
+                $mismatchedBody = $body;
+                $mismatchedBody['Body']['stkCallback']['MerchantRequestID'] = 'wrong-merchant';
+                $mismatchedRequest = \Illuminate\Http\Request::create(
+                    '/test-mpesa-callback', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode($mismatchedBody)
+                );
+                $this->assertSame(409, app($controller)->handleCallback($mismatchedRequest)->getStatusCode());
+                $this->assertSame('pending', $payment->fresh()->transaction_status);
+                $this->assertNull($payment->fresh()->payer_name);
+            }
+            $this->assertSame(200, app($controller)->handleCallback($request)->getStatusCode());
+            $this->assertSame('paid', $payment->fresh()->transaction_status);
+            $this->assertSame('Jane Doe', $payment->fresh()->payer_name);
+            $this->assertSame('FIRSTRECEIPT'.$index, $payment->fresh()->mpesa_receipt_number);
+        }
+    }
+
+    public function test_invalid_or_missing_stk_names_do_not_prevent_payment_confirmation(): void
+    {
+        [$business, $user] = $this->fixture();
+        foreach ([
+            [['Name' => 'FirstName', 'Value' => str_repeat('x', 256)]],
+            [['Name' => 'FirstName', 'Value' => ['invalid']]],
+        ] as $index => $names) {
+            $payment = MpesaPayment::create([
+                'business_id' => $business->id, 'user_id' => $user->id,
+                'phone_number' => '254712345678', 'amount' => 15,
+                'account_reference' => 'STK-INVALID-'.$index, 'payment_type' => 'sell',
+                'merchant_request_id' => 'merchant-invalid-'.$index,
+                'checkout_request_id' => 'checkout-invalid-'.$index, 'transaction_status' => 'pending',
+            ]);
+            $body = ['Body' => ['stkCallback' => [
+                'MerchantRequestID' => 'merchant-invalid-'.$index, 'CheckoutRequestID' => 'checkout-invalid-'.$index,
+                'ResultCode' => 0, 'ResultDesc' => 'Success', 'CallbackMetadata' => ['Item' => array_merge([
+                    ['Name' => 'Amount', 'Value' => 15],
+                    ['Name' => 'PhoneNumber', 'Value' => '254712345678'],
+                    ['Name' => 'MpesaReceiptNumber', 'Value' => 'INVALIDNAME'.$index],
+                ], $names)],
+            ]]];
+            $request = \Illuminate\Http\Request::create(
+                '/test-mpesa-callback', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode($body)
+            );
+            $this->assertSame(200, app(\App\Http\Controllers\MpesaCallbackController::class)->handleCallback($request)->getStatusCode());
+            $this->assertSame('paid', $payment->fresh()->transaction_status);
+            $this->assertNull($payment->fresh()->payer_name);
+        }
+    }
+
+    public function test_retrying_a_pos_stk_prompt_does_not_reuse_an_old_payer_name(): void
+    {
+        [$business, $user, $first] = $this->fixture();
+        $payment = MpesaPayment::create([
+            'business_id' => $business->id, 'user_id' => $user->id, 'phone_number' => '254712345678',
+            'amount' => 15, 'account_reference' => 'STK-RETRY', 'payment_type' => 'sell',
+            'transaction_status' => 'failed', 'payer_name' => 'Old Name',
+        ]);
+        config([
+            'mpesa.consumer_key' => 'key', 'mpesa.consumer_secret' => 'secret', 'mpesa.shortcode' => '999999',
+            'mpesa.passkey' => 'passkey', 'mpesa.callback' => 'https://pos.test/mpesa/callback',
+            'mpesa.shortcode_type' => 'paybill',
+        ]);
+        Http::fake([
+            'https://api.safaricom.co.ke/oauth/*' => Http::response(['access_token' => 'token']),
+            'https://api.safaricom.co.ke/mpesa/stkpush/v1/processrequest' => Http::response([
+                'ResponseCode' => '0', 'MerchantRequestID' => 'retry-merchant', 'CheckoutRequestID' => 'retry-checkout',
+            ]),
+        ]);
+        Route::middleware('web')->post('/test-stk-name-retry', [MpesaController::class, 'initiatePayment']);
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id, 'user.id' => $user->id])
+            ->postJson('http://localhost/test-stk-name-retry', [
+                'payment_type' => 'sell', 'phone' => '0712345678', 'amount' => 15, 'location_id' => $first,
+            ])->assertOk()->assertJson(['payment_id' => $payment->id]);
+        $this->assertNull($payment->fresh()->payer_name);
+        $this->assertSame('pending', $payment->fresh()->transaction_status);
+    }
+
     public function test_cashier_only_finds_unused_direct_receipts_for_an_authorized_branch(): void
     {
         [$business, $user, $first, $second] = $this->fixture();
@@ -108,29 +306,59 @@ class PosMpesaSettingsTest extends TestCase
         [$business, $user, $first] = $this->fixture();
         $user->givePermissionTo(Permission::findOrCreate('business_settings.access'));
         $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
-        DB::table('business_locations')->where('id', $first)->update(['pos_mpesa_store_number' => '5426425']);
-        config(['mpesa.consumer_key' => 'c2b-key', 'mpesa.consumer_secret' => 'c2b-secret']);
+        DB::table('business_locations')->where('id', $first)->update([
+            'pos_mpesa_store_number' => '5426000', 'pos_c2b_till_number' => '5426425',
+            'pos_c2b_paybill_number' => '600123', 'pos_c2b_paybill_shared' => true,
+        ]);
+        config(['mpesa.consumer_key' => 'c2b-key', 'mpesa.consumer_secret' => 'c2b-secret', 'mpesa.shortcode_type' => 'till']);
         \Illuminate\Support\Facades\URL::forceScheme('https');
         Route::middleware('web')->post('/test-c2b-register/{location}', [\App\Http\Controllers\PosMpesaC2bController::class, 'register']);
         Http::fake([
             'https://api.safaricom.co.ke/oauth/*' => Http::response(['access_token' => 'test-token']),
             'https://api.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::response(['ResponseCode' => '0']),
         ]);
-        $this->actingAs($user)->postJson('https://localhost/test-c2b-register/'.$first)->assertOk();
+        $input = ['type' => 'till', 'number' => '5426425', 'shared' => false];
+        $this->actingAs($user)->postJson('https://localhost/test-c2b-register/'.$first, $input)->assertOk();
         Http::assertSent(fn ($request) => str_contains($request->url(), '/registerurl')
             && $request['ShortCode'] === '5426425'
             && str_starts_with($request['ConfirmationURL'], 'https://')
             && str_contains($request['ConfirmationURL'], 'signature=')
             && str_contains($request['ValidationURL'], '/validation'));
         $this->assertDatabaseHas('business_locations', ['id' => $first, 'pos_mpesa_c2b_shortcode' => '5426425']);
+        config(['mpesa.shortcode_type' => 'paybill']);
+        $this->postJson('https://localhost/test-c2b-register/'.$first, $input)->assertUnprocessable();
+        $input = ['type' => 'paybill', 'number' => '600123', 'shared' => true];
+        $this->postJson('https://localhost/test-c2b-register/'.$first, $input)->assertOk();
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/registerurl')
+            && $request['ShortCode'] === '600123' && $request['ResponseType'] === 'Completed'
+            && ! str_contains($request['ConfirmationURL'], '/mpesa/'));
+        $this->assertDatabaseHas('business_locations', [
+            'id' => $first, 'pos_mpesa_c2b_shortcode' => '600123', 'pos_c2b_registered_shared' => 1,
+        ]);
         Http::swap(new \Illuminate\Http\Client\Factory());
         Http::fake([
             'https://api.safaricom.co.ke/oauth/*' => Http::response(['access_token' => 'test-token']),
             'https://api.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::response(['errorMessage' => 'C2B not enabled'], 403),
         ]);
-        $this->postJson('https://localhost/test-c2b-register/'.$first)
+        $this->postJson('https://localhost/test-c2b-register/'.$first, $input)
             ->assertUnprocessable()->assertJsonValidationErrors('c2b');
         \Illuminate\Support\Facades\URL::forceScheme(null);
+    }
+
+    public function test_pos_settings_use_the_default_shortcode_type_when_no_credentials_are_saved(): void
+    {
+        [$business] = $this->fixture();
+        foreach (['till' => 'Till', 'paybill' => 'PayBill'] as $type => $label) {
+            config(['mpesa.shortcode_type' => $type]);
+            $modal = view('business.partials.pos_mpesa_settings_modal', [
+                'pos_mpesa_settings' => null,
+                'pos_mpesa_locations' => \App\BusinessLocation::where('business_id', $business->id)->get(),
+                'errors' => new \Illuminate\Support\ViewErrorBag(),
+            ])->render();
+
+            $this->assertMatchesRegularExpression('/<option[^>]*value="'.$type.'"[^>]*selected/', $modal);
+            $this->assertStringContainsString('Direct payments use the default '.$label, $modal);
+        }
     }
 
     public function test_credentials_and_branch_mappings_are_private_validated_and_business_scoped(): void
@@ -150,6 +378,9 @@ class PosMpesaSettingsTest extends TestCase
             'consumer_key' => 'pos-key', 'consumer_secret' => 'pos-secret', 'shortcode' => '174379',
             'shortcode_type' => 'till', 'passkey' => 'pos-passkey', 'callback_url' => 'https://pos.test/mpesa/callback',
             'store_numbers' => [$first => '5426425', $second => '5426426'],
+            'c2b_paybill_numbers' => [$first => '600123', $second => '600124'],
+            'c2b_till_numbers' => [$first => '5426000', $second => '5426001'],
+            'c2b_shared' => [$first => 1, $second => 0],
         ];
         $this->post('http://localhost/test-pos-mpesa-settings', $data)->assertSessionHas('status.success', 1);
         $settings = BusinessPosMpesaSetting::where('business_id', $business->id)->firstOrFail();
@@ -159,6 +390,10 @@ class PosMpesaSettingsTest extends TestCase
         $this->assertStringNotContainsString('pos-passkey', $raw->passkey);
         $this->assertArrayNotHasKey('consumer_secret', $settings->toArray());
         $this->assertDatabaseHas('business_locations', ['id' => $first, 'pos_mpesa_store_number' => '5426425']);
+        $this->assertDatabaseHas('business_locations', [
+            'id' => $first, 'pos_c2b_paybill_number' => '600123', 'pos_c2b_till_number' => '5426000',
+            'pos_c2b_paybill_shared' => 1,
+        ]);
         $modal = view('business.partials.pos_mpesa_settings_modal', [
             'pos_mpesa_settings' => $settings,
             'pos_mpesa_locations' => \App\BusinessLocation::where('business_id', $business->id)->get(),
@@ -174,10 +409,19 @@ class PosMpesaSettingsTest extends TestCase
         $this->assertDatabaseHas('business_locations', ['id' => $foreign, 'pos_mpesa_store_number' => null]);
         $this->assertDatabaseMissing('business_pos_mpesa_settings', ['business_id' => $otherBusiness->id]);
         $data['store_numbers'] = [$first => '5426427'];
+        $data['shortcode_type'] = 'paybill';
         unset($data['consumer_key'], $data['consumer_secret'], $data['passkey']);
         $this->post('http://localhost/test-pos-mpesa-settings', $data)->assertSessionHas('status.success', 1);
         $this->assertSame('pos-secret', $settings->fresh()->consumer_secret);
         $this->assertDatabaseHas('business_locations', ['id' => $first, 'pos_mpesa_store_number' => '5426427']);
+        $this->assertDatabaseHas('business_locations', [
+            'id' => $first, 'pos_c2b_paybill_number' => '600123', 'pos_c2b_till_number' => '5426000',
+        ]);
+        $tampered = $data;
+        $tampered['c2b_paybill_numbers'] = [$foreign => '600999'];
+        $this->post('http://localhost/test-pos-mpesa-settings', $tampered)
+            ->assertSessionHasErrors('c2b', null, 'posMpesa');
+        $this->assertDatabaseHas('business_locations', ['id' => $foreign, 'pos_c2b_paybill_number' => null]);
 
         $data['clear_credentials'] = 1;
         $this->post('http://localhost/test-pos-mpesa-settings', $data)->assertSessionHas('status.success', 1);
@@ -301,6 +545,89 @@ class PosMpesaSettingsTest extends TestCase
         $this->postJson('http://localhost/test-pos-mpesa-after-clear', $input)->assertOk()->assertJson(['checkout_request_id' => 'checkout-4']);
         $this->assertDatabaseHas('mpesa_payments', ['checkout_request_id' => 'checkout-2', 'pos_location_id' => $first]);
         $this->assertDatabaseHas('mpesa_payments', ['checkout_request_id' => 'checkout-4', 'pos_location_id' => null]);
+    }
+
+    public function test_paybill_child_prompts_use_the_branch_and_parent_credentials(): void
+    {
+        [$business, $user, $first, $second] = $this->fixture();
+        [, , $foreign] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('business_settings.access'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$second));
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id, 'user.id' => $user->id]);
+        Route::middleware('web')->post('/test-child-settings', [\App\Http\Controllers\PosMpesaSettingsController::class, 'update']);
+        Route::middleware('web')->post('/test-child-push', [MpesaController::class, 'initiatePayment']);
+        Route::middleware('web')->post('/test-child-mobile', [\App\Http\Controllers\Api\Mobile\MpesaController::class, 'stkPush']);
+        $settings = [
+            'enabled' => 1, 'shortcode_type' => 'paybill', 'use_child_paybills' => 1,
+            'consumer_key' => 'pos-key', 'consumer_secret' => 'pos-secret',
+            'shortcode' => '174379', 'passkey' => 'pos-passkey', 'callback_url' => 'https://pos.test/mpesa/callback',
+            'child_paybills' => [$first => '600123', $second => ''],
+        ];
+        $this->post('http://localhost/test-child-settings', $settings)->assertSessionHas('status.success', 1);
+        $this->assertDatabaseHas('business_locations', ['id' => $first, 'pos_mpesa_child_paybill' => '600123']);
+        $this->assertTrue(BusinessPosMpesaSetting::where('business_id', $business->id)->firstOrFail()->use_child_paybills);
+
+        $invalid = $settings;
+        $invalid['child_paybills'] = [$first => 'bad'];
+        $this->post('http://localhost/test-child-settings', $invalid)->assertSessionHasErrors('child_paybills.'.$first, null, 'posMpesa');
+        $invalid['child_paybills'] = [$foreign => '600999'];
+        $this->post('http://localhost/test-child-settings', $invalid)->assertSessionHasErrors('child_paybills', null, 'posMpesa');
+        $this->assertDatabaseHas('business_locations', ['id' => $foreign, 'pos_mpesa_child_paybill' => null]);
+
+        config(['mpesa.consumer_key' => 'env-key', 'mpesa.consumer_secret' => 'env-secret', 'mpesa.shortcode' => '999999',
+            'mpesa.passkey' => 'env-passkey', 'mpesa.callback' => 'https://env.test/callback', 'mpesa.shortcode_type' => 'paybill', 'mpesa.store_number' => null]);
+        Http::fake([
+            'https://api.safaricom.co.ke/oauth/*' => Http::response(['access_token' => 'token']),
+            'https://api.safaricom.co.ke/mpesa/stkpush/v1/processrequest' => Http::sequence()
+                ->push(['ResponseCode' => '0', 'CheckoutRequestID' => 'child-first'])
+                ->push(['ResponseCode' => '0', 'CheckoutRequestID' => 'child-second'])
+                ->push(['ResponseCode' => '0', 'CheckoutRequestID' => 'parent-only'])
+                ->push(['ResponseCode' => '0', 'CheckoutRequestID' => 'env-only'])
+                ->push(['ResponseCode' => '0', 'CheckoutRequestID' => 'till-store']),
+            'https://api.safaricom.co.ke/mpesa/stkpushquery/v1/query' => Http::response(['ResultCode' => '4999', 'ResultDesc' => 'Pending']),
+        ]);
+        $input = ['payment_type' => 'sell', 'phone' => '0712345678', 'amount' => 100, 'location_id' => $second];
+        $this->postJson('http://localhost/test-child-push', $input)->assertStatus(422)
+            ->assertJson(['message' => __('payment.pos_mpesa_child_paybill_required')]);
+        Http::assertNothingSent();
+        $settings['child_paybills'][$second] = '600124';
+        $this->post('http://localhost/test-child-settings', $settings)->assertSessionHas('status.success', 1);
+        $input['location_id'] = $first;
+        $this->postJson('http://localhost/test-child-push', $input)->assertOk()->assertJson(['checkout_request_id' => 'child-first']);
+        $input['location_id'] = $second;
+        $this->postJson('http://localhost/test-child-mobile', $input)->assertOk()->assertJsonPath('data.checkout_request_id', 'child-second');
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/stkpush/v1/') &&
+            $request['BusinessShortCode'] === '174379' && $request['PartyB'] === '600123' &&
+            $request['Password'] === base64_encode('174379pos-passkey'.$request['Timestamp']) &&
+            $request['TransactionType'] === 'CustomerPayBillOnline');
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/stkpush/v1/') &&
+            $request['BusinessShortCode'] === '174379' && $request['PartyB'] === '600124');
+        $payment = MpesaPayment::where('checkout_request_id', 'child-first')->firstOrFail();
+        $this->assertSame('600123', $payment->pos_credentials['store_number']);
+        $this->assertSame($first, (int) $payment->pos_location_id);
+
+        $settings['use_child_paybills'] = 0;
+        $this->post('http://localhost/test-child-settings', $settings)->assertSessionHas('status.success', 1);
+        $input['location_id'] = $first;
+        $this->postJson('http://localhost/test-child-push', $input)->assertOk()->assertJson(['checkout_request_id' => 'parent-only']);
+        $settings['enabled'] = 0;
+        $settings['use_child_paybills'] = 1;
+        $this->post('http://localhost/test-child-settings', $settings)->assertSessionHas('status.success', 1);
+        Route::middleware('web')->post('/test-child-env-push', [MpesaController::class, 'initiatePayment']);
+        $this->postJson('http://localhost/test-child-env-push', $input)->assertOk()->assertJson(['checkout_request_id' => 'env-only']);
+        $settings['enabled'] = 1;
+        $settings['shortcode_type'] = 'till';
+        $settings['store_numbers'] = [$first => '5426425'];
+        unset($settings['use_child_paybills']);
+        $this->post('http://localhost/test-child-settings', $settings)->assertSessionHas('status.success', 1);
+        $this->assertTrue(BusinessPosMpesaSetting::where('business_id', $business->id)->firstOrFail()->use_child_paybills);
+        $this->postJson('http://localhost/test-child-push', $input)->assertOk()->assertJson(['checkout_request_id' => 'till-store']);
+        $pushes = Http::recorded(fn ($request) => str_contains($request->url(), '/stkpush/v1/'))->map(fn ($pair) => $pair[0]->data())->values();
+        $this->assertSame(['600123', '600124', '174379', '999999', '5426425'], $pushes->pluck('PartyB')->all());
+        $this->assertSame('CustomerBuyGoodsOnline', $pushes->last()['TransactionType']);
+        $this->assertSame('pending', app(MpesaController::class)->queryMpesaPaymentStatus('child-first')['status']);
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/stkpushquery/') && $request['BusinessShortCode'] === '174379');
     }
 
     public function test_toggle_retains_credentials_and_switches_new_prompts_without_changing_pending_queries(): void

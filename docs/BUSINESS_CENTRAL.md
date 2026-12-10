@@ -300,13 +300,17 @@ Only finalized `sell` transactions are synchronized. Subscription invoices are e
 
 With BC enabled, **Add Sale** posts an invoice on credit; Post and Post & Print do not collect a payment or mark it paid. Only **POS** records over-the-counter payments in the current register. Add Sale payment fields are unavailable, and local invoice/customer-payment entry cannot settle these invoices. With BC disabled, normal POS payment behavior is unchanged.
 
-The scheduler checks each synchronized Add Sale invoice against the BC **Customer Ledger Entries**, matching the posted BC invoice number and customer:
+The scheduler checks each synchronized Add Sale invoice against the BC **Customer Ledger Entries**, matching the posted BC invoice number and customer. In BC integration settings, enable **Sync POS credit-sale balances from BC** to also check synchronized POS sales with a due or partial balance. The toggle defaults to off. Turning it off stops adding POS sales but previously checked POS sales continue to sync; Add Sale behavior is unchanged:
 
 - The full original amount remains: **Due**.
 - The remaining amount has reduced: **Partially paid**, with the BC remaining balance displayed.
 - Remaining Amount is zero **and** Open is false: **Paid**.
 
-Closed invoices are checked again so an unapplied payment can reopen the invoice in POS. Until a valid ledger response arrives, a new Add Sale remains due; missing ledger entries, permissions, or API failures never count as proof of payment. A missing historical invoice is recorded as **unresolved** and does not stop checks for other invoices. The run completes with a warning and an unresolved count; invoice details show the reason. Existing verified snapshots are retained, and invoices are never automatically reposted. A later successful check clears the warning. Invalid ledger data or API failures still report an explicit failure. Balance panels show the last successful check. These balances reflect BC settlement/application, which may include credits, not necessarily a cash receipt.
+Once a POS sale has a valid BC balance snapshot, BC is authoritative for that invoice; further settlement must be recorded in BC, not in POS. The POS invoice and its existing local payment records cannot be edited in POS while BC is enabled. Those records are retained, but do not determine the balance, even if they were not posted to BC. Fully paid POS counter sales that were never checked are unaffected. Previously checked invoices continue to be checked after they are paid, so an unapplied payment can reopen them in POS. Until a valid ledger response arrives, a new Add Sale remains due and a POS sale retains its existing status; missing ledger entries, permissions, or API failures never count as proof of payment. A missing historical invoice is recorded as **unresolved** and does not stop checks for other invoices. The run completes with a warning and an unresolved count; invoice details show the reason. Existing verified snapshots are retained, and invoices are never automatically reposted. A later successful check clears the warning. Invalid ledger data or API failures still report an explicit failure. Balance panels show the last successful check. These balances reflect BC settlement/application, which may include credits, not necessarily a cash receipt.
+
+When upgrading an installation that used `BUSINESS_CENTRAL_POS_BALANCE_SYNC`, the migration copies its current value to the toggle. After the migration, the environment variable is no longer needed.
+
+Dashboard **Invoice due** uses the synchronized BC remaining amount for managed Add Sale and POS invoices. An Add Sale with no verified BC balance remains fully due on the dashboard; standalone sales continue to use local payments.
 
 This requires extension **1.5.1.0+**, the `posCustomerInvoiceLedgers` API, its ledger read permissions, and the invoice-payment snapshot migration. Settlements update only payment status and balance snapshots: no POS cash-register receipt, local payment line, or bank-account posting is invented. Existing local payment history is retained and is not authoritative for BC invoice settlement.
 
@@ -424,13 +428,30 @@ recreate that posted invoice. This currently supports local-currency payments
 only. No real Safaricom or BC accounting posting is performed by automated
 tests; validate the account and permissions in a BC test company before use.
 
+For POS STK payments, the payment record stores Safaricom's payer name alongside
+the receipt number if the successful callback provides name fields. Standard
+STK callbacks may not include a name; in that case no name is invented. Direct
+C2B confirmations separately store any payer name supplied with their receipt.
+If a later C2B confirmation matches an already recorded STK receipt, branch and
+amount, it can also fill a missing payer name without creating another receipt.
+
 ### Direct customer M-Pesa receipts and cash change
 
-In **Business Settings → POS M-Pesa Settings**, save each branch's receiving
-**Store/Till Number**. Under **Direct M-Pesa payments (C2B)**, use **Register C2B
-callbacks** for each branch. This sends an authenticated registration request
-to Safaricom and replaces that receiving number's existing C2B validation and
-confirmation URLs. The Daraja app must be approved for C2B and have access to
+In **Business Settings → POS M-Pesa Settings**, enter the Safaricom-approved C2B
+receiving shortcode for the selected PayBill or Till type under **Direct M-Pesa
+payments (C2B)**, then save before using **Register C2B callbacks**. The C2B
+fields switch with the selected type without clearing the other type's saved
+numbers. Branch STK store numbers are shown for Till only. While POS credentials
+are disabled, callback registration uses the default `.env` type; select that
+type to register, or enable and save the POS configuration first. The C2B
+number is separate from the STK shortcode and branch store number; confirm with
+Safaricom which receiving shortcode appears in confirmations. A shared PayBill
+can be registered once with its shared inbox option; authorized branches see
+unclaimed receipts and the successful sale claims one atomically. Branch-specific
+numbers remain restricted to their registered branch. Registration sends an authenticated request
+to Safaricom. Existing production C2B URLs may need to be removed through
+Daraja URL Management or Safaricom before registering new ones; reconcile
+payments made during the transition. The Daraja app must be approved for C2B and have access to
 the receiving number. Enabled business POS credentials are used; otherwise the
 default `.env` credentials apply. This does not change STK or subscription URLs.
 Only new confirmations are captured; historical statements are not imported.
@@ -438,13 +459,13 @@ Only new confirmations are captured; historical statements are not imported.
 The callbacks use signed HTTPS URLs. Keep them private and re-register if the
 POS host or application signing key changes. Validation alone does not record
 money. A valid confirmation stores the receipt, amount, payer details and sale
-branch idempotently. Different branches cannot share the same receiving number.
+branch idempotently. Register the same receiving number only once.
 Subscriptions and payments already consumed by another sale never appear in
 the cashier's receipt search.
 
 On the POS payment screen, select **M-Pesa → Find received payment** and search
 by receipt, phone or payer name. Only unused receipts for the authorized sale
-branch are available. Selecting one fixes the payment line to its confirmed
+branch and unclaimed shared PayBill receipts are available. Selecting one fixes the payment line to its confirmed
 amount. A smaller receipt enables **Multipay / split payment** and adds a row
 for the remainder; the remaining payment can use the same or another method.
 An overpayment produces cash change when change posting is enabled (or BC
@@ -482,8 +503,10 @@ transaction, obtain fresh approval before retrying. Exact manual payments, STK
 payments and change fully funded by cash do not trigger this manual-receipt popup.
 No supervisor password or PIN is included in the sale submission.
 
-Apply migration `2026_12_07_000001_add_pos_c2b_receipts.php` before activating
-the matching POS code. Confirm the BC payment, refund, dimensions and account
+Apply migrations `2026_12_07_000001_add_pos_c2b_receipts.php` and
+`2026_12_10_000002_add_c2b_receiving_setup.php` before activating
+the matching POS code. Existing registered callback URLs continue to work.
+Confirm the BC payment, refund, dimensions and account
 balances in a test company before using overpayments in production.
 
 For each sale:
@@ -496,9 +519,11 @@ For each sale:
 6. BC creates the posted invoice and updates inventory for the mapped location.
 7. POS stores the posted invoice number and GUID for printing.
 
-When no sales codeunit URL is configured, POS falls back to creating and posting a sales invoice through the standard API, except for routed sales, which require the updated codeunit.
+Before the duplicate-posting guard migration, an unconfigured sales codeunit falls back to the standard API, except for routed sales. Once the guard migration is active, BC sales require the updated codeunit exposing `PostSaleV7`; they do not fall back to an unguarded API.
 
-While a sale is finalizing, the POS page shows a live status pill ("Business Central is allocating lot numbers and posting — N lines … 7s") so cashiers see progress instead of a silent spinner. If the connection to BC drops mid-posting, POS verifies whether the invoice was actually posted and completes the sale instead of cancelling it.
+While a sale is finalizing, the POS page shows a live status pill ("Business Central is allocating lot numbers and posting — N lines … 7s") so cashiers see progress instead of a silent spinner. With the guard active, an uncertain BC response holds the sale for reconciliation instead of automatically retrying it. In strict mode the POS sale can roll back even though BC posted; keep the displayed reference and do not submit the sale again. Administrators can use **Review held sales** in the BC settings to inspect encrypted submitted sale details and, with extension 1.14.1.0 or later, the read-only BC guard status. Card details are excluded. Submitted details are not necessarily the final calculated sale, and payment status must be checked separately. Neither an absent nor a pending BC guard proves posting has stopped. There is currently no automated release or reconstruction of held sales; an administrator must investigate both systems.
+
+Do not activate the guard migration during live sales or while old POS requests or scheduled BC syncs may still be running: older codeunit operations do not use the guard. Coordinate a maintenance window, stop new posting and drain in-flight requests and syncs, publish and verify the updated BC codeunit, then deploy the matching POS code and migration together. Browser-based guarded sales require HTTPS (or localhost), browser storage and Web Locks. A unique sale identity is generated when the first item is added, then reused for posting; each cashier/browser shares one unfinished identity across tabs. Do not clear browser storage while a sale is unresolved. Recovery details use the POS application encryption key: preserve access to the key for unresolved sales when rotating it. Details for committed or locally rejected sales are removed; unresolved details remain until an administrator resolves them.
 
 An unmapped branch, user, customer, or item creates an explicit synchronization failure. POS does not silently use a default BC warehouse or salesperson.
 
@@ -521,6 +546,11 @@ php artisan business-central:sync
 
 Every run after the first synchronizes **changes only**: items, customers, vendors, and purchase invoices are fetched with a `lastModifiedDateTime` filter based on the last successful sync (with a 30-minute overlap for clock differences), so unchanged records are neither downloaded nor reprocessed. Salespeople, inventory, and pending sales are always processed in full because they are small or require complete state. A nightly `business-central:sync --full` run (03:15) reconciles anything a delta pass cannot see, such as records deleted in BC, and a full item pass also runs automatically after branch mappings change.
 
+Inventory reconciliation retries database deadlocks up to three times. When
+there are multiple locations, a failure is recorded for the affected location
+and other locations are still attempted. Scheduled sync is polling, not an
+immediate BC stock-change notification.
+
 The command synchronizes:
 
 1. Items (with units of measure)
@@ -530,7 +560,7 @@ The command synchronizes:
 5. Salespeople
 6. Inventory for every enabled branch mapping
 7. Pending or retryable finalized sales
-8. Add Sale invoice balances from BC customer ledger entries (including closed invoices)
+8. Add Sale and eligible POS invoice balances from BC customer ledger entries (including previously checked closed invoices)
 
 Use **Save and sync now** to run it immediately after changing configuration.
 

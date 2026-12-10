@@ -29,6 +29,13 @@ class BusinessCentralSalespersonSyncTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // This suite also covers installations that have not applied the posting-guard migration.
+        \Illuminate\Support\Facades\Schema::dropIfExists('bc_sale_submission_guards');
+    }
+
     public function test_it_imports_salespeople_without_creating_pos_users(): void
     {
         $business = $this->configureIntegration();
@@ -2643,6 +2650,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
                 'mpesa' => ['enabled' => 0],
             ],
             'business_central_mpesa_auto_post_enabled' => 1,
+            'business_central_pos_balance_sync_enabled' => 1,
             'business_central_vat_enabled' => 1,
             'business_central_vat_catalog_group' => 'LOCAL',
             'business_central_auth_type' => $settings->business_central_auth_type,
@@ -2674,12 +2682,23 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertStringNotContainsString('id="bc_change_code_', $template);
         $this->assertStringNotContainsString('id="bc_change_enabled_{{', $template);
         $this->assertTrue(AdminSetting::first()->business_central_mpesa_auto_post_enabled);
+        $this->assertTrue(AdminSetting::first()->business_central_pos_balance_sync_enabled);
+        $this->assertStringContainsString('name="business_central_pos_balance_sync_enabled"', $template);
+        $this->assertStringContainsString('id="businessCentralPosBalanceSync"', $template);
+        $this->assertSame(1, preg_match('/<input class="bc-toggle-input" type="checkbox" name="business_central_pos_balance_sync_enabled".*?}}\s*>/s', $template, $posBalanceSwitch));
+        $this->assertStringContainsString('checked', \Illuminate\Support\Facades\Blade::render($posBalanceSwitch[0], ['settings' => AdminSetting::first()], true));
         $this->assertTrue(AdminSetting::first()->business_central_vat_enabled);
         $this->assertSame('LOCAL', AdminSetting::first()->business_central_vat_catalog_group);
         $input['business_central_mpesa_auto_post_enabled'] = 0;
+        $input['business_central_pos_balance_sync_enabled'] = 0;
         $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $input)
             ->assertOk()->assertJson(['success' => true]);
         $this->assertFalse(AdminSetting::first()->business_central_mpesa_auto_post_enabled);
+        $this->assertFalse(AdminSetting::first()->business_central_pos_balance_sync_enabled);
+        $this->assertStringNotContainsString('checked', \Illuminate\Support\Facades\Blade::render($posBalanceSwitch[0], ['settings' => AdminSetting::first()], true));
+        $invalidBalanceSync = array_replace($input, ['business_central_pos_balance_sync_enabled' => 'invalid']);
+        $this->actingAs($owner)->postJson('http://localhost/test-bc-settings', $invalidBalanceSync)
+            ->assertUnprocessable()->assertJsonValidationErrors('business_central_pos_balance_sync_enabled');
         $this->assertSame('MPESA', AdminSetting::first()->business_central_mpesa_payment_method);
         $this->assertSame('CASH', AdminSetting::first()->business_central_payment_methods['cash']);
         foreach ([
@@ -3204,6 +3223,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
     public function test_direct_sale_payment_status_tracks_bc_partial_closed_and_reopened_invoices_without_cash_receipts(): void
     {
         \Illuminate\Support\Facades\Event::fake([\App\Events\SellCreatedOrModified::class]);
+        DB::connection()->getPdo()->sqliteCreateFunction('IF', fn ($condition, $yes, $no) => $condition ? $yes : $no, 3);
         $business = $this->configureIntegration();
         $makeSale = $this->createSaleFixture($business);
         $sale = $makeSale('LEDGER-1');
@@ -3239,6 +3259,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             $this->assertSame($status, $sale->fresh()->payment_status);
             $this->assertSame($status, $util->calculatePaymentStatus($sale->id));
             $this->assertEquals($paid, $util->getTotalPaid($sale->id));
+            $this->assertEquals(15 + $remaining, $util->getSellTotals($business->id)['invoice_due']);
         }
         $this->assertSame('paid', $posSale->fresh()->payment_status);
         $this->assertSame(0, \App\TransactionPayment::count());
@@ -3276,6 +3297,276 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             $this->assertSame('due', $sale->fresh()->payment_status);
             $this->assertNull($sale->fresh()->bc_invoice_payment_synced_at);
         }
+    }
+
+    public function test_due_pos_sales_follow_bc_balances_without_creating_or_double_counting_payments(): void
+    {
+        \Illuminate\Support\Facades\Event::fake([\App\Events\SellCreatedOrModified::class]);
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update(['business_central_pos_balance_sync_enabled' => true]);
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('POS-CREDIT');
+        $sale->update(['payment_status' => 'partial']);
+        $sale->payment_lines()->create([
+            'business_id' => $business->id, 'amount' => 5, 'method' => 'cash',
+            'paid_on' => now(), 'created_by' => $business->owner_id,
+        ]);
+        $paidCounterSale = $makeSale('POS-PAID');
+        foreach ([[$sale, 'BC-CREDIT'], [$paidCounterSale, 'BC-PAID']] as [$transaction, $number]) {
+            BusinessCentralMapping::create([
+                'business_id' => $business->id, 'entity_type' => 'sale', 'local_id' => $transaction->id,
+                'bc_number' => $number, 'status' => 'synced',
+            ]);
+        }
+        $remaining = 15;
+        $open = true;
+        Http::fake([
+            '*posCustomerInvoiceLedgers*' => function () use (&$remaining, &$open) {
+                return Http::response(['value' => [[
+                    'customerNumber' => 'CUS003018', 'documentNumber' => 'BC-CREDIT',
+                    'amount' => 15, 'remainingAmount' => $remaining, 'open' => $open,
+                ]]]);
+            },
+        ]);
+        $util = app(\App\Utils\TransactionUtil::class);
+        foreach ([
+            [15, true, 'due', 0],
+            [6, true, 'partial', 9],
+            [0, false, 'paid', 15],
+            [15, true, 'due', 0],
+        ] as [$remaining, $open, $status, $paid]) {
+            $this->assertSame(1, app(BusinessCentralSyncService::class)->syncInvoicePayments());
+            $this->assertSame($status, $sale->fresh()->payment_status);
+            $this->assertSame($status, $util->calculatePaymentStatus($sale->id));
+            $this->assertEquals($paid, $util->getTotalPaid($sale->id));
+        }
+        $this->assertSame(1, $sale->payment_lines()->count());
+        $this->assertSame(0, \App\CashRegisterTransaction::count());
+        $this->assertNull($paidCounterSale->fresh()->bc_invoice_payment_synced_at);
+        $newDueSale = $makeSale('POS-NEW-DUE');
+        $newDueSale->update(['payment_status' => 'due']);
+        BusinessCentralMapping::create([
+            'business_id' => $business->id, 'entity_type' => 'sale', 'local_id' => $newDueSale->id,
+            'bc_number' => 'BC-NEW-DUE', 'status' => 'synced',
+        ]);
+        AdminSetting::first()->update(['business_central_pos_balance_sync_enabled' => false]);
+        $remaining = 0;
+        $open = false;
+        $this->assertSame(1, app(BusinessCentralSyncService::class)->syncInvoicePayments());
+        $this->assertSame('paid', $sale->fresh()->payment_status);
+        $this->assertNull($newDueSale->fresh()->bc_invoice_payment_synced_at);
+        Http::assertNotSent(fn ($request) => str_contains(urldecode($request->url()), 'BC-NEW-DUE'));
+        Http::assertNotSent(fn ($request) => str_contains(urldecode($request->url()), 'BC-PAID'));
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+        try {
+            $sale->fresh()->payment_lines()->create([
+                'business_id' => $business->id, 'amount' => 10, 'method' => 'cash',
+                'paid_on' => now(), 'created_by' => $business->owner_id,
+            ]);
+            $this->fail('A BC-managed POS invoice cannot be settled locally.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            $this->assertArrayHasKey('payment', $exception->errors());
+        }
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $this->assertFalse($sale->fresh()->usesBusinessCentralPayments());
+        $this->assertEquals(5, $util->getTotalPaid($sale->id));
+    }
+
+    public function test_missing_bc_ledger_preserves_unverified_pos_payment_status(): void
+    {
+        \Illuminate\Support\Facades\Event::fake([\App\Events\SellCreatedOrModified::class]);
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update(['business_central_pos_balance_sync_enabled' => true]);
+        $sale = ($this->createSaleFixture($business))('POS-MISSING');
+        $sale->update(['payment_status' => 'partial']);
+        BusinessCentralMapping::create([
+            'business_id' => $business->id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+            'bc_number' => 'BC-MISSING-POS', 'status' => 'synced',
+        ]);
+        Http::fake(['*posCustomerInvoiceLedgers*' => Http::response(['value' => []])]);
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncInvoicePayments());
+        $this->assertSame('partial', $sale->fresh()->payment_status);
+        $this->assertNull($sale->fresh()->bc_invoice_payment_synced_at);
+        $this->assertFalse($sale->fresh()->usesBusinessCentralPayments());
+        $this->assertStringContainsString('unresolved', $sale->fresh()->businessCentralSaleMapping->last_error);
+    }
+
+    public function test_pos_balance_sync_is_opt_in(): void
+    {
+        \Illuminate\Support\Facades\Event::fake([\App\Events\SellCreatedOrModified::class]);
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update(['business_central_pos_balance_sync_enabled' => false]);
+        $this->assertFalse(AdminSetting::first()->business_central_pos_balance_sync_enabled);
+        $sale = ($this->createSaleFixture($business))('POS-OPT-IN');
+        $sale->update(['payment_status' => 'due']);
+        BusinessCentralMapping::create([
+            'business_id' => $business->id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+            'bc_number' => 'BC-OPT-IN', 'status' => 'synced',
+        ]);
+        Http::fake();
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncInvoicePayments());
+        $this->assertNull($sale->fresh()->bc_invoice_payment_synced_at);
+        Http::assertNothingSent();
+    }
+
+    public function test_sales_due_dashboard_uses_bc_balances_without_offering_local_settlement(): void
+    {
+        $business = $this->configureIntegration();
+        $owner = User::findOrFail($business->owner_id);
+        foreach (['access_all_locations', 'sell.create'] as $permission) {
+            $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($permission));
+        }
+        $base = [
+            'business_id' => $business->id, 'type' => 'sell', 'sub_type' => null,
+            'customer' => 'Customer', 'supplier_business_name' => null,
+            'final_total' => 15, 'total_paid' => 5, 'is_direct_sale' => 0,
+            'bc_invoice_remaining_amount' => null, 'bc_invoice_payment_synced_at' => null,
+        ];
+        $rows = collect([
+            array_replace($base, ['id' => 1, 'invoice_no' => 'POS-BC',
+                'bc_invoice_remaining_amount' => 6, 'bc_invoice_payment_synced_at' => now()->toDateTimeString()]),
+            array_replace($base, ['id' => 2, 'invoice_no' => 'POS-LOCAL']),
+            array_replace($base, ['id' => 3, 'invoice_no' => 'ADD-SALE', 'is_direct_sale' => 1]),
+        ])->map(function ($attributes) {
+            $transaction = new Transaction();
+            $transaction->setRawAttributes($attributes, true);
+
+            return $transaction;
+        });
+        $table = new \Yajra\DataTables\CollectionDataTable($rows);
+        \Yajra\DataTables\Facades\DataTables::shouldReceive('of')->once()->andReturnUsing(function ($query) use ($table) {
+            $this->assertStringContainsString('"transactions"."payment_status" != ?', $query->toSql());
+            $this->assertContains('paid', $query->getBindings());
+
+            return $table;
+        });
+        \Illuminate\Support\Facades\Route::middleware('web')->get(
+            '/test-sales-payment-dues', [\App\Http\Controllers\HomeController::class, 'getSalesPaymentDues']
+        );
+        $response = $this->actingAs($owner)->withSession(['user.business_id' => $business->id])
+            ->withHeaders(['X-Requested-With' => 'XMLHttpRequest'])
+            ->get('http://localhost/test-sales-payment-dues')->assertOk();
+        $data = $response->json('data');
+        $this->assertCount(3, $data);
+        foreach ($data as $row) {
+            $this->assertCount(4, $row);
+        }
+        $this->assertStringContainsString('>6</span>', $data[0][2]);
+        $this->assertSame('', $data[0][3]);
+        $this->assertStringContainsString('>10</span>', $data[1][2]);
+        $this->assertStringContainsString('add_payment_modal', $data[1][3]);
+        $this->assertStringContainsString('>15</span>', $data[2][2]);
+        $this->assertSame('', $data[2][3]);
+    }
+
+    public function test_sales_totals_use_bc_remaining_for_managed_invoices(): void
+    {
+        \Illuminate\Support\Facades\Event::fake([\App\Events\SellCreatedOrModified::class]);
+        DB::connection()->getPdo()->sqliteCreateFunction('IF', fn ($condition, $yes, $no) => $condition ? $yes : $no, 3);
+        $business = $this->configureIntegration();
+        $makeSale = $this->createSaleFixture($business);
+        $paidPos = $makeSale('POS-TOTAL-PAID');
+        $paidPos->update([
+            'payment_status' => 'paid', 'bc_invoice_remaining_amount' => 0,
+            'bc_invoice_payment_synced_at' => now(),
+        ]);
+        $partialPos = $makeSale('POS-TOTAL-PARTIAL');
+        $partialPos->update([
+            'payment_status' => 'partial', 'bc_invoice_remaining_amount' => 6,
+            'bc_invoice_payment_synced_at' => now(),
+        ]);
+        $localPos = $makeSale('POS-TOTAL-LOCAL');
+        $localPos->payment_lines()->create([
+            'business_id' => $business->id, 'amount' => 5, 'method' => 'cash',
+            'paid_on' => now(), 'created_by' => $business->owner_id,
+        ]);
+        $direct = $makeSale('ADD-SALE-TOTAL');
+        $direct->payment_lines()->create([
+            'business_id' => $business->id, 'amount' => 5, 'method' => 'cash',
+            'paid_on' => now(), 'created_by' => $business->owner_id,
+        ]);
+        $direct->update([
+            'is_direct_sale' => true, 'bc_invoice_remaining_amount' => 0,
+            'bc_invoice_payment_synced_at' => now(),
+        ]);
+        $util = app(\App\Utils\TransactionUtil::class);
+        $totals = $util->getSellTotals($business->id, now()->toDateString(), now()->toDateString(), $paidPos->location_id);
+        $this->assertEquals(60, $totals['total_sell_inc_tax']);
+        $this->assertEquals(16, $totals['invoice_due']);
+        $direct->update(['bc_invoice_remaining_amount' => 4]);
+        $this->assertEquals(20, $util->getSellTotals($business->id)['invoice_due']);
+        $direct->update(['bc_invoice_payment_synced_at' => null]);
+        $this->assertEquals(31, $util->getSellTotals($business->id)['invoice_due']);
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $this->assertEquals(50, $util->getSellTotals($business->id)['invoice_due']);
+    }
+
+    public function test_pos_balance_sync_migration_preserves_legacy_setting(): void
+    {
+        $this->configureIntegration();
+        $migration = require database_path('migrations/2026_12_10_000001_add_bc_pos_balance_sync_setting.php');
+        foreach ([true, false] as $legacySetting) {
+            config(['services.business_central_pos_balance_sync' => $legacySetting]);
+            $migration->down();
+            $migration->up();
+            $this->assertSame($legacySetting, AdminSetting::first()->business_central_pos_balance_sync_enabled);
+        }
+    }
+
+    public function test_bc_managed_pos_sales_reject_edits_and_preserve_local_payment_history(): void
+    {
+        \Illuminate\Support\Facades\Event::fake([\App\Events\SellCreatedOrModified::class]);
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('POS-CREDIT-EDIT');
+        $payment = $sale->payment_lines()->create([
+            'business_id' => $business->id, 'amount' => 5, 'method' => 'cash',
+            'paid_on' => now(), 'created_by' => $business->owner_id,
+        ]);
+        $sale->update([
+            'payment_status' => 'partial', 'bc_invoice_amount' => 15,
+            'bc_invoice_remaining_amount' => 10, 'bc_invoice_open' => true,
+            'bc_invoice_payment_synced_at' => now(),
+        ]);
+        $owner = User::findOrFail($business->owner_id);
+        foreach (['sell.update', 'edit_sell_payment', 'delete_sell_payment'] as $permission) {
+            $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($permission));
+        }
+        \Illuminate\Support\Facades\Route::middleware('web')->put(
+            '/test-bc-pos-edit/{id}', [\App\Http\Controllers\SellPosController::class, 'update']
+        );
+        \Illuminate\Support\Facades\Route::middleware('web')->delete(
+            '/test-bc-pos-payment/{id}', [\App\Http\Controllers\TransactionPaymentController::class, 'destroy']
+        );
+        $this->actingAs($owner)->withSession(['user.business_id' => $business->id])
+            ->put('http://localhost/test-bc-pos-edit/'.$sale->id, [])
+            ->assertJson(['success' => 0]);
+        $this->withHeaders(['X-Requested-With' => 'XMLHttpRequest'])
+            ->delete('http://localhost/test-bc-pos-payment/'.$payment->id)
+            ->assertJson(['success' => false])
+            ->assertJsonFragment(['msg' => 'This invoice is settled in Business Central. Its local payment history cannot be deleted.']);
+        $this->assertDatabaseHas('transaction_payments', ['id' => $payment->id, 'amount' => 5]);
+    }
+
+    public function test_add_sale_historical_payment_deletion_remains_available(): void
+    {
+        \Illuminate\Support\Facades\Event::fake([\App\Events\SellCreatedOrModified::class]);
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('ADD-SALE-HISTORY');
+        $payment = $sale->payment_lines()->create([
+            'business_id' => $business->id, 'amount' => 5, 'method' => 'cash',
+            'paid_on' => now(), 'created_by' => $business->owner_id,
+        ]);
+        $sale->update(['is_direct_sale' => true]);
+        $owner = User::findOrFail($business->owner_id);
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('delete_sell_payment'));
+        \Illuminate\Support\Facades\Route::middleware('web')->delete(
+            '/test-add-sale-history/{id}', [\App\Http\Controllers\TransactionPaymentController::class, 'destroy']
+        );
+        $this->actingAs($owner)->withSession(['user.business_id' => $business->id])
+            ->withHeaders(['X-Requested-With' => 'XMLHttpRequest'])
+            ->delete('http://localhost/test-add-sale-history/'.$payment->id)
+            ->assertJson(['success' => true]);
+        $this->assertDatabaseMissing('transaction_payments', ['id' => $payment->id]);
     }
 
     public function test_missing_bc_invoices_remain_unresolved_without_blocking_other_balances_or_reposting(): void
@@ -3613,6 +3904,55 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $splitLine = array_replace($line, ['amount' => 10, 'mpesa_payment_id' => $partial->id, 'mpesa_receipt_number' => 'DIRECT0002']);
         $validate($splitSale, [$splitLine, ['method' => 'cash', 'amount' => 5]]);
         $this->assertEquals($splitSale->id, $partial->fresh()->consumed_by_transaction_id);
+    }
+
+    public function test_shared_c2b_receipt_is_claimed_by_the_finalized_sale_only_once(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $makeSale = $this->createSaleFixture($business);
+        $sale = $makeSale('C2B-SHARED-CLAIM');
+        $cashier = User::findOrFail($business->owner_id);
+        $this->actingAs($cashier);
+        $receipt = \App\MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => null, 'c2b_shared' => true,
+            'phone_number' => '254712345678', 'amount' => 15, 'payment_type' => 'sell',
+            'transaction_status' => 'paid', 'mpesa_receipt_number' => 'SHAREDSALE1',
+            'c2b_receipt_id' => 'SHAREDSALE1', 'account_reference' => 'SHAREDSALE1',
+        ]);
+        $line = [
+            'method' => 'mpesa', 'amount' => 15, 'mpesa_payment_id' => $receipt->id,
+            'mpesa_receipt_number' => 'SHAREDSALE1',
+        ];
+        $service = app(\App\Services\PosMpesaReceiptService::class);
+        try {
+            DB::transaction(fn () => $service->validateAndConsume($sale, [$line], false));
+            $this->fail('A cashier without branch access cannot claim a shared receipt.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString(__('payment.pos_mpesa_wrong_branch'), $e->getMessage());
+        }
+        $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('location.'.$sale->location_id));
+        $this->actingAs($cashier->fresh());
+        try {
+            DB::transaction(function () use ($service, $sale, $line) {
+                $service->validateAndConsume($sale, [$line], false);
+                throw new \RuntimeException('Simulated sale failure');
+            });
+            $this->fail('The simulated failure should roll back the claim.');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Simulated sale failure', $e->getMessage());
+        }
+        $this->assertNull($receipt->fresh()->pos_location_id);
+        $this->assertNull($receipt->fresh()->consumed_by_transaction_id);
+        DB::transaction(fn () => $service->validateAndConsume($sale, [$line], false));
+        $this->assertEquals($sale->location_id, $receipt->fresh()->pos_location_id);
+        $this->assertEquals($sale->id, $receipt->fresh()->consumed_by_transaction_id);
+        try {
+            DB::transaction(fn () => $service->validateAndConsume($makeSale('C2B-SHARED-REUSE'), [$line], false));
+            $this->fail('A claimed receipt cannot be reused.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString(__('payment.mpesa_already_used'), $e->getMessage());
+        }
     }
 
     public function test_manual_mpesa_change_requires_password_or_pin_approval_even_when_other_supervisor_checks_are_off(): void

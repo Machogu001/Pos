@@ -19,6 +19,7 @@ class VerifyCsrfToken extends BaseVerifier
         '/api/ecom/orders',
         '/webhook/*',
         '/mpesa/c2b/*',
+        '/c2b/*',
         // Allow anonymous telemetry posts from guests / mobile webviews
         '/pwa/telemetry-public'
     ];

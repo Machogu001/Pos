@@ -28,7 +28,9 @@ class TransactionPayment extends Model
                 $transaction = $payment->transaction ?: Transaction::find($payment->transaction_id);
                 if ($transaction && $transaction->usesBusinessCentralPayments()) {
                     throw \Illuminate\Validation\ValidationException::withMessages([
-                        'payment' => 'Add Sale invoice payments are managed in Business Central. Use POS for over-the-counter payments.',
+                        'payment' => $transaction->is_direct_sale
+                            ? 'Add Sale invoice payments are managed in Business Central. Use POS for over-the-counter payments.'
+                            : 'This invoice is managed in Business Central. Record its settlement in Business Central.',
                     ]);
                 }
                 if ($transaction && $transaction->type === 'sell' && ! $transaction->is_direct_sale

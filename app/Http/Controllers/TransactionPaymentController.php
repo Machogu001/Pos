@@ -102,7 +102,9 @@ class TransactionPaymentController extends Controller
             }
 
             if ($transaction->usesBusinessCentralPayments()) {
-                throw new \InvalidArgumentException('Record Add Sale invoice payments in Business Central; the balance is synchronized from the customer ledger.');
+                throw new \InvalidArgumentException($transaction->is_direct_sale
+                    ? 'Record Add Sale invoice payments in Business Central; the balance is synchronized from the customer ledger.'
+                    : 'Record this invoice payment in Business Central; the balance is synchronized from the customer ledger.');
             }
             if ($transaction->payment_status != 'paid') {
                 $inputs = $request->only(['amount', 'method', 'note', 'card_number', 'card_holder_name',
@@ -255,6 +257,8 @@ class TransactionPaymentController extends Controller
                                         ->with(['contact', 'location'])
                                         ->first();
 
+            abort_if($transaction && ! $transaction->is_direct_sale && $transaction->usesBusinessCentralPayments(), 422, 'This invoice is settled in Business Central. Its local payment history cannot be edited.');
+
             if (empty($payment_line->account_id)) {
                 $payment_line->account_id = TransactionPayment::resolveDefaultAccountId(
                     $payment_line->method,
@@ -292,6 +296,12 @@ class TransactionPaymentController extends Controller
             $payment = TransactionPayment::where('method', '!=', 'advance')->findOrFail($id);
             $transaction = Transaction::where('business_id', $business_id)
                                 ->find($payment->transaction_id);
+
+            if ($transaction && ! $transaction->is_direct_sale && $transaction->usesBusinessCentralPayments()) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'payment' => 'This invoice is settled in Business Central. Its local payment history cannot be edited.',
+                ]);
+            }
 
             $inputs = $request->only(['amount', 'method', 'note', 'card_number', 'card_holder_name',
                 'card_transaction_number', 'card_type', 'card_month', 'card_year', 'card_security',
@@ -393,12 +403,24 @@ class TransactionPaymentController extends Controller
 
                 DB::beginTransaction();
 
+                if ($payment->transaction && ! $payment->transaction->is_direct_sale && $payment->transaction->usesBusinessCentralPayments()) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'payment' => 'This invoice is settled in Business Central. Its local payment history cannot be deleted.',
+                    ]);
+                }
+
                 if (! empty($payment->transaction_id)) {
                     TransactionPayment::deletePayment($payment);
                 } else { //advance payment
                     $adjusted_payments = TransactionPayment::where('parent_id',
                                                 $payment->id)
                                                 ->get();
+
+                    if ($adjusted_payments->contains(fn ($child) => $child->transaction && ! $child->transaction->is_direct_sale && $child->transaction->usesBusinessCentralPayments())) {
+                        throw \Illuminate\Validation\ValidationException::withMessages([
+                            'payment' => 'This payment includes an invoice managed in Business Central. Its local payment history cannot be deleted.',
+                        ]);
+                    }
 
                     $total_adjusted_amount = $adjusted_payments->sum('amount');
 
@@ -430,7 +452,9 @@ class TransactionPaymentController extends Controller
                 \Log::emergency('File:'.$e->getFile().'Line:'.$e->getLine().'Message:'.$e->getMessage());
 
                 $output = ['success' => false,
-                    'msg' => __('messages.something_went_wrong'),
+                    'msg' => $e instanceof \Illuminate\Validation\ValidationException
+                        ? collect($e->errors())->flatten()->first()
+                        : __('messages.something_went_wrong'),
                 ];
             }
 

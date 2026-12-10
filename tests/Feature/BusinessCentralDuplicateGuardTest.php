@@ -1,0 +1,389 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\AdminSetting;
+use App\BusinessCentralMapping;
+use App\Exceptions\BusinessCentralSaleReconciliationRequired;
+use App\Services\BusinessCentralSaleSubmission;
+use App\Services\BusinessCentralSyncService;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Cache;
+use ReflectionMethod;
+use Tests\TestCase;
+
+class BusinessCentralDuplicateGuardTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->artisan('migrate:fresh');
+        Event::fake([\App\Events\SellCreatedOrModified::class]);
+        Http::preventStrayRequests();
+    }
+
+    private function saleFactory(): \Closure
+    {
+        $fixtures = new BusinessCentralSalespersonSyncTest();
+        $business = (new ReflectionMethod($fixtures, 'configureIntegration'))->invoke($fixtures);
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration',
+        ]);
+
+        return (new ReflectionMethod($fixtures, 'createSaleFixture'))->invoke($fixtures, $business);
+    }
+
+    public function test_lost_response_holds_sale_and_blocks_automatic_retry(): void
+    {
+        $sale = ($this->saleFactory())('GUARD-TIMEOUT');
+        $attempts = 0;
+        Http::fake([
+            '*' => function () use (&$attempts) {
+                $attempts++;
+                throw new ConnectionException('Simulated lost response');
+            },
+        ]);
+
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('A lost response must require reconciliation.');
+        } catch (BusinessCentralSaleReconciliationRequired $error) {
+            $this->assertStringContainsString('reconciliation', $error->getMessage());
+        }
+        $mapping = BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $sale->id)->firstOrFail();
+        $this->assertSame('held', $mapping->status);
+
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('A held sale must not be posted again.');
+        } catch (BusinessCentralSaleReconciliationRequired $error) {
+            $this->assertStringContainsString('reconciliation', $error->getMessage());
+        }
+        $this->assertSame(1, $attempts);
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
+        $this->assertSame(1, $attempts);
+    }
+
+    public function test_guarded_sale_uses_v7_and_a_completed_sale_does_not_post_again(): void
+    {
+        $sale = ($this->saleFactory())('GUARD-SUCCESS');
+        Http::fake([
+            '*' => Http::response(
+                '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<PostSaleV7_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration">'
+                .'<return_value>{"success":true,"id":"posted-id","number":"BC-TEST"}</return_value>'
+                .'</PostSaleV7_Result></soap:Body></soap:Envelope>',
+                200,
+                ['Content-Type' => 'text/xml']
+            ),
+        ]);
+
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => str_ends_with($request->header('SOAPAction')[0], ':PostSaleV7')
+            && str_contains($request->body(), 'postingKey'));
+        $this->assertDatabaseHas('business_central_mappings', [
+            'entity_type' => 'sale', 'local_id' => $sale->id, 'status' => 'synced', 'bc_number' => 'BC-TEST',
+        ]);
+    }
+
+    public function test_strict_rollback_keeps_the_submission_on_hold(): void
+    {
+        $makeSale = $this->saleFactory();
+        $businessId = (int) AdminSetting::first()->business_central_business_id;
+        $userId = (int) \App\Business::findOrFail($businessId)->owner_id;
+        $key = BusinessCentralSaleSubmission::webKey(str_repeat('a', 32), $businessId, $userId);
+        $submission = BusinessCentralSaleSubmission::acquire($key, $businessId, $userId);
+        $attempts = 0;
+        Http::fake(['*' => function () use (&$attempts) {
+            $attempts++;
+            throw new ConnectionException('Simulated lost response');
+        }]);
+
+        DB::beginTransaction();
+        try {
+            $sale = $makeSale('GUARD-ROLLBACK');
+            $sale->update(['bc_posting_key' => $key]);
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('A lost response must require reconciliation.');
+        } catch (BusinessCentralSaleReconciliationRequired $error) {
+            $this->assertStringContainsString('reconciliation', $error->getMessage());
+        } finally {
+            DB::rollBack();
+            $submission->finish();
+        }
+
+        $this->assertDatabaseHas('bc_sale_submission_guards', ['posting_key' => $key, 'status' => 'held']);
+        $this->assertDatabaseMissing('transactions', ['bc_posting_key' => $key]);
+        $this->assertNull(BusinessCentralSaleSubmission::acquire($key, $businessId, $userId));
+        $this->assertSame(1, $attempts);
+    }
+
+    public function test_in_progress_sale_is_not_posted_again(): void
+    {
+        $sale = ($this->saleFactory())('GUARD-IN-PROGRESS');
+        BusinessCentralMapping::create([
+            'business_id' => $sale->business_id,
+            'entity_type' => 'sale',
+            'local_id' => $sale->id,
+            'status' => 'posting',
+        ]);
+        Http::fake();
+
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('An in-progress sale must not be posted again.');
+        } catch (BusinessCentralSaleReconciliationRequired $error) {
+            $this->assertStringContainsString('being posted', $error->getMessage());
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_guarded_sale_does_not_fall_back_when_codeunit_is_not_configured(): void
+    {
+        $sale = ($this->saleFactory())('GUARD-NO-CODEUNIT');
+        AdminSetting::first()->update(['business_central_sales_codeunit_url' => null]);
+        $this->app->forgetInstance(BusinessCentralSyncService::class);
+        Http::fake();
+
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('Guarded posting must not fall back to the unguarded standard API.');
+        } catch (\RuntimeException $error) {
+            $this->assertStringContainsString('sales codeunit', $error->getMessage());
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_guard_status_lookup_uses_read_only_codeunit_operation(): void
+    {
+        ($this->saleFactory())('GUARD-STATUS');
+        Http::fake(['*' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+            .'<GetSaleGuardStatus_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration">'
+            .'<return_value>{"success":true,"found":true,"completed":false}</return_value>'
+            .'</GetSaleGuardStatus_Result></soap:Body></soap:Envelope>',
+            200,
+            ['Content-Type' => 'text/xml']
+        )]);
+
+        $status = (new \App\Services\BusinessCentralClient(AdminSetting::first()))->saleGuardStatus('P'.str_repeat('A', 40));
+        $this->assertTrue($status['found']);
+        $this->assertFalse($status['completed']);
+        Http::assertSent(fn ($request) => str_ends_with($request->header('SOAPAction')[0], ':GetSaleGuardStatus'));
+    }
+
+    public function test_sale_review_requires_administrator_and_displays_only_saved_details(): void
+    {
+        [$owner, $session] = $this->posCheckoutFixture();
+        $key = BusinessCentralSaleSubmission::webKey(str_repeat('f', 32), $owner->business_id, $owner->id);
+        $submission = BusinessCentralSaleSubmission::acquire($key, $owner->business_id, $owner->id);
+        $submission->saveRecoverySnapshot(['contact_id' => 42, 'payment' => [[
+            'method' => 'card', 'amount' => 5, 'card_security' => '987',
+        ]]], 'web');
+        $submission->markRemoteStarted();
+        $submission->finish();
+
+        $this->actingAs($owner)->withSession($session)
+            ->get(route('admin.settings.business-central.sale-review', ['reference' => $key]))
+            ->assertRedirect();
+        $owner->role = 'admin';
+        $owner->save();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('admin'));
+        Http::fake(['*' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+            .'<GetSaleGuardStatus_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration">'
+            .'<return_value>{"success":true,"found":true,"completed":false}</return_value>'
+            .'</GetSaleGuardStatus_Result></soap:Body></soap:Envelope>',
+            200,
+            ['Content-Type' => 'text/xml']
+        )]);
+        $this->actingAs($owner)->withSession($session)
+            ->get(route('admin.settings.business-central.sale-review', ['reference' => $key]))
+            ->assertOk()->assertSee('contact_id')->assertSee('42')->assertDontSee('987')
+            ->assertHeader('Cache-Control', 'no-store, private');
+    }
+
+    public function test_pos_repeated_submission_does_not_create_another_sale(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        Http::fake();
+
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0])
+            ->assertJsonPath('msg', 'This sale was already saved in POS. Check the sales list before making another sale.');
+
+        $this->assertSame(1, \App\Transaction::where('invoice_no', 'GUARD-CHECKOUT')->count());
+    }
+
+    public function test_standalone_sale_needs_no_guard_token_after_migration(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $this->app->forgetInstance(BusinessCentralSyncService::class);
+        unset($input['bc_submission_token']);
+        Http::fake();
+
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $this->assertDatabaseHas('transactions', ['invoice_no' => 'GUARD-CHECKOUT', 'bc_posting_key' => null]);
+        $this->assertDatabaseCount('bc_sale_submission_guards', 0);
+        Http::assertNothingSent();
+    }
+
+    public function test_add_sale_redirect_marks_identity_completed_and_duplicate_does_not_save(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $input['is_direct_sale'] = 1;
+        Http::fake();
+
+        $first = $this->actingAs($owner)->withSession($session)->post('/test-guarded-pos', $input);
+        $first->assertRedirect()->assertSessionHas('status.success', 1)
+            ->assertSessionHas('bc_submission_completed.token', $input['bc_submission_token']);
+        $second = $this->actingAs($owner)->withSession($session)->post('/test-guarded-pos', $input);
+        $second->assertRedirect()->assertSessionHas('status.bc_submission_completed', true)
+            ->assertSessionHas('bc_submission_completed.token', $input['bc_submission_token']);
+        $this->assertSame(1, \App\Transaction::where('invoice_no', 'GUARD-CHECKOUT')->count());
+    }
+
+    public function test_strict_pos_timeout_keeps_reservation_after_rollback(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        AdminSetting::first()->update(['business_central_require_sale_sync' => true]);
+        $attempts = 0;
+        Http::fake(['*' => function () use (&$attempts) {
+            $attempts++;
+            throw new ConnectionException('Simulated lost response');
+        }]);
+
+        $first = $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0, 'integration' => 'business_central']);
+        $this->assertStringContainsString('may have posted', $first->json('business_central_notice'));
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0, 'integration' => 'business_central']);
+        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'GUARD-CHECKOUT']);
+        $this->assertSame(1, $attempts);
+        $this->assertDatabaseHas('bc_sale_submission_guards', ['status' => 'held', 'user_id' => $owner->id]);
+    }
+
+    public function test_mobile_timeout_stays_held_after_the_outer_transaction_rolls_back(): void
+    {
+        [$owner, $session, $posInput] = $this->posCheckoutFixture();
+        $posInput['staff_note'] = 'mobile_ref:mobile-guard';
+        GuardedMobileSaleTestController::$posInput = $posInput;
+        $permissions = \Mockery::mock(\App\Services\RuntimePermissions::class);
+        $permissions->shouldReceive('ensureCacheKeyPathWritable')->andReturnNull();
+        $this->app->instance(\App\Services\RuntimePermissions::class, $permissions);
+        Route::middleware('web')->post('/test-guarded-mobile', [GuardedMobileSaleTestController::class, 'store']);
+        AdminSetting::first()->update(['business_central_require_sale_sync' => true]);
+        $attempts = 0;
+        Http::fake(['*' => function () use (&$attempts) {
+            $attempts++;
+            throw new ConnectionException('Simulated lost response');
+        }]);
+        $input = [
+            'location_id' => $posInput['location_id'], 'contact_id' => $posInput['contact_id'],
+            'status' => 'final', 'client_reference' => 'mobile-guard',
+            'items' => [['variation_id' => $posInput['products'][0]['variation_id'], 'quantity' => 1]],
+        ];
+
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-mobile', $input)
+            ->assertStatus(422);
+        Cache::flush();
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-mobile', $input)
+            ->assertStatus(409)->assertJsonPath('code', 'duplicate_request');
+        $this->assertSame(1, $attempts);
+        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'GUARD-CHECKOUT']);
+        $this->assertDatabaseHas('bc_sale_submission_guards', ['status' => 'held', 'user_id' => $owner->id]);
+    }
+
+    public function test_mobile_completed_sale_is_returned_after_idempotency_cache_expires(): void
+    {
+        [$owner, $session, $posInput] = $this->posCheckoutFixture();
+        $posInput['staff_note'] = 'mobile_ref:mobile-completed';
+        GuardedMobileSaleTestController::$posInput = $posInput;
+        $permissions = \Mockery::mock(\App\Services\RuntimePermissions::class);
+        $permissions->shouldReceive('ensureCacheKeyPathWritable')->andReturnNull();
+        $this->app->instance(\App\Services\RuntimePermissions::class, $permissions);
+        Route::middleware('web')->post('/test-guarded-mobile', [GuardedMobileSaleTestController::class, 'store']);
+        Http::fake();
+        $input = [
+            'location_id' => $posInput['location_id'], 'contact_id' => $posInput['contact_id'],
+            'status' => 'final', 'client_reference' => 'mobile-completed',
+            'items' => [['variation_id' => $posInput['products'][0]['variation_id'], 'quantity' => 1]],
+        ];
+
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-mobile', $input)
+            ->assertStatus(201);
+        Cache::flush();
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-mobile', $input)
+            ->assertOk();
+        $this->assertSame(1, \App\Transaction::where('invoice_no', 'GUARD-CHECKOUT')->count());
+    }
+
+    private function posCheckoutFixture(): array
+    {
+        $fixture = ($this->saleFactory())('GUARD-FIXTURE');
+        $business = \App\Business::findOrFail($fixture->business_id);
+        $line = $fixture->sell_lines->first();
+        $line->product->update(['enable_stock' => false]);
+        $owner = \App\User::findOrFail($business->owner_id);
+        foreach (['sell.create', 'access_all_locations'] as $name) {
+            $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($name));
+        }
+
+        \App\CashRegister::create([
+            'business_id' => $business->id, 'user_id' => $owner->id,
+            'location_id' => $fixture->location_id, 'status' => 'open',
+        ]);
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class)->makePartial();
+        $module->shouldReceive('isSubscribed', 'isQuotaAvailable')->andReturn(true);
+        $module->shouldReceive('isModuleEnabled')->andReturn(false);
+        $module->shouldReceive('getModuleData')->andReturn([]);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+        $notification = \Mockery::mock(\App\Utils\NotificationUtil::class);
+        $notification->shouldReceive('autoSendNotification')->andReturn(null);
+        $this->app->instance(\App\Utils\NotificationUtil::class, $notification);
+        $audit = \Mockery::mock(\App\Services\SellPostingAuditService::class);
+        $audit->shouldReceive('reconcileTransaction')->andReturn([]);
+        $this->app->instance(\App\Services\SellPostingAuditService::class, $audit);
+        Route::middleware('web')->post('/test-guarded-pos', [\App\Http\Controllers\SellPosController::class, 'store']);
+
+        return [$owner, [
+            'user.business_id' => $business->id, 'user.id' => $owner->id,
+            'business.accounting_method' => 'fifo',
+            'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
+        ], [
+            'status' => 'final', 'invoice_no' => 'GUARD-CHECKOUT',
+            'bc_submission_token' => str_repeat('a', 32),
+            'contact_id' => $fixture->contact_id, 'location_id' => $fixture->location_id,
+            'discount_type' => 'fixed', 'discount_amount' => 0, 'tax_rate_id' => null,
+            'final_total' => 15, 'payment_status' => 'paid', 'change_return' => 0,
+            'payment' => [['amount' => '15', 'cash_tendered' => '15', 'method' => 'cash'], 'change_return' => ['method' => 'cash']],
+            'products' => [[
+                'product_id' => $line->product_id, 'variation_id' => $line->variation_id,
+                'quantity' => 1, 'unit_price' => 15, 'unit_price_inc_tax' => 15,
+                'line_discount_type' => 'fixed', 'line_discount_amount' => 0,
+                'item_tax' => 0, 'tax_id' => null, 'enable_stock' => 0,
+                'product_type' => 'single', 'product_unit_id' => $line->product->unit_id,
+            ]],
+        ]];
+    }
+}
+
+class GuardedMobileSaleTestController extends \App\Http\Controllers\Api\Mobile\SaleController
+{
+    public static array $posInput = [];
+
+    protected function buildPosInput(\Illuminate\Http\Request $request, array $data)
+    {
+        return self::$posInput;
+    }
+}

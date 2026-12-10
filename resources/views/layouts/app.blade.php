@@ -25,6 +25,23 @@
 <html class="tw-bg-white tw-scroll-smooth" lang="{{ app()->getLocale() }}"
     dir="{{ in_array(session()->get('user.language', config('app.locale')), config('constants.langs_rtl')) ? 'rtl' : 'ltr' }}">
 <head>
+    @if(session('bc_submission_completed'))
+        <script>
+            (function (completed) {
+                try {
+                    navigator.locks.request(completed.storage_key, function () {
+                        if (localStorage.getItem(completed.storage_key) === completed.token) {
+                            localStorage.removeItem(completed.storage_key);
+                        }
+                    }).catch(function (error) {
+                        console.error('Unable to clear the completed Business Central sale identity.', error);
+                    });
+                } catch (error) {
+                    console.error('Unable to clear the completed Business Central sale identity.', error);
+                }
+            })(@json(session('bc_submission_completed')));
+        </script>
+    @endif
     <!-- Tell the browser to be responsive to screen width -->
     <meta charset="utf-8">
     <meta id="meta-viewport" name="viewport" content="width=device-width, initial-scale=1">
