@@ -22,7 +22,7 @@ class MpesaCallbackController extends Controller
 
     public function handleCallback(Request $request)
 {
-    Log::info('📩 M-Pesa Callback Received:', $request->all());
+    Log::info('M-Pesa callback received.');
 
     $callback = $request->input('Body.stkCallback');
 
@@ -85,6 +85,22 @@ class MpesaCallbackController extends Controller
 
     if ($payment->transaction_status !== 'pending') {
         if (in_array($payment->transaction_status, ['paid', 'success'], true)
+            && MpesaPayment::normalizePaymentType($payment) === MpesaPayment::TYPE_SELL
+            && $resultCode == 0
+            && (string) $payment->merchant_request_id === (string) $merchantRequestID
+            && (string) $payment->checkout_request_id === (string) $checkoutRequestID) {
+            $items = $callback['CallbackMetadata']['Item'] ?? [];
+            if (! is_array($items)) {
+                Log::warning('Invalid Safaricom callback metadata for payer name.', ['payment_id' => $payment->id]);
+                $items = [];
+            }
+            $receipt = collect($items)->firstWhere('Name', 'MpesaReceiptNumber')['Value'] ?? null;
+            $payerName = MpesaPayment::safaricomPayerName($items);
+            if ($payerName !== null && ! empty($receipt) && $receipt === $payment->mpesa_receipt_number) {
+                $payment->update(['payer_name' => $payerName]);
+            }
+        }
+        if (in_array($payment->transaction_status, ['paid', 'success'], true)
             && MpesaPayment::normalizePaymentType($payment) === MpesaPayment::TYPE_SUBSCRIPTION) {
             $activated = app(SubscriptionController::class)->activateSubscription($payment);
             if (!$activated) {
@@ -106,39 +122,35 @@ class MpesaCallbackController extends Controller
     if ($resultCode == 0) {
         $metadata = collect($callback['CallbackMetadata']['Item'] ?? []);
 
-        Log::info("📦 Callback Metadata: ", $metadata->toArray()); // Useful for debugging
-
         $amount   = $metadata->firstWhere('Name', 'Amount')['Value'] ?? null;
         $receipt  = $metadata->firstWhere('Name', 'MpesaReceiptNumber')['Value'] ?? null;
         $phone    = $metadata->firstWhere('Name', 'PhoneNumber')['Value'] ?? null;
-        $firstName  = $metadata->firstWhere('Name', 'FirstName')['Value'] ?? '';
-        $middleName = $metadata->firstWhere('Name', 'MiddleName')['Value'] ?? '';
-        $lastName   = $metadata->firstWhere('Name', 'LastName')['Value'] ?? '';
+        if (MpesaPayment::normalizePaymentType($payment) === MpesaPayment::TYPE_SELL) {
+            $payerName = (string) $payment->merchant_request_id === (string) $merchantRequestID
+                && (string) $payment->checkout_request_id === (string) $checkoutRequestID && ! empty($receipt)
+                ? (MpesaPayment::safaricomPayerName($metadata->all()) ?? $payment->payer_name)
+                : $payment->payer_name;
+        } else {
+            $firstName  = $metadata->firstWhere('Name', 'FirstName')['Value'] ?? '';
+            $middleName = $metadata->firstWhere('Name', 'MiddleName')['Value'] ?? '';
+            $lastName   = $metadata->firstWhere('Name', 'LastName')['Value'] ?? '';
+            $payerName = trim("{$firstName} {$middleName} {$lastName}");
 
-        // Use names from callback if available, otherwise use user input names from database
-        $payerName = trim("{$firstName} {$middleName} {$lastName}");
-        
-        // If callback names are empty, use the user input names stored in the payment record
-        if (empty($payerName)) {
-            $payerName = trim("{$payment->first_name} {$payment->middle_name} {$payment->last_name}");
-            Log::info("📝 Using user input names: $payerName");
-        }
-        
-        // If both callback and user input names are empty, use the user's first name + last name
-        if (empty($payerName)) {
-            // Build name from available user input fields
-            $nameParts = [];
-            if (!empty($payment->first_name)) $nameParts[] = $payment->first_name;
-            if (!empty($payment->last_name)) $nameParts[] = $payment->last_name;
-            
-            $payerName = implode(' ', $nameParts);
-            
-            if (!empty($payerName)) {
-                Log::info("👤 Using combined user names: $payerName");
-            } else {
-                // Final fallback - use account reference or phone
-                $payerName = !empty($payment->account_reference) ? "Customer {$payment->account_reference}" : "Customer";
-                Log::info("🔤 Using account reference fallback: $payerName");
+            if (empty($payerName)) {
+                $payerName = trim("{$payment->first_name} {$payment->middle_name} {$payment->last_name}");
+                Log::info("📝 Using user input names: $payerName");
+            }
+            if (empty($payerName)) {
+                $nameParts = [];
+                if (!empty($payment->first_name)) $nameParts[] = $payment->first_name;
+                if (!empty($payment->last_name)) $nameParts[] = $payment->last_name;
+                $payerName = implode(' ', $nameParts);
+                if (!empty($payerName)) {
+                    Log::info("👤 Using combined user names: $payerName");
+                } else {
+                    $payerName = !empty($payment->account_reference) ? "Customer {$payment->account_reference}" : "Customer";
+                    Log::info("🔤 Using account reference fallback: $payerName");
+                }
             }
         }
 
@@ -156,7 +168,7 @@ class MpesaCallbackController extends Controller
     // Persist canonical status 'paid' so other codepaths treat it consistently
     $payment->transaction_status   = 'paid';
 
-    Log::info("✅ M-Pesa Payment success | Receipt: $receipt | Phone: $phone | Amount: $amount | Payer: $payerName");
+    Log::info('M-Pesa payment confirmed.', ['payment_id' => $payment->id]);
     } else {
         $payment->transaction_status = 'failed';
         Log::warning("❌ M-Pesa Payment Failed | Reason: $resultDesc | ID: $merchantRequestID");

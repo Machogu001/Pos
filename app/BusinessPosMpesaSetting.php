@@ -12,6 +12,7 @@ class BusinessPosMpesaSetting extends Model
 
     protected $casts = [
         'enabled' => 'boolean',
+        'use_child_paybills' => 'boolean',
         'consumer_key' => 'encrypted',
         'consumer_secret' => 'encrypted',
         'passkey' => 'encrypted',

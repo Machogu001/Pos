@@ -1669,6 +1669,7 @@
                     <input type="hidden" name="recent_limit" value="{{ $settings?->recent_limit ?? 5 }}">
                     <input type="hidden" name="business_central_enabled" value="0">
                     <input type="hidden" name="business_central_require_sale_sync" value="0">
+                    <input type="hidden" name="business_central_pos_balance_sync_enabled" value="0">
                     <input type="hidden" name="business_central_item_tracking_enabled" value="0">
                     <input type="hidden" name="business_central_item_barcodes_enabled" value="0">
                     <input type="hidden" name="business_central_vat_enabled" value="0">
@@ -1757,6 +1758,11 @@
                                 <span class="text-muted small ms-1">
                                     {{ !empty($settings?->business_central_last_sync_at) ? 'Last successful sync: '.$settings->business_central_last_sync_at : 'No successful synchronization recorded yet.' }}
                                 </span>
+                                @can('admin')
+                                @if(auth()->user()->isAdmin() && \Illuminate\Support\Facades\Schema::hasTable('bc_sale_submission_guards'))
+                                    <a class="ms-2" href="{{ route('admin.settings.business-central.sale-review') }}">Review held sales</a>
+                                @endif
+                                @endcan
                             </div>
                         </div>
 
@@ -1851,6 +1857,21 @@
                                                        {{ ($settings?->business_central_require_sale_sync ?? false) ? 'checked' : '' }}>
                                                 <label class="bc-toggle-slider" for="businessCentralRequireSaleSync">
                                                     <span class="sr-only">Toggle required BC posting</span>
+                                                </label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
+                                        <div class="bc-toggle-card mt-3">
+                                            <div class="bc-toggle-copy">
+                                                <label class="fw-bold mb-1" for="businessCentralPosBalanceSync">Sync POS credit-sale balances from BC</label>
+                                                <small class="text-muted d-block">On: due and partially paid POS sales use the BC customer ledger balance and must be settled in BC. Off: no new POS sales are added; previously synchronized sales continue to be checked. Add Sale invoices are unaffected.</small>
+                                            </div>
+                                            <div class="bc-toggle-control">
+                                                <input class="bc-toggle-input" type="checkbox" name="business_central_pos_balance_sync_enabled"
+                                                       id="businessCentralPosBalanceSync" value="1"
+                                                       {{ ($settings?->business_central_pos_balance_sync_enabled ?? config('services.business_central_pos_balance_sync', false)) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralPosBalanceSync">
+                                                    <span class="sr-only">Toggle BC POS credit-sale balance sync</span>
                                                 </label>
                                                 <span class="bc-toggle-state" aria-hidden="true"></span>
                                             </div>

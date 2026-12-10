@@ -468,7 +468,7 @@ class SellController extends Controller
                             }
                             $html .= '<li class="divider"></li>';
                             if (! $only_shipments) {
-                                if ($row->is_direct_sale == 0 && ! auth()->user()->can('sell.update') &&
+                                if ($row->is_direct_sale == 0 && ! $row->usesBusinessCentralPayments() && ! auth()->user()->can('sell.update') &&
                                 auth()->user()->can('edit_pos_payment')) {
                                     $html .= '<li><a href="'.route('edit-pos-payment', [$row->id]).'" 
                                     ><i class="fas fa-money-bill-alt"></i> '.__('lang_v1.add_edit_payment').
@@ -710,6 +710,7 @@ class SellController extends Controller
 
         $bcService = app(BusinessCentralSyncService::class);
         $bc_inline_entry = $bcService->enabledFor((int) $business_id);
+        $bc_submission_guard = $bc_inline_entry && \App\Services\BusinessCentralSaleSubmission::available();
         $bc_branch_routing = $bcService->routesCustomerLocationsFor((int) $business_id);
         $bc_branch_locations = $bc_branch_routing
             ? $bcService->saleLocationOptions((int) $business_id, auth()->user()->permitted_locations())
@@ -848,6 +849,7 @@ class SellController extends Controller
                 'default_price_group_id',
                 'change_return',
                 'bc_inline_entry',
+                'bc_submission_guard',
                 'bc_salesperson_code',
                 'bc_location_codes',
                 'bc_branch_routing',

@@ -740,7 +740,9 @@ class TransactionUtil extends Util
         }
         if ($transaction->usesBusinessCentralPayments()) {
             throw \Illuminate\Validation\ValidationException::withMessages([
-                'payment' => 'Add Sale invoice payments are managed in Business Central. Use POS for over-the-counter payments.',
+                'payment' => $transaction->is_direct_sale
+                    ? 'Add Sale invoice payments are managed in Business Central. Use POS for over-the-counter payments.'
+                    : 'This invoice is managed in Business Central. Record its settlement in Business Central.',
             ]);
         }
         app(\App\Services\BusinessCentralSyncService::class)->validatePosChangeUntilCreditAvailable($transaction, $payments, $uf_data);
@@ -2862,6 +2864,15 @@ class TransactionUtil extends Util
      */
     public function getSellTotals($business_id, $start_date = null, $end_date = null, $location_id = null, $created_by = null, $permitted_locations = null)
     {
+        $dueSql = 'final_total - (SELECT COALESCE(SUM(IF(tp.is_return = 1, -1*tp.amount, tp.amount)), 0) FROM transaction_payments as tp WHERE tp.transaction_id = transactions.id)';
+        if (app(\App\Services\BusinessCentralSyncService::class)->enabledFor((int) $business_id)) {
+            $dueSql = "CASE WHEN transactions.is_direct_sale = 1 AND transactions.bc_invoice_payment_synced_at IS NULL
+                THEN transactions.final_total
+                WHEN transactions.bc_invoice_payment_synced_at IS NOT NULL
+                THEN COALESCE(transactions.bc_invoice_remaining_amount, transactions.final_total)
+                ELSE {$dueSql} END";
+        }
+
                 $query = Transaction::where('transactions.business_id', $business_id)
                                         ->where('transactions.type', 'sell')
                                         ->where('transactions.status', 'final')
@@ -2873,7 +2884,7 @@ class TransactionUtil extends Util
                     ->select(
                         DB::raw('SUM(final_total) as total_sell'),
                         DB::raw('SUM(final_total - tax_amount) as total_exc_tax'),
-                        DB::raw('SUM(final_total - (SELECT COALESCE(SUM(IF(tp.is_return = 1, -1*tp.amount, tp.amount)), 0) FROM transaction_payments as tp WHERE tp.transaction_id = transactions.id) )  as total_due'),
+                        DB::raw("SUM({$dueSql}) as total_due"),
                         DB::raw('SUM(total_before_tax) as total_before_tax'),
                         DB::raw('SUM(shipping_charges) as total_shipping_charges'),
                         DB::raw('SUM(additional_expense_value_1 + additional_expense_value_2 + additional_expense_value_3 + additional_expense_value_4) as total_expense')
@@ -3454,7 +3465,9 @@ class TransactionUtil extends Util
 
         if ($due_transactions->contains(fn ($transaction) => $transaction->usesBusinessCentralPayments())) {
             throw \Illuminate\Validation\ValidationException::withMessages([
-                'payment' => 'This customer has Add Sale invoices managed in Business Central. Record their settlement in BC, not as a POS customer payment.',
+                'payment' => $due_transactions->contains(fn ($transaction) => ! $transaction->is_direct_sale && $transaction->usesBusinessCentralPayments())
+                    ? 'This customer has invoices managed in Business Central. Record their settlement in BC, not as a POS customer payment.'
+                    : 'This customer has Add Sale invoices managed in Business Central. Record their settlement in BC, not as a POS customer payment.',
             ]);
         }
 
@@ -5857,7 +5870,7 @@ protected function mapPurchaseSellForStocktakeReduction($business_id, $sell_line
     {
         $totalPaidSql = '(SELECT SUM(IF(TP.is_return = 1,-1*TP.amount,TP.amount)) FROM transaction_payments AS TP WHERE TP.transaction_id=transactions.id)';
         if ($sale_type === 'sell' && app(\App\Services\BusinessCentralSyncService::class)->enabledFor((int) $business_id)) {
-            $totalPaidSql = "CASE WHEN transactions.is_direct_sale = 1 AND (transactions.sub_type IS NULL OR transactions.sub_type != 'subscription_invoice')
+            $totalPaidSql = "CASE WHEN (transactions.is_direct_sale = 1 OR transactions.bc_invoice_payment_synced_at IS NOT NULL) AND (transactions.sub_type IS NULL OR transactions.sub_type != 'subscription_invoice')
                 THEN CASE WHEN transactions.bc_invoice_payment_synced_at IS NULL THEN 0
                     ELSE GREATEST(0, transactions.bc_invoice_amount - transactions.bc_invoice_remaining_amount) END
                 ELSE ".$totalPaidSql.' END';

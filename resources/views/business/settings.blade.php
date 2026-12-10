@@ -1,6 +1,10 @@
 @extends('layouts.app')
 @section('title', __('business.business_settings'))
 
+@section('css')
+<link rel="stylesheet" href="{{ asset('css/sweetalert2.min.css?v=' . filemtime(public_path('css/sweetalert2.min.css'))) }}">
+@endsection
+
 @section('content')
 
 <!-- Content Header (Page header) -->
@@ -107,6 +111,7 @@
 <!-- /.content -->
 @stop
 @section('javascript')
+<script src="{{ asset('js/sweetalert2.min.js?v=' . filemtime(public_path('js/sweetalert2.min.js'))) }}"></script>
 <script type="text/javascript">
     __page_leave_confirmation('#bussiness_edit_form');
     $(document).on('ifToggled', '#use_superadmin_settings', function() {

@@ -47,7 +47,9 @@ class PosMpesaReceiptService
             ]);
         }
         foreach ($context['receipt_ids'] as $id) {
-            $context['receipts']->firstWhere('id', $id)->update([
+            $receipt = $context['receipts']->firstWhere('id', $id);
+            $receipt->update([
+                'pos_location_id' => $receipt->pos_location_id ?: $transaction->location_id,
                 'consumed_by_transaction_id' => $transaction->id,
                 'consumed_at' => now(),
             ]);
@@ -117,8 +119,19 @@ class PosMpesaReceiptService
                 $this->fail(__('payment.mpesa_already_used'));
             }
             $seen[$receipt->id] = true;
+            if ($receipt->c2b_shared) {
+                $cashier = auth()->user();
+                $locations = $cashier?->permitted_locations($transaction->business_id);
+                if (! $cashier || (int) $cashier->business_id !== (int) $transaction->business_id
+                    || ($locations !== 'all' && ! in_array((int) $transaction->location_id, $locations))
+                    || ! \App\BusinessLocation::where('business_id', $transaction->business_id)
+                        ->whereKey($transaction->location_id)->where('is_active', 1)->exists()) {
+                    $this->fail(__('payment.pos_mpesa_wrong_branch'));
+                }
+            }
             if ((int) $receipt->business_id !== (int) $transaction->business_id
-                || (int) $receipt->pos_location_id !== (int) $transaction->location_id) {
+                || ((int) $receipt->pos_location_id !== (int) $transaction->location_id
+                    && ! ($receipt->c2b_shared && $receipt->pos_location_id === null))) {
                 $this->fail(__('payment.pos_mpesa_wrong_branch'));
             }
             if ($receipt->transaction_status !== 'paid' || $receipt->payment_type !== MpesaPayment::TYPE_SELL) {

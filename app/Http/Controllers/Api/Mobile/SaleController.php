@@ -9,6 +9,8 @@ use App\Contact;
 use App\Events\SellCreatedOrModified;
 use App\Services\MobilePricingService;
 use App\Services\MobileStockService;
+use App\Services\BusinessCentralSaleSubmission;
+use App\Services\BusinessCentralSyncService;
 use App\Services\RuntimePermissions;
 use App\Transaction;
 use App\Utils\CashRegisterUtil;
@@ -168,12 +170,46 @@ class SaleController extends BaseMobileController
             }
 
             $transactionLevel = DB::transactionLevel();
+            $bcSubmission = null;
             try {
                 if ($existingId = Cache::get($mapKey)) {
                     $existing = $this->findAuthorizedSale($request, (int) $existingId);
                     if ($existing) {
                         return $this->success($this->saleWithReceipt($existing), [], 200);
                     }
+                }
+
+                if ($data['status'] === 'final'
+                    && BusinessCentralSaleSubmission::available()
+                    && app(BusinessCentralSyncService::class)->enabledFor((int) $user->business_id)) {
+                    $postingKey = BusinessCentralSaleSubmission::mobileKey(
+                        $data['client_reference'],
+                        (int) $user->business_id,
+                        (int) $user->id
+                    );
+                    $bcSubmission = BusinessCentralSaleSubmission::acquire(
+                        $postingKey,
+                        (int) $user->business_id,
+                        (int) $user->id
+                    );
+                    if ($bcSubmission === null) {
+                        $outcome = BusinessCentralSaleSubmission::duplicateOutcome(
+                            $postingKey, (int) $user->business_id, (int) $user->id
+                        );
+                        if ($outcome['completed']) {
+                            $existing = $this->findAuthorizedSale($request, (int) $outcome['transaction_id']);
+                            if ($existing) {
+                                return $this->success($this->saleWithReceipt($existing), [], 200);
+                            }
+                            return $this->error('Saved sale not found or not accessible.', 404, 'not_found');
+                        }
+                        return $this->error(
+                            $outcome['message'],
+                            409,
+                            'duplicate_request'
+                        );
+                    }
+                    $bcSubmission->saveRecoverySnapshot($data, 'mobile');
                 }
 
                 DB::beginTransaction();
@@ -198,6 +234,9 @@ class SaleController extends BaseMobileController
                 $posRequest->headers->set('Accept', 'application/json');
                 $posRequest->setLaravelSession($request->session());
                 $posRequest->setUserResolver(fn () => $user);
+                if ($bcSubmission !== null) {
+                    $posRequest->attributes->set('bc_sale_submission', $bcSubmission);
+                }
 
                 $output = app(\App\Http\Controllers\SellPosController::class)->store($posRequest);
                 if (! is_array($output)) {
@@ -230,13 +269,19 @@ class SaleController extends BaseMobileController
 
                 return $this->success($this->saleWithReceipt($transaction), [], 201);
             } finally {
-                while (DB::transactionLevel() > $transactionLevel) {
-                    DB::rollBack();
-                }
-                if ($lock) {
-                    optional($lock)->release();
-                } else {
-                    Cache::forget($lockKey);
+                try {
+                    while (DB::transactionLevel() > $transactionLevel) {
+                        DB::rollBack();
+                    }
+                    if ($bcSubmission !== null) {
+                        $bcSubmission->finish();
+                    }
+                } finally {
+                    if ($lock) {
+                        optional($lock)->release();
+                    } else {
+                        Cache::forget($lockKey);
+                    }
                 }
             }
         } catch (\Throwable $exception) {

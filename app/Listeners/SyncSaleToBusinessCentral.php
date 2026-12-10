@@ -4,6 +4,7 @@ namespace App\Listeners;
 
 use App\Events\SellCreatedOrModified;
 use App\Exceptions\BusinessCentralResponseException;
+use App\Exceptions\BusinessCentralSaleReconciliationRequired;
 use App\Services\BusinessCentralSyncService;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -36,7 +37,10 @@ class SyncSaleToBusinessCentral
             ];
         } catch (Throwable $e) {
             $businessCentralError = BusinessCentralResponseException::messageForUser($e);
-            Log::warning('Immediate Business Central sale sync failed; the scheduled sync will retry it.', [
+            $held = $e instanceof BusinessCentralSaleReconciliationRequired;
+            Log::warning($held
+                ? 'Business Central sale sync requires reconciliation.'
+                : 'Immediate Business Central sale sync failed; the scheduled sync will retry it.', [
                 'transaction_id' => $event->transaction->id,
                 'error' => $e->getMessage(),
             ]);
@@ -47,7 +51,9 @@ class SyncSaleToBusinessCentral
                 'success' => false,
                 'error' => $businessCentralError,
                 'message' => $businessCentralError,
-                'notice' => 'Sale saved in POS. Business Central synchronization will retry automatically.',
+                'notice' => $held
+                    ? 'Sale saved in POS. Business Central requires reconciliation; do not retry it.'
+                    : 'Sale saved in POS. Business Central synchronization will retry automatically.',
             ];
         }
     }

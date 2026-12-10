@@ -1,6 +1,7 @@
 codeunit 50603 "BreMac POS Sales Integration"
 {
     Permissions = tabledata Customer = R,
+        tabledata "BreMac POS Post Guard" = RIMD,
         tabledata "Custom Report Selection" = R,
         tabledata "Default Dimension" = R,
         tabledata "Cust. Ledger Entry" = RM,
@@ -20,6 +21,102 @@ codeunit 50603 "BreMac POS Sales Integration"
         tabledata "Sales Shipment Header" = R,
         tabledata "Salesperson/Purchaser" = R;
 
+    procedure PostSaleV7(SaleJson: Text): Text
+    var
+        Guard: Record "BreMac POS Post Guard";
+        Invoice: Record "Sales Invoice Header";
+        CryptographyManagement: Codeunit "Cryptography Management";
+        Payload: JsonObject;
+        Response: JsonObject;
+        HashAlgorithm: Option MD5,SHA1,SHA256,SHA384,SHA512;
+        PostingKeyText: Text;
+        ExternalNumberText: Text;
+        CustomerNumberText: Text;
+        PostingKey: Code[50];
+        ExternalNumber: Code[35];
+        CustomerNumber: Code[20];
+        PayloadHash: Text[64];
+        DraftNo: Code[20];
+        ResponseJson: Text;
+    begin
+        Payload.ReadFrom(SaleJson);
+        PostingKeyText := GetRequiredText(Payload, 'postingKey');
+        ExternalNumberText := GetRequiredText(Payload, 'externalDocumentNumber');
+        CustomerNumberText := GetRequiredText(Payload, 'customerNumber');
+        if (StrLen(PostingKeyText) > MaxStrLen(Guard."Posting Key")) or
+           (StrLen(ExternalNumberText) > MaxStrLen(Guard."External Document No.")) or
+           (StrLen(CustomerNumberText) > MaxStrLen(Guard."Customer No."))
+        then
+            Error('The POS posting key, external document number or customer number is too long.');
+
+        PostingKey := PostingKeyText;
+        ExternalNumber := ExternalNumberText;
+        CustomerNumber := CustomerNumberText;
+        PayloadHash := CryptographyManagement.GenerateHash(SaleJson, HashAlgorithm::SHA256);
+        Guard.LockTable();
+        if Guard.Get(PostingKey) then begin
+            if (Guard."External Document No." <> ExternalNumber) or
+               (Guard."Customer No." <> CustomerNumber) or
+               (Guard."Payload Hash" <> PayloadHash)
+            then
+                Error('The POS posting key is already associated with a different sale.');
+            if not Guard.Completed then
+                Error('This POS sale is already being posted or requires reconciliation in Business Central.');
+            if not Invoice.Get(Guard."Posted Invoice No.") then
+                Error('The posted invoice for this POS sale could not be found. Reconcile it before retrying.');
+            exit(PostedInvoiceResponse(Invoice));
+        end;
+
+        Guard.SetRange("External Document No.", ExternalNumber);
+        if not Guard.IsEmpty() then
+            Error('The POS invoice number is already associated with another posting key. Reconcile it before retrying.');
+        Guard.Reset();
+        Invoice.SetRange("External Document No.", ExternalNumber);
+        if not Invoice.IsEmpty() then
+            Error('The POS invoice number already exists in Business Central. Reconcile it before posting.');
+        Invoice.Reset();
+
+        Guard.Init();
+        Guard."Posting Key" := PostingKey;
+        Guard."External Document No." := ExternalNumber;
+        Guard."Customer No." := CustomerNumber;
+        Guard."Payload Hash" := PayloadHash;
+        Guard.Insert(true);
+        Commit();
+
+        ExecutePostSale(SaleJson, DraftNo, ResponseJson, GetOptionalBoolean(Payload, 'usePosLocation'), true);
+        Response.ReadFrom(ResponseJson);
+        FindPostedInvoiceById(GetRequiredText(Response, 'id'), Invoice);
+        Invoice.TestField("External Document No.", ExternalNumber);
+        Invoice.TestField("Sell-to Customer No.", CustomerNumber);
+        Guard.Get(PostingKey);
+        Guard.Completed := true;
+        Guard."Posted Invoice No." := Invoice."No.";
+        Guard.Modify(true);
+        Commit();
+        exit(ResponseJson);
+    end;
+
+    procedure GetSaleGuardStatus(PostingKeyText: Text): Text
+    var
+        Guard: Record "BreMac POS Post Guard";
+        Result: JsonObject;
+        Response: Text;
+    begin
+        if (PostingKeyText = '') or (StrLen(PostingKeyText) > MaxStrLen(Guard."Posting Key")) then
+            Error('The POS posting key is missing or too long.');
+        Result.Add('success', true);
+        Result.Add('found', Guard.Get(PostingKeyText));
+        if Guard."Posting Key" <> '' then begin
+            Result.Add('externalDocumentNumber', Guard."External Document No.");
+            Result.Add('customerNumber', Guard."Customer No.");
+            Result.Add('completed', Guard.Completed);
+            Result.Add('postedInvoiceNumber', Guard."Posted Invoice No.");
+        end;
+        Result.WriteTo(Response);
+        exit(Response);
+    end;
+
     procedure GetVatConfiguration(): Text
     var
         Integration: Codeunit "BreMac POS Integration";
@@ -36,7 +133,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         Payload.ReadFrom(SaleJson);
         if not GetOptionalBoolean(Payload, 'validateVat') then
             Error('VAT-validated posting requires the POS VAT configuration.');
-        ExecutePostSale(SaleJson, DraftNo, ResponseJson, GetOptionalBoolean(Payload, 'usePosLocation'));
+        ExecutePostSale(SaleJson, DraftNo, ResponseJson, GetOptionalBoolean(Payload, 'usePosLocation'), false);
         exit(ResponseJson);
     end;
 
@@ -45,7 +142,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         DraftNo: Code[20];
         ResponseJson: Text;
     begin
-        ExecutePostSale(SaleJson, DraftNo, ResponseJson, false);
+        ExecutePostSale(SaleJson, DraftNo, ResponseJson, false, false);
         exit(ResponseJson);
     end;
 
@@ -69,7 +166,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         DraftNo: Code[20];
         ResponseJson: Text;
     begin
-        ExecutePostSale(SaleJson, DraftNo, ResponseJson, true);
+        ExecutePostSale(SaleJson, DraftNo, ResponseJson, true, false);
         exit(ResponseJson);
     end;
 
@@ -546,7 +643,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         exit(ResponseText);
     end;
 
-    local procedure ExecutePostSale(SaleJson: Text; var DraftNo: Code[20]; var ResponseJson: Text; UsePosLocation: Boolean)
+    local procedure ExecutePostSale(SaleJson: Text; var DraftNo: Code[20]; var ResponseJson: Text; UsePosLocation: Boolean; RejectExistingInvoice: Boolean)
     var
         Customer: Record Customer;
         Currency: Record Currency;
@@ -590,6 +687,8 @@ codeunit 50603 "BreMac POS Sales Integration"
         Location.Get(LocationCode);
 
         if FindPostedInvoice(ExternalDocumentNumber, CustomerNumber, SalesInvoiceHeader) then begin
+            if RejectExistingInvoice then
+                Error('The POS invoice number already exists in Business Central. Reconcile it before posting.');
             ResponseJson := PostedInvoiceResponse(SalesInvoiceHeader);
             exit;
         end;
@@ -660,8 +759,17 @@ codeunit 50603 "BreMac POS Sales Integration"
         EnsurePostingNumbersAvailable(SalesHeader);
         SalesHeader.SendToPosting(Codeunit::"Sales-Post");
 
-        if not FindPostedInvoice(ExternalDocumentNumber, CustomerNumber, SalesInvoiceHeader) then
-            Error('Business Central posted the POS sale but the posted invoice could not be resolved.');
+        if RejectExistingInvoice then begin
+            SalesInvoiceHeader.Reset();
+            SalesInvoiceHeader.SetRange("Order No.", DraftNo);
+            if not SalesInvoiceHeader.FindFirst() then
+                Error('Business Central posted the POS sale but its posted invoice could not be resolved.');
+            if SalesInvoiceHeader.Next() <> 0 then
+                Error('More than one posted invoice was found for this POS order. Reconcile it before retrying.');
+            SalesInvoiceHeader.FindFirst();
+        end else
+            if not FindPostedInvoice(ExternalDocumentNumber, CustomerNumber, SalesInvoiceHeader) then
+                Error('Business Central posted the POS sale but the posted invoice could not be resolved.');
 
         ResponseJson := PostedInvoiceResponse(SalesInvoiceHeader);
         DraftNo := '';

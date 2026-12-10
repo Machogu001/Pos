@@ -5,6 +5,7 @@ namespace App;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Facades\Log;
 
 class MpesaPayment extends Model
 {
@@ -32,6 +33,7 @@ class MpesaPayment extends Model
         'payment_type',
         'mpesa_receipt_number',
         'c2b_receipt_id',
+        'c2b_shared',
         'merchant_request_id',
         'checkout_request_id',
         'result_code',
@@ -72,6 +74,30 @@ class MpesaPayment extends Model
         }
 
         return null;
+    }
+
+    public static function safaricomPayerName(array $items): ?string
+    {
+        $parts = [];
+        foreach (['FirstName', 'MiddleName', 'LastName'] as $field) {
+            $item = collect($items)->firstWhere('Name', $field);
+            $value = $item['Value'] ?? null;
+            if ($value === null || $value === '') {
+                continue;
+            }
+            if (! is_string($value)) {
+                Log::warning('Invalid Safaricom payer name field.', ['field' => $field]);
+                return null;
+            }
+            $parts[] = trim($value);
+        }
+        $name = trim(implode(' ', array_filter($parts, fn ($part) => $part !== '')));
+        if (mb_strlen($name) > 255) {
+            Log::warning('Safaricom payer name exceeds the payment record limit.');
+            return null;
+        }
+
+        return $name === '' ? null : $name;
     }
 
     public static function normalizePaymentType(self $payment): string

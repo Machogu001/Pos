@@ -60,6 +60,10 @@
 	<input type="hidden" id="default_sale_unit_page" value="direct">
 @endif
 	{!! Form::open(['url' => action([\App\Http\Controllers\SellPosController::class, 'store']), 'method' => 'post', 'id' => 'add_sell_form', 'files' => true ]) !!}
+	@if(!empty($bc_submission_guard))
+		<input type="hidden" name="bc_submission_token" class="bc-submission-token"
+			data-storage-key="bc_sale_submission_{{ session('user.business_id') }}_{{ session('user.id') }}">
+	@endif
 	@if(!empty($bc_branch_routing))
 		<input type="hidden" name="bc_routing_location_code" id="bc_routing_location_code">
 	@endif

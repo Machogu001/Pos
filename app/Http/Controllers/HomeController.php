@@ -511,6 +511,12 @@ class HomeController extends Controller
 
             $dues = $query->select(
                 'transactions.id as id',
+                'transactions.business_id',
+                'transactions.type',
+                'transactions.is_direct_sale',
+                'transactions.sub_type',
+                'transactions.bc_invoice_remaining_amount',
+                'transactions.bc_invoice_payment_synced_at',
                 'c.name as customer',
                 'c.supplier_business_name',
                 'transactions.invoice_no',
@@ -521,8 +527,9 @@ class HomeController extends Controller
 
             return Datatables::of($dues)
                 ->addColumn('due', function ($row) {
-                    $total_paid = ! empty($row->total_paid) ? $row->total_paid : 0;
-                    $due = $row->final_total - $total_paid;
+                    $due = $row->usesBusinessCentralPayments()
+                        ? (float) ($row->bc_invoice_remaining_amount ?? $row->final_total)
+                        : (float) $row->final_total - (float) $row->total_paid;
 
                     return '<span class="display_currency" data-currency_symbol="true">'.
                     $due.'</span>';
@@ -535,10 +542,22 @@ class HomeController extends Controller
 
                     return $row->invoice_no;
                 })
-                ->addColumn('action', '@if(auth()->user()->can("sell.create") || auth()->user()->can("direct_sell.access")) <a href="{{action([\App\Http\Controllers\TransactionPaymentController::class, \'addPayment\'], [$id])}}" class="tw-dw-btn tw-dw-btn-xs tw-dw-btn-outline tw-dw-btn-accent add_payment_modal"><i class="fas fa-money-bill-alt"></i> @lang("purchase.add_payment")</a> @endif')
+                ->addColumn('action', function ($row) {
+                    if ($row->usesBusinessCentralPayments() || ! (auth()->user()->can('sell.create') || auth()->user()->can('direct_sell.access'))) {
+                        return '';
+                    }
+
+                    return '<a href="'.action([\App\Http\Controllers\TransactionPaymentController::class, 'addPayment'], [$row->id]).'" class="tw-dw-btn tw-dw-btn-xs tw-dw-btn-outline tw-dw-btn-accent add_payment_modal"><i class="fas fa-money-bill-alt"></i> '.__('purchase.add_payment').'</a>';
+                })
                 ->editColumn('customer', '@if(!empty($supplier_business_name)) {{$supplier_business_name}}, <br> @endif {{$customer}}')
                 ->removeColumn('supplier_business_name')
                 ->removeColumn('id')
+                ->removeColumn('business_id')
+                ->removeColumn('type')
+                ->removeColumn('is_direct_sale')
+                ->removeColumn('sub_type')
+                ->removeColumn('bc_invoice_remaining_amount')
+                ->removeColumn('bc_invoice_payment_synced_at')
                 ->removeColumn('final_total')
                 ->removeColumn('total_paid')
                 ->rawColumns([0, 1, 2, 3])

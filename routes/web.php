@@ -927,6 +927,7 @@ Route::prefix('admin')->middleware(['auth', 'admin', 'AdminSidebarMenu'])->group
     Route::post('/settings/business-central/companies', [AdminController::class, 'getBusinessCentralCompanies'])->name('admin.settings.business-central.companies');
     Route::get('/settings/business-central/locations', [AdminController::class, 'businessCentralLocations'])->name('admin.settings.business-central.locations');
     Route::get('/settings/business-central/sync-status', [AdminController::class, 'businessCentralSyncStatus'])->name('admin.settings.business-central.sync-status');
+    Route::get('/settings/business-central/sale-review', [AdminController::class, 'businessCentralSaleReview'])->name('admin.settings.business-central.sale-review');
     Route::post('/settings/toggle-subscription-requirement', [AdminController::class, 'toggleSubscriptionRequirement'])->name('admin.settings.toggle-subscription-requirement');
     Route::post('/settings/update-subscription-mpesa', [AdminController::class, 'updateSubscriptionMpesaCredentials'])->name('admin.settings.update-subscription-mpesa');
     Route::get('/settings/preview-registration-email', [AdminController::class, 'previewRegistrationEmail'])->name('admin.settings.previewRegistrationEmail');
@@ -970,6 +971,10 @@ Route::post('/mpesa/c2b/{location}/validation', [\App\Http\Controllers\PosMpesaC
     ->middleware('signed')->name('pos.mpesa.c2b.validation');
 Route::post('/mpesa/c2b/{location}/confirmation', [\App\Http\Controllers\PosMpesaC2bController::class, 'confirmIncoming'])
     ->middleware('signed')->name('pos.mpesa.c2b.confirmation');
+Route::post('/c2b/{location}/validation', [\App\Http\Controllers\PosMpesaC2bController::class, 'validateIncoming'])
+    ->middleware('signed')->name('pos.c2b.validation');
+Route::post('/c2b/{location}/confirmation', [\App\Http\Controllers\PosMpesaC2bController::class, 'confirmIncoming'])
+    ->middleware('signed')->name('pos.c2b.confirmation');
 Route::post('/payment/check-status', [MpesaController::class, 'checkPaymentStatus'])->name('payment.checkStatus');
 // MPESA log viewer for POS
 Route::get('/mpesa/logs', [MpesaLogController::class, 'paymentLogs'])->name('mpesa.logs');

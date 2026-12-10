@@ -58,6 +58,7 @@ use App\Warranty;
 use App\Services\SellPostingAuditService;
 use App\AdminSetting;
 use App\Services\BusinessCentralClient;
+use App\Services\BusinessCentralSaleSubmission;
 use App\Services\BusinessCentralSyncService;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
@@ -73,6 +74,7 @@ use Yajra\DataTables\Facades\DataTables;
 use App\Events\SellCreatedOrModified;
 use App\Exceptions\BusinessCentralSaleSyncFailed;
 use App\Exceptions\BusinessCentralResponseException;
+use App\Exceptions\BusinessCentralSaleReconciliationRequired;
 
 class SellPosController extends Controller
 {
@@ -338,6 +340,8 @@ class SellPosController extends Controller
         $pos_default_customer_unavailable = $initial_customer_default['unavailable'];
 
         $bcService = app(BusinessCentralSyncService::class);
+        $bc_submission_guard = $bcService->enabledFor((int) $business_id)
+            && BusinessCentralSaleSubmission::available();
         $bc_branch_routing = $bcService->routesCustomerLocationsFor((int) $business_id);
         $bc_branch_locations = $bc_branch_routing
             ? $bcService->saleLocationOptions((int) $business_id, $user->permitted_locations())
@@ -440,6 +444,7 @@ class SellPosController extends Controller
                 'users',
                 'bc_branch_routing',
                 'bc_branch_locations',
+                'bc_submission_guard',
             ));
     }
 
@@ -450,6 +455,103 @@ class SellPosController extends Controller
      * @return \Illuminate\Http\Response
      */
     public function store(Request $request)
+    {
+        $businessId = (int) $request->session()->get('user.business_id');
+        $userId = (int) $request->session()->get('user.id');
+        $guarded = BusinessCentralSaleSubmission::available()
+            && app(BusinessCentralSyncService::class)->enabledFor($businessId)
+            && $request->input('status') === 'final'
+            && ! $request->boolean('is_suspend')
+            && ($request->input('type') ?: 'sell') === 'sell'
+            && $request->input('sub_type') !== 'subscription_invoice';
+        if (! $guarded) {
+            return $this->storeSale($request);
+        }
+
+        if (! $this->userHasAnyPermission(auth()->user(), ['sell.create', 'direct_sell.access', 'so.create'])) {
+            abort(403, 'Unauthorized action.');
+        }
+
+        $submission = $request->attributes->get('bc_sale_submission');
+        $owned = false;
+        if ($submission instanceof BusinessCentralSaleSubmission
+            && $submission === BusinessCentralSaleSubmission::current()
+            && $submission->belongsTo($businessId, $userId)) {
+            $postingKey = $submission->postingKey;
+        } else {
+            try {
+                $postingKey = BusinessCentralSaleSubmission::webKey(
+                    (string) $request->input('bc_submission_token', ''),
+                    $businessId,
+                    $userId
+                );
+            } catch (\RuntimeException $error) {
+                return $this->submissionFailure($request, $error->getMessage());
+            }
+            $submission = BusinessCentralSaleSubmission::acquire($postingKey, $businessId, $userId);
+            if ($submission === null) {
+                $outcome = BusinessCentralSaleSubmission::duplicateOutcome($postingKey, $businessId, $userId);
+                return $this->submissionFailure(
+                    $request,
+                    $outcome['message'],
+                    $outcome['completed']
+                );
+            }
+            $owned = true;
+        }
+
+        $request->attributes->set('bc_posting_key', $postingKey);
+        try {
+            if ($owned) {
+                $submission->saveRecoverySnapshot($request->all(), 'web');
+            }
+            $result = $this->storeSale($request);
+            if ($owned && $request->boolean('is_direct_sale')
+                && $result instanceof \Illuminate\Http\RedirectResponse
+                && (int) $request->session()->get('status.success') === 1) {
+                $result->with('bc_submission_completed', [
+                    'storage_key' => 'bc_sale_submission_'.$businessId.'_'.$userId,
+                    'token' => (string) $request->input('bc_submission_token'),
+                ]);
+            }
+
+            return $result;
+        } finally {
+            if ($owned) {
+                $submission->finish();
+            }
+        }
+    }
+
+    private function submissionFailure(Request $request, string $message, bool $completed = false, ?bool $direct = null)
+    {
+        $output = [
+            'success' => 0,
+            'msg' => $message,
+            'integration' => 'business_central',
+            'toast_type' => 'error',
+            'business_central_notice' => $completed
+                ? 'The saved sale was not submitted again.'
+                : 'Check the sale and reconcile Business Central before retrying.',
+            'bc_submission_completed' => $completed,
+        ];
+
+        if (! ($direct ?? $request->boolean('is_direct_sale'))) {
+            return $output;
+        }
+        $result = redirect()->back()->with('status', $output);
+        if ($completed) {
+            $result->with('bc_submission_completed', [
+                'storage_key' => 'bc_sale_submission_'.(int) $request->session()->get('user.business_id')
+                    .'_'.(int) $request->session()->get('user.id'),
+                'token' => (string) $request->input('bc_submission_token'),
+            ]);
+        }
+
+        return $result;
+    }
+
+    private function storeSale(Request $request)
     {
         if (!$this->userHasAnyPermission(auth()->user(), ['sell.create', 'direct_sell.access', 'so.create'])) {
             abort(403, 'Unauthorized action.');
@@ -706,6 +808,10 @@ class SellPosController extends Controller
                 $input['document'] = $this->transactionUtil->uploadFile($request, 'sell_document', 'documents');
 
                 $transaction = $this->transactionUtil->createSellTransaction($business_id, $input, $invoice_total, $user_id);
+                if ($request->attributes->has('bc_posting_key')) {
+                    $transaction->bc_posting_key = $request->attributes->get('bc_posting_key');
+                    $transaction->save();
+                }
                 if ($bcService->routesCustomerLocationsFor((int) $business_id)) {
                     $transaction->bc_sale_location_code = $bcService->mappedSaleLocationCode((int) $business_id, (int) $input['location_id']);
                     if (empty($transaction->bc_sale_location_code)
@@ -1063,8 +1169,9 @@ class SellPosController extends Controller
                     } catch (\Throwable $e) {
                         $businessCentralError = $e->getMessage();
                         throw new BusinessCentralSaleSyncFailed(
-                            'Sale was not saved in POS because Business Central rejected it: '
-                            .$businessCentralError,
+                            $e instanceof BusinessCentralSaleReconciliationRequired
+                                ? $businessCentralError
+                                : 'Sale was not saved in POS because Business Central rejected it: '.$businessCentralError,
                             0,
                             $e
                         );
@@ -1221,7 +1328,9 @@ class SellPosController extends Controller
                 $msg = $e->getMessage();
             }
             if ($e instanceof BusinessCentralSaleSyncFailed) {
-                $msg = BusinessCentralResponseException::messageForUser($e);
+                $msg = $e->getPrevious() instanceof BusinessCentralSaleReconciliationRequired
+                    ? $e->getPrevious()->getMessage()
+                    : BusinessCentralResponseException::messageForUser($e);
             }
 
             $output = ['success' => 0,
@@ -1230,7 +1339,9 @@ class SellPosController extends Controller
             if ($e instanceof BusinessCentralSaleSyncFailed) {
                 $output['integration'] = 'business_central';
                 $output['toast_type'] = 'error';
-                $output['business_central_notice'] = 'Sale was not saved in POS.';
+                $output['business_central_notice'] = $e->getPrevious() instanceof BusinessCentralSaleReconciliationRequired
+                    ? 'Sale was not saved in POS; Business Central may have posted it. Reconcile before retrying.'
+                    : 'Sale was not saved in POS.';
             }
             // Also log the output form we will send to client for easier debugging
             \Log::info('SellPosController::store returning (exception)', ['output' => $output, 'exception_message' => $e->getMessage(), 'user_id' => $user_id ?? null]);
@@ -1471,6 +1582,10 @@ class SellPosController extends Controller
             || ($this->moduleUtil->hasThePermissionInSubscription($business_id, 'repair_module') &&
                 auth()->user()->can('repair.update')))) {
             abort(403, 'Unauthorized action.');
+        }
+
+        if (! $transaction->is_direct_sale && $transaction->usesBusinessCentralPayments()) {
+            return back()->with('status', ['success' => 0, 'msg' => 'This POS invoice is managed in Business Central and cannot be edited in POS.']);
         }
 
         //Check if the transaction can be edited or not.
@@ -1776,6 +1891,47 @@ class SellPosController extends Controller
      */
     public function update(Request $request, $id)
     {
+        $businessId = (int) $request->session()->get('user.business_id');
+        $userId = (int) $request->session()->get('user.id');
+        $original = Transaction::where('business_id', $businessId)->findOrFail($id);
+        $guarded = BusinessCentralSaleSubmission::available()
+            && app(BusinessCentralSyncService::class)->enabledFor($businessId)
+            && $original->is_suspend
+            && ! $request->boolean('is_suspend')
+            && $request->input('status') === 'final';
+        if (! $guarded) {
+            return $this->updateSale($request, $id);
+        }
+        if (! auth()->user()->canAccessSuspendedSale($original)) {
+            abort(403, 'Unauthorized action.');
+        }
+
+        $postingKey = BusinessCentralSaleSubmission::existingSaleKey($businessId, (int) $id);
+        $submission = BusinessCentralSaleSubmission::acquire($postingKey, $businessId, $userId, true);
+        if ($submission === null) {
+            $outcome = BusinessCentralSaleSubmission::duplicateOutcome($postingKey, $businessId, $userId, true);
+            return $this->submissionFailure(
+                $request,
+                $outcome['message'],
+                $outcome['completed'],
+                (bool) $original->is_direct_sale
+            );
+        }
+        $request->attributes->set('bc_posting_key', $postingKey);
+        try {
+            $submission->saveRecoverySnapshot($request->all() + [
+                'location_id' => $original->location_id,
+                'contact_id' => $original->contact_id,
+                'invoice_no' => $original->invoice_no,
+            ], 'suspended_sale');
+            return $this->updateSale($request, $id);
+        } finally {
+            $submission->finish();
+        }
+    }
+
+    private function updateSale(Request $request, $id)
+    {
         $original = Transaction::where('business_id', $request->session()->get('user.business_id'))
             ->findOrFail($id);
         $can_manage_suspended = auth()->user()->canAccessSuspendedSale($original);
@@ -1789,6 +1945,10 @@ class SellPosController extends Controller
         if (!$can_manage_suspended && !auth()->user()->can('sell.update') && !auth()->user()->can('direct_sell.access') &&
             !auth()->user()->can('so.update') && !auth()->user()->can('edit_pos_payment')) {
             abort(403, 'Unauthorized action.');
+        }
+
+        if (! $original->is_direct_sale && $original->usesBusinessCentralPayments()) {
+            return ['success' => 0, 'msg' => 'This POS invoice is managed in Business Central and cannot be edited in POS.'];
         }
 
         try {
@@ -2030,6 +2190,10 @@ class SellPosController extends Controller
                 }
 
                 $transaction = $this->transactionUtil->updateSellTransaction($id, $business_id, $input, $invoice_total, $user_id);
+                if ($request->attributes->has('bc_posting_key')) {
+                    $transaction->bc_posting_key = $request->attributes->get('bc_posting_key');
+                    $transaction->save();
+                }
                 if ($status_before !== 'final' && $bcRouting) {
                     $transaction->bc_sale_location_code = $bcService->mappedSaleLocationCode((int) $business_id, (int) $input['location_id']);
                     if (empty($transaction->bc_sale_location_code)
@@ -2328,7 +2492,9 @@ class SellPosController extends Controller
                     } catch (\Throwable $e) {
                         $businessCentralError = $e->getMessage();
                         throw new BusinessCentralSaleSyncFailed(
-                            'Sale was not completed in POS because Business Central rejected it: '.$businessCentralError,
+                            $e instanceof BusinessCentralSaleReconciliationRequired
+                                ? $businessCentralError
+                                : 'Sale was not completed in POS because Business Central rejected it: '.$businessCentralError,
                             0,
                             $e
                         );
@@ -2441,7 +2607,9 @@ class SellPosController extends Controller
             \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
             $output = ['success' => 0,
                 'msg' => $e instanceof BusinessCentralSaleSyncFailed
-                    ? BusinessCentralResponseException::messageForUser($e)
+                    ? ($e->getPrevious() instanceof BusinessCentralSaleReconciliationRequired
+                        ? $e->getPrevious()->getMessage()
+                        : BusinessCentralResponseException::messageForUser($e))
                     : __('messages.something_went_wrong'),
             ];
             if ($e instanceof \Illuminate\Validation\ValidationException
@@ -2452,7 +2620,9 @@ class SellPosController extends Controller
             if ($e instanceof BusinessCentralSaleSyncFailed) {
                 $output['integration'] = 'business_central';
                 $output['toast_type'] = 'error';
-                $output['business_central_notice'] = 'Sale was not completed in POS.';
+                $output['business_central_notice'] = $e->getPrevious() instanceof BusinessCentralSaleReconciliationRequired
+                    ? 'Sale was not completed in POS; Business Central may have posted it. Reconcile before retrying.'
+                    : 'Sale was not completed in POS.';
             }
         }
 

@@ -34,7 +34,7 @@ class Transaction extends Model
     public function usesBusinessCentralPayments(): bool
     {
         return $this->type === 'sell'
-            && (bool) $this->is_direct_sale
+            && ((bool) $this->is_direct_sale || $this->bc_invoice_payment_synced_at !== null)
             && $this->sub_type !== 'subscription_invoice'
             && app(\App\Services\BusinessCentralSyncService::class)->enabledFor((int) $this->business_id);
     }

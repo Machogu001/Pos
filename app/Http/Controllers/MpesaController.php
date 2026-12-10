@@ -21,7 +21,7 @@ class MpesaController extends Controller
     private $callbackUrl;
     /** 'paybill' → CustomerPayBillOnline | 'till' → CustomerBuyGoodsOnline */
     private $shortcodeType;
-    /** For Till (Buy Goods): PartyB = store/head-office number; for PayBill: same as shortCode */
+    /** PartyB is the Till store number or configured PayBill receiving number. */
     private $storeNumber;
 
     public function __construct()
@@ -220,6 +220,9 @@ class MpesaController extends Controller
                 if ($posSetting->shortcode_type === 'till' && empty($location->pos_mpesa_store_number)) {
                     return response()->json(['transaction_status' => 'error', 'message' => __('payment.pos_mpesa_store_required')], 422);
                 }
+                if ($posSetting->shortcode_type === 'paybill' && $posSetting->use_child_paybills && empty($location->pos_mpesa_child_paybill)) {
+                    return response()->json(['transaction_status' => 'error', 'message' => __('payment.pos_mpesa_child_paybill_required')], 422);
+                }
                 $posCredentials = [
                     'consumer_key' => $posSetting->consumer_key,
                     'consumer_secret' => $posSetting->consumer_secret,
@@ -227,7 +230,9 @@ class MpesaController extends Controller
                     'passkey' => $posSetting->passkey,
                     'callback_url' => $posSetting->callback_url,
                     'shortcode_type' => $posSetting->shortcode_type,
-                    'store_number' => $posSetting->shortcode_type === 'till' ? $location->pos_mpesa_store_number : $posSetting->shortcode,
+                    'store_number' => $posSetting->shortcode_type === 'till'
+                        ? $location->pos_mpesa_store_number
+                        : ($posSetting->use_child_paybills ? $location->pos_mpesa_child_paybill : $posSetting->shortcode),
                 ];
                 if (empty($posCredentials['consumer_key']) || empty($posCredentials['consumer_secret'])
                     || empty($posCredentials['shortcode']) || empty($posCredentials['passkey'])
@@ -366,7 +371,7 @@ class MpesaController extends Controller
                         'last_name' => $request->last_name,
                     ], $posCredentials ? ['pos_location_id' => $posLocationId, 'pos_credentials' => $posCredentials] : []));
                 } else {
-                    $payment->update([
+                    $paymentData = [
                         'user_id' => auth()->id(), // ✅ Fixed: Use auth()->id()
                         'business_id' => $businessId,
                         'merchant_request_id' => $merchantRequestID,
@@ -380,7 +385,11 @@ class MpesaController extends Controller
                         'first_name' => $request->first_name,
                         'middle_name' => $request->middle_name,
                         'last_name' => $request->last_name,
-                    ]);
+                    ];
+                    if ($paymentType === MpesaPayment::TYPE_SELL) {
+                        $paymentData['payer_name'] = null;
+                    }
+                    $payment->update($paymentData);
                 }
 
             // Store checkout request ID in session for status checking
@@ -506,7 +515,7 @@ class MpesaController extends Controller
 
     public function handleCallback(Request $request)
     {
-        Log::info("M-Pesa Callback Received", $request->all());
+        Log::info('M-Pesa callback received.');
 
         $body = $request->getContent();
         $callback = json_decode($body, true);
@@ -540,7 +549,21 @@ class MpesaController extends Controller
             }
 
             if ($payment) {
-                $payment->update([
+                if (MpesaPayment::normalizePaymentType($payment) === MpesaPayment::TYPE_SELL
+                    && ! empty($payment->merchant_request_id)
+                    && ! empty($merchantRequestID)
+                    && $payment->merchant_request_id !== $merchantRequestID) {
+                    Log::warning('M-Pesa callback merchant request conflicts with the POS payment.', ['payment_id' => $payment->id]);
+                    return response()->json(['error' => 'Payment request does not match the transaction.'], 409);
+                }
+                if (MpesaPayment::normalizePaymentType($payment) === MpesaPayment::TYPE_SELL
+                    && in_array($payment->transaction_status, ['paid', 'success'], true)
+                    && ! empty($payment->mpesa_receipt_number)
+                    && $payment->mpesa_receipt_number !== $mpesaCode) {
+                    Log::warning('M-Pesa callback receipt conflicts with the confirmed POS payment.', ['payment_id' => $payment->id]);
+                    return response()->json(['error' => 'Payment receipt does not match the confirmed transaction.'], 409);
+                }
+                $paymentData = [
                     'mpesa_receipt_number' => $mpesaCode,
                     'transaction_status' => 'paid',
                     'paid_at' => Carbon::now(),
@@ -550,7 +573,23 @@ class MpesaController extends Controller
                     'merchant_request_id' => $merchantRequestID,
                     'result_code' => $resultCode,
                     'result_desc' => $resultDesc,
-                ]);
+                ];
+                if (MpesaPayment::normalizePaymentType($payment) === MpesaPayment::TYPE_SELL
+                    && ! empty($merchantRequestID)
+                    && ! empty($checkoutRequestID)
+                    && ! empty($mpesaCode)
+                    && (string) $payment->merchant_request_id === (string) $merchantRequestID) {
+                    $items = $stkCallback['CallbackMetadata']['Item'] ?? [];
+                    if (! is_array($items)) {
+                        Log::warning('Invalid Safaricom callback metadata for payer name.', ['payment_id' => $payment->id]);
+                        $items = [];
+                    }
+                    $payerName = MpesaPayment::safaricomPayerName($items);
+                    if ($payerName !== null) {
+                        $paymentData['payer_name'] = $payerName;
+                    }
+                }
+                $payment->update($paymentData);
 
                 if (MpesaPayment::normalizePaymentType($payment) === MpesaPayment::TYPE_SUBSCRIPTION) {
                     $activated = app(SubscriptionController::class)->activateSubscription($payment);

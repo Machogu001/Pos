@@ -361,8 +361,27 @@ class BusinessCentralClient
         return trim((string) $this->settings->business_central_sales_codeunit_url) !== '';
     }
 
-    public function postSale(array $payload, bool $usePosLocation = false): array
+    public function saleGuardStatus(string $postingKey): array
     {
+        return $this->callSalesCodeunit(
+            'GetSaleGuardStatus',
+            ['postingKeyText' => $postingKey],
+            'inspect POS sale posting guard'
+        );
+    }
+
+    public function postSale(array $payload, bool $usePosLocation = false, bool $guarded = false): array
+    {
+        if ($guarded) {
+            $payload['usePosLocation'] = $usePosLocation;
+
+            return $this->callSalesCodeunit(
+                'PostSaleV7',
+                ['saleJson' => json_encode($payload, JSON_THROW_ON_ERROR)],
+                'post guarded POS sale',
+                120
+            );
+        }
         if (! empty($payload['validateVat'])) {
             $payload['usePosLocation'] = $usePosLocation;
 
