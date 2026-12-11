@@ -781,6 +781,20 @@ class BusinessCentralSyncService
                     $posted = $recovering
                         ? $client->verifyPostedSale($salePayload, $branchRouting)
                         : $client->postSale($salePayload, $branchRouting, $guarded);
+                    if ($guarded && array_key_exists('rejectedBeforePosting', $posted)) {
+                        if (! $recovering
+                            && $posted['rejectedBeforePosting'] === true
+                            && ($posted['postingKey'] ?? null) === $postingKey
+                            && ($posted['errorCode'] ?? null) === 'posting_date_not_allowed'
+                            && is_string($posted['message'] ?? null)
+                            && trim($posted['message']) !== ''
+                            && empty($posted['id']) && empty($posted['number'])) {
+                            $remoteStarted = false;
+                            BusinessCentralSaleSubmission::current()?->markRemoteRejectedBeforePosting();
+                            throw new BusinessCentralResponseException($posted['message'], 'Business Central could not post guarded POS sale');
+                        }
+                        throw new RuntimeException('Business Central returned an invalid pre-post rejection. Reconcile this sale before retrying.');
+                    }
                     if ($guarded && (empty($posted['id']) || empty($posted['number']))) {
                         throw new RuntimeException('Business Central did not return a posted invoice identity. Reconcile this sale before retrying.');
                     }
@@ -927,7 +941,7 @@ class BusinessCentralSyncService
             ]);
             if ($settlementReconciled || ($guarded && ($remoteStarted || $recovering))) {
                 throw new BusinessCentralSaleReconciliationRequired(
-                    'The Business Central outcome requires reconciliation. Do not retry this sale. Reference: '.BusinessCentralSaleSubmission::displayReference($postingKey),
+                    'Business Central could not confirm this sale. It is on hold for administrator reconciliation. Reference: '.BusinessCentralSaleSubmission::displayReference($postingKey),
                     0,
                     $e
                 );

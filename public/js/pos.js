@@ -33,20 +33,48 @@ function bcPrepareSaleSubmission(form) {
     });
 }
 
-function bcForgetSaleSubmission(form) {
+function bcForgetSaleSubmission(form, requireCurrent) {
     var input = $(form).find('.bc-submission-token').first();
-    if (!input.length) return;
+    if (!input.length) return Promise.resolve(true);
+    if (!navigator.locks) {
+        toastr.error('Cannot clear the sale identity safely. Use a current browser over HTTPS.');
+        return Promise.resolve(false);
+    }
     var storageKey = input.attr('data-storage-key');
     var token = input.val();
-    navigator.locks.request(storageKey, function() {
-        if (localStorage.getItem(storageKey) === token) {
+    return navigator.locks.request(storageKey, function() {
+        var storedToken = localStorage.getItem(storageKey);
+        if (requireCurrent && storedToken && storedToken !== token) {
+            throw new Error('Another tab changed the sale identity.');
+        }
+        if (storedToken === token) {
             localStorage.removeItem(storageKey);
         }
         input.val('');
+        return true;
     }).catch(function(error) {
-        console.error('Unable to clear the completed Business Central sale identity.', error);
-        toastr.error('The sale was saved, but its submission identity could not be cleared. Reload and check the sales list.');
+        console.error('Unable to clear the Business Central sale identity.', error);
+        toastr.error('Cannot start a new sale safely. Check the other tab and reload.');
+        return false;
     });
+}
+
+function bcShowHeldSaleActions(form) {
+    if (!$(form).is('#add_pos_sell_form') || !$(form).find('.bc-submission-token').length) return;
+    $('#bc-held-sale-warning').remove();
+    var warning = $('<div>', { id: 'bc-held-sale-warning', class: 'alert alert-warning', role: 'alert' })
+        .append($('<p>').text('This sale remains on hold for administrator review. You can start a different sale without retrying it.'));
+    $('<button>', { type: 'button', class: 'btn btn-warning' }).text('Start a new sale')
+        .on('click', function() {
+            if (!window.confirm('Start a different sale? This clears the current items and payment details. Do not re-enter the held sale until an administrator resolves it.')) return;
+            bcForgetSaleSubmission(form, true).then(function(cleared) {
+                if (!cleared) return;
+                warning.remove();
+                reset_pos_form();
+            });
+        }).appendTo(warning);
+    $(form).before(warning);
+    $('#modal_payment').modal('hide');
 }
 
 function posPreparePaymentRow(row) {
@@ -1583,6 +1611,7 @@ $(document).ready(function() {
                             }
                         } else {
                             if (window.posSaleRecovery) window.posSaleRecovery.markFailed();
+                            if (result.bc_submission_held) bcShowHeldSaleActions(form);
                             if (result.bc_submission_completed) {
                                 bcForgetSaleSubmission(form);
                                 reset_pos_form();

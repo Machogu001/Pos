@@ -687,6 +687,42 @@ test('split checkout asks for cash in the new row without changing the non-cash 
     }
 });
 
+test('a held checkout offers a new sale without reusing the held reference', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await setup(browser, {
+            inside: '<input class="bc-submission-token" data-storage-key="held-checkout-key">',
+        });
+        await page.evaluate(() => {
+            Object.defineProperty(navigator, 'locks', { value: { request: (key, callback) => Promise.resolve().then(callback) } });
+            window.startBcPostStatusWatch = () => {};
+            window.stopBcPostStatusWatch = () => {};
+            window.reset_pos_form = () => { window.saleReset = true; };
+            const ajax = $.ajax;
+            $.ajax = options => {
+                if (options.url !== '/save') return ajax(options);
+                options.success({ success: 0, integration: 'business_central', bc_submission_held: true, msg: 'Sale held' });
+            };
+        });
+        await page.click('#pos-finalize');
+        await page.select('#method_0', 'card');
+        await page.click('#pos-save');
+        await page.waitForSelector('#bc-held-sale-warning button');
+        const original = await page.$eval('.bc-submission-token', input => input.value);
+        assert.match(original, /^[0-9a-f]{32}$/);
+        await page.click('#bc-held-sale-warning button');
+        await page.waitForFunction(() => window.saleReset === true);
+        assert.equal(await page.evaluate(() => localStorage.getItem('held-checkout-key')), null);
+        const next = await page.evaluate(async () => {
+            await bcPrepareSaleSubmission(document.querySelector('#add_pos_sell_form'));
+            return document.querySelector('.bc-submission-token').value;
+        });
+        assert.notEqual(next, original);
+    } finally {
+        await browser.close();
+    }
+});
+
 test('fractional balance and change remain accurate with zero-decimal display settings', async () => {
     const browser = await puppeteer.launch({ headless: true });
     try {

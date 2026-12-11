@@ -69,6 +69,15 @@
         <p>Do not post the same sale again while its outcome is uncertain. Check both the BC invoice and its payments first.</p>
     </div>
 
+    @if(session('bc_sale_resolution'))
+        <div class="alert alert-success">{{ session('bc_sale_resolution') }}</div>
+    @endif
+    @if($errors->any())
+        <div class="alert alert-danger" role="alert">
+            @foreach($errors->all() as $error)<p>{{ $error }}</p>@endforeach
+        </div>
+    @endif
+
     @if($selected)
         @php
             $savedSale = isset($selected->transaction_id);
@@ -128,6 +137,25 @@
                         <p>BC returned an unclear posting status. Investigate the sale manually before taking action.</p>
                     @endif
                 </div>
+
+                @if($selected->status === 'held' && \Illuminate\Support\Facades\Schema::hasTable('bc_sale_guard_resolutions'))
+                    <div class="bc-review-guidance">
+                        <h3>Release a verified unposted sale</h3>
+                        <p>Only release after confirming that BC posting has stopped and no invoice, shipment or payment was posted for this sale. An absent guard alone is not proof. Saved POS sales may sync automatically after release.</p>
+                        <form method="post" action="{{ route('admin.settings.business-central.sale-release') }}">
+                            @csrf
+                            <input type="hidden" name="reference" value="{{ $selected->posting_key }}">
+                            @if($savedSale)<input type="hidden" name="transaction_id" value="{{ $selected->transaction_id }}">@endif
+                            <label for="bc-release-reason">How was the sale checked?</label>
+                            <textarea id="bc-release-reason" name="reason" class="form-control" rows="2" minlength="15" maxlength="1000" required>{{ old('reason') }}</textarea>
+                            <label style="display:block; margin-top:10px;">
+                                <input type="checkbox" name="confirmed" value="1" required>
+                                I confirmed posting has stopped and no invoice, shipment or payment was posted for this sale.
+                            </label>
+                            <button type="submit" class="btn btn-warning" onclick="return confirm('Release this verified unposted sale?');">Release verified unposted sale</button>
+                        </form>
+                    </div>
+                @endif
 
                 <div class="bc-review-guidance">
                     <h3>What to do next</h3>
