@@ -146,6 +146,11 @@ class BusinessCentralSaleSubmission
         $this->remoteStarted = true;
     }
 
+    public function markRemoteRejectedBeforePosting(): void
+    {
+        $this->remoteStarted = false;
+    }
+
     public function belongsTo(int $businessId, int $userId): bool
     {
         return $this->businessId === $businessId && $this->userId === $userId;
@@ -201,6 +206,7 @@ class BusinessCentralSaleSubmission
         if ($guard !== null && $transactionId !== null) {
             return [
                 'completed' => true,
+                'held' => false,
                 'transaction_id' => $transactionId,
                 'message' => 'This sale was already saved in POS. Check the sales list before making another sale.',
             ];
@@ -208,7 +214,11 @@ class BusinessCentralSaleSubmission
 
         return [
             'completed' => false,
-            'message' => 'This sale is being processed or requires Business Central reconciliation. Do not post it again. Reference: '.self::displayReference($postingKey),
+            'held' => $guard !== null && $guard->status === 'held',
+            'message' => ($guard !== null && $guard->status === 'held'
+                ? 'Business Central could not confirm this sale. It is on hold for administrator reconciliation.'
+                : 'This sale is still being processed. Do not submit it again.')
+                .' Reference: '.self::displayReference($postingKey),
         ];
     }
 }

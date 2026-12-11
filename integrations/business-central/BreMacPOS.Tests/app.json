@@ -1,0 +1,28 @@
+{
+  "id": "fd42fe43-397e-4e8d-a8f0-347f9ff9ac78",
+  "name": "BreMac POS Integration Tests",
+  "publisher": "BreMac",
+  "version": "1.0.0.0",
+  "brief": "Tests for guarded POS sales",
+  "description": "Sandbox tests for guarded Business Central POS sales.",
+  "dependencies": [
+    {
+      "id": "993621c8-8ee8-4efb-9a6a-a7675b54851e",
+      "name": "BreMac POS Integration",
+      "publisher": "BreMac",
+      "version": "1.16.0.0"
+    }
+  ],
+  "platform": "24.0.0.0",
+  "application": "24.0.0.0",
+  "idRanges": [
+    {
+      "from": 50610,
+      "to": 50610
+    }
+  ],
+  "runtime": "13.0",
+  "features": [
+    "NoImplicitWith"
+  ]
+}

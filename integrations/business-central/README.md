@@ -186,6 +186,10 @@ The integration repairs the common failure modes of restored or rebuilt BC envir
 5. Publish and install the generated `.app` package.
 6. Assign the `BreMac POS API` permission set to the integration account.
 
+For guard regression checks, install the extension and the `BreMacPOS.Tests` app in a sandbox, then run codeunit 50610 with a BC test runner.
+
+Version 1.16.0.0 permits different posting keys to share an external document number and exposes `ReleaseUnpostedSale` for administrator-verified unposted sales. The POS resolution workflow also requires its database migration and refreshed route/view caches. Only release after independently confirming that posting stopped and no invoice, shipment or payment exists; the BC operation cannot establish that an active posting session or payment is absent. Restrict the integration credentials, since callers with access to the codeunit can invoke the release operation directly. See [sale review guidance](../../docs/BUSINESS_CENTRAL.md) for the full workflow.
+
 The integration account also needs standard API permissions to:
 
 - Read companies, locations, items, customers, vendors, purchase invoices, and posted sales invoices.

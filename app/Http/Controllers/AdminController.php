@@ -21,6 +21,8 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Validation\ValidationException;
 
 class AdminController extends Controller
 {
@@ -805,6 +807,111 @@ class AdminController extends Controller
         return response()->view('admin.business_central_sale_review', compact(
             'guards', 'selected', 'snapshot', 'bcStatus', 'bcError', 'cashiers'
         ))->header('Cache-Control', 'private, no-store');
+    }
+
+    public function releaseBusinessCentralSale(Request $request)
+    {
+        $this->authorize('admin');
+        abort_unless(Schema::hasTable('bc_sale_guard_resolutions'), 503, 'The sale resolution migration is required.');
+        $data = $request->validate([
+            'reference' => ['required', 'string', 'max:60'],
+            'transaction_id' => ['nullable', 'integer', 'min:1'],
+            'reason' => ['required', 'string', 'min:15', 'max:1000'],
+            'confirmed' => ['accepted'],
+        ]);
+        $reference = strtoupper(preg_replace('/[\s-]+/', '', $data['reference']));
+        if (! preg_match('/\AP[0-9A-F]{40}\z/', $reference)) {
+            throw ValidationException::withMessages(['reference' => 'The sale reference is invalid.']);
+        }
+        $settings = AdminSetting::firstOrFail();
+        $businessId = (int) $settings->business_central_business_id;
+        if (! app(BusinessCentralSyncService::class)->enabledFor($businessId)) {
+            throw ValidationException::withMessages(['resolution' => 'Business Central must be enabled to verify the sale.']);
+        }
+        $client = new BusinessCentralClient($settings);
+
+        try {
+            DB::transaction(function () use ($data, $reference, $businessId, $client, $request) {
+                $guard = DB::table('bc_sale_submission_guards')
+                    ->where('business_id', $businessId)->where('posting_key', $reference)
+                    ->lockForUpdate()->first();
+                if ($guard && ! in_array($guard->status, ['held', 'completed'], true)) {
+                    throw ValidationException::withMessages(['resolution' => 'The sale is processing and cannot be released.']);
+                }
+
+                $transactionId = ! empty($data['transaction_id']) ? (int) $data['transaction_id'] : null;
+                $mapping = null;
+                if ($guard && $guard->status === 'completed'
+                    && ($transactionId === null || (int) $guard->transaction_id !== $transactionId)) {
+                    throw ValidationException::withMessages(['resolution' => 'The completed POS submission does not match this sale.']);
+                }
+                if ($transactionId !== null) {
+                    $sale = DB::table('transactions')->where('business_id', $businessId)
+                        ->where('id', $transactionId)->where('type', 'sell')->lockForUpdate()->first();
+                    if (! $sale || ($sale->bc_posting_key ?: BusinessCentralSaleSubmission::existingSaleKey($businessId, $transactionId)) !== $reference) {
+                        throw ValidationException::withMessages(['resolution' => 'The POS sale does not match this reference.']);
+                    }
+                    $mapping = DB::table('business_central_mappings')->where('business_id', $businessId)
+                        ->where('entity_type', 'sale')->where('local_id', $transactionId)->lockForUpdate()->first();
+                    if (! $mapping || $mapping->status !== 'held' || $mapping->bc_id || $mapping->bc_number || $mapping->last_synced_at) {
+                        throw ValidationException::withMessages(['resolution' => 'The saved sale is not eligible for release; reconcile its recorded BC invoice and payments.']);
+                    }
+                } elseif (! $guard || $guard->status !== 'held'
+                    || DB::table('transactions')->where('business_id', $businessId)->where('bc_posting_key', $reference)->exists()) {
+                    throw ValidationException::withMessages(['resolution' => 'This held submission is no longer available for release.']);
+                }
+
+                $status = $client->saleGuardStatus($reference);
+                if (($status['success'] ?? null) !== true || ! is_bool($status['found'] ?? null)) {
+                    throw ValidationException::withMessages(['resolution' => 'Business Central returned an unclear guard status. No POS hold was released.']);
+                }
+                if ($status['found']) {
+                    if (($status['completed'] ?? null) !== false) {
+                        throw ValidationException::withMessages(['resolution' => 'Business Central has a completed or unclear guard. Reconcile the invoice and payments instead.']);
+                    }
+                    $released = $client->releaseUnpostedSale($reference);
+                    if (($released['success'] ?? null) !== true || ($released['postingKey'] ?? null) !== $reference
+                        || ($released['released'] ?? null) !== true) {
+                        throw ValidationException::withMessages(['resolution' => 'Business Central did not confirm release of this guard.']);
+                    }
+                    $status = $client->saleGuardStatus($reference);
+                    if (($status['success'] ?? null) !== true || ($status['found'] ?? null) !== false) {
+                        throw ValidationException::withMessages(['resolution' => 'Business Central did not confirm that the guard was removed.']);
+                    }
+                }
+
+                DB::table('bc_sale_guard_resolutions')->insert([
+                    'posting_key' => $reference,
+                    'business_id' => $businessId,
+                    'admin_id' => $request->user()->id,
+                    'transaction_id' => $transactionId,
+                    'reason' => $data['reason'],
+                    'recovery_snapshot' => $guard->recovery_snapshot ?? null,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                if ($mapping) {
+                    $changed = DB::table('business_central_mappings')->where('id', $mapping->id)
+                        ->where('status', 'held')->update(['status' => 'failed', 'updated_at' => now()]);
+                    if ($changed !== 1) {
+                        throw new \RuntimeException('The saved POS sale changed while it was being released.');
+                    }
+                }
+                if ($guard && $guard->status === 'held') {
+                    $changed = DB::table('bc_sale_submission_guards')->where('posting_key', $reference)
+                        ->where('status', 'held')->delete();
+                    if ($changed !== 1) {
+                        throw new \RuntimeException('The POS hold changed while it was being released.');
+                    }
+                }
+            });
+        } catch (\RuntimeException|ConnectionException $error) {
+            Log::warning('Business Central sale release failed.', ['posting_key' => $reference, 'error' => $error->getMessage()]);
+            throw ValidationException::withMessages(['resolution' => 'Business Central could not verify or release this sale: '.$error->getMessage()]);
+        }
+
+        return redirect()->route('admin.settings.business-central.sale-review')
+            ->with('bc_sale_resolution', 'The verified unposted sale was released. Saved POS sales can sync again.');
     }
 
     public function userBusinessCentralSyncStatus(Request $request)

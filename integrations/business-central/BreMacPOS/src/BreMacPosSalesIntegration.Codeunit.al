@@ -2,6 +2,7 @@ codeunit 50603 "BreMac POS Sales Integration"
 {
     Permissions = tabledata Customer = R,
         tabledata "BreMac POS Post Guard" = RIMD,
+        tabledata "BreMac POS Sale Guard" = RIMD,
         tabledata "Custom Report Selection" = R,
         tabledata "Default Dimension" = R,
         tabledata "Cust. Ledger Entry" = RM,
@@ -23,9 +24,12 @@ codeunit 50603 "BreMac POS Sales Integration"
 
     procedure PostSaleV7(SaleJson: Text): Text
     var
-        Guard: Record "BreMac POS Post Guard";
+        LegacyGuard: Record "BreMac POS Post Guard";
+        Guard: Record "BreMac POS Sale Guard";
+        ExistingGuard: Record "BreMac POS Sale Guard" temporary;
         Invoice: Record "Sales Invoice Header";
         CryptographyManagement: Codeunit "Cryptography Management";
+        GenJnlCheckLine: Codeunit "Gen. Jnl.-Check Line";
         Payload: JsonObject;
         Response: JsonObject;
         HashAlgorithm: Option MD5,SHA1,SHA256,SHA384,SHA512;
@@ -53,28 +57,30 @@ codeunit 50603 "BreMac POS Sales Integration"
         ExternalNumber := ExternalNumberText;
         CustomerNumber := CustomerNumberText;
         PayloadHash := CryptographyManagement.GenerateHash(SaleJson, HashAlgorithm::SHA256);
+        LegacyGuard.LockTable();
         Guard.LockTable();
-        if Guard.Get(PostingKey) then begin
-            if (Guard."External Document No." <> ExternalNumber) or
-               (Guard."Customer No." <> CustomerNumber) or
-               (Guard."Payload Hash" <> PayloadHash)
+        if FindSaleGuard(PostingKey, LegacyGuard, Guard, ExistingGuard) then begin
+            if (ExistingGuard."External Document No." <> ExternalNumber) or
+               (ExistingGuard."Customer No." <> CustomerNumber) or
+               (ExistingGuard."Payload Hash" <> PayloadHash)
             then
                 Error('The POS posting key is already associated with a different sale.');
-            if not Guard.Completed then
+            if not ExistingGuard.Completed then
                 Error('This POS sale is already being posted or requires reconciliation in Business Central.');
-            if not Invoice.Get(Guard."Posted Invoice No.") then
+            if not Invoice.Get(ExistingGuard."Posted Invoice No.") then
                 Error('The posted invoice for this POS sale could not be found. Reconcile it before retrying.');
             exit(PostedInvoiceResponse(Invoice));
         end;
 
-        Guard.SetRange("External Document No.", ExternalNumber);
-        if not Guard.IsEmpty() then
-            Error('The POS invoice number is already associated with another posting key. Reconcile it before retrying.');
-        Guard.Reset();
-        Invoice.SetRange("External Document No.", ExternalNumber);
-        if not Invoice.IsEmpty() then
-            Error('The POS invoice number already exists in Business Central. Reconcile it before posting.');
-        Invoice.Reset();
+        if GenJnlCheckLine.DateNotAllowed(GetRequiredDate(Payload, 'postingDate')) then begin
+            Response.Add('success', true);
+            Response.Add('rejectedBeforePosting', true);
+            Response.Add('postingKey', PostingKey);
+            Response.Add('errorCode', 'posting_date_not_allowed');
+            Response.Add('message', 'Posting Date is not within your range of allowed posting dates.');
+            Response.WriteTo(ResponseJson);
+            exit(ResponseJson);
+        end;
 
         Guard.Init();
         Guard."Posting Key" := PostingKey;
@@ -99,7 +105,9 @@ codeunit 50603 "BreMac POS Sales Integration"
 
     procedure VerifyPostedSale(SaleJson: Text): Text
     var
-        Guard: Record "BreMac POS Post Guard";
+        LegacyGuard: Record "BreMac POS Post Guard";
+        Guard: Record "BreMac POS Sale Guard";
+        ExistingGuard: Record "BreMac POS Sale Guard" temporary;
         Invoice: Record "Sales Invoice Header";
         CryptographyManagement: Codeunit "Cryptography Management";
         Payload: JsonObject;
@@ -108,37 +116,97 @@ codeunit 50603 "BreMac POS Sales Integration"
     begin
         Payload.ReadFrom(SaleJson);
         PostingKey := GetRequiredText(Payload, 'postingKey');
-        if (StrLen(PostingKey) > MaxStrLen(Guard."Posting Key")) or not Guard.Get(PostingKey) then
+        if (StrLen(PostingKey) > MaxStrLen(Guard."Posting Key")) or
+           not FindSaleGuard(PostingKey, LegacyGuard, Guard, ExistingGuard)
+        then
             Error('The POS posting guard was not found. Reconciliation is required.');
-        if not Guard.Completed then
+        if not ExistingGuard.Completed then
             Error('This POS sale is still pending or requires reconciliation.');
-        if Guard."Payload Hash" <> CryptographyManagement.GenerateHash(SaleJson, HashAlgorithm::SHA256) then
+        if ExistingGuard."Payload Hash" <> CryptographyManagement.GenerateHash(SaleJson, HashAlgorithm::SHA256) then
             Error('The POS sale no longer matches the original posting request. Reconciliation is required.');
-        if not Invoice.Get(Guard."Posted Invoice No.") then
+        if not Invoice.Get(ExistingGuard."Posted Invoice No.") then
             Error('The posted invoice for this POS sale could not be found. Reconcile it before retrying.');
-        Invoice.TestField("External Document No.", Guard."External Document No.");
-        Invoice.TestField("Sell-to Customer No.", Guard."Customer No.");
+        Invoice.TestField("External Document No.", ExistingGuard."External Document No.");
+        Invoice.TestField("Sell-to Customer No.", ExistingGuard."Customer No.");
         exit(PostedInvoiceResponse(Invoice));
     end;
 
     procedure GetSaleGuardStatus(PostingKeyText: Text): Text
     var
-        Guard: Record "BreMac POS Post Guard";
+        LegacyGuard: Record "BreMac POS Post Guard";
+        Guard: Record "BreMac POS Sale Guard";
+        ExistingGuard: Record "BreMac POS Sale Guard" temporary;
         Result: JsonObject;
         Response: Text;
+        Found: Boolean;
     begin
         if (PostingKeyText = '') or (StrLen(PostingKeyText) > MaxStrLen(Guard."Posting Key")) then
             Error('The POS posting key is missing or too long.');
+        Found := FindSaleGuard(PostingKeyText, LegacyGuard, Guard, ExistingGuard);
         Result.Add('success', true);
-        Result.Add('found', Guard.Get(PostingKeyText));
-        if Guard."Posting Key" <> '' then begin
-            Result.Add('externalDocumentNumber', Guard."External Document No.");
-            Result.Add('customerNumber', Guard."Customer No.");
-            Result.Add('completed', Guard.Completed);
-            Result.Add('postedInvoiceNumber', Guard."Posted Invoice No.");
+        Result.Add('found', Found);
+        if Found then begin
+            Result.Add('externalDocumentNumber', ExistingGuard."External Document No.");
+            Result.Add('customerNumber', ExistingGuard."Customer No.");
+            Result.Add('completed', ExistingGuard.Completed);
+            Result.Add('postedInvoiceNumber', ExistingGuard."Posted Invoice No.");
         end;
         Result.WriteTo(Response);
         exit(Response);
+    end;
+
+    procedure ReleaseUnpostedSale(PostingKeyText: Text): Text
+    var
+        LegacyGuard: Record "BreMac POS Post Guard";
+        Guard: Record "BreMac POS Sale Guard";
+        ExistingGuard: Record "BreMac POS Sale Guard" temporary;
+        Invoice: Record "Sales Invoice Header";
+        Shipment: Record "Sales Shipment Header";
+        Result: JsonObject;
+        Response: Text;
+        PostingKey: Code[50];
+        Found: Boolean;
+    begin
+        if (PostingKeyText = '') or (StrLen(PostingKeyText) > MaxStrLen(Guard."Posting Key")) then
+            Error('The POS posting key is missing or too long.');
+        PostingKey := PostingKeyText;
+        LegacyGuard.LockTable();
+        Guard.LockTable();
+        Found := FindSaleGuard(PostingKey, LegacyGuard, Guard, ExistingGuard);
+        if Found then begin
+            if ExistingGuard.Completed then
+                Error('This POS sale has a completed posting guard and cannot be released.');
+            ExistingGuard.TestField("External Document No.");
+            Invoice.SetRange("External Document No.", ExistingGuard."External Document No.");
+            if not Invoice.IsEmpty() then
+                Error('A posted invoice has this external document number. Reconcile it before releasing the sale.');
+            Shipment.SetRange("External Document No.", ExistingGuard."External Document No.");
+            if not Shipment.IsEmpty() then
+                Error('A posted shipment has this external document number. Reconcile it before releasing the sale.');
+            if LegacyGuard.Get(PostingKey) then
+                LegacyGuard.Delete(true)
+            else
+                Guard.Delete(true);
+        end;
+        Result.Add('success', true);
+        Result.Add('postingKey', PostingKey);
+        Result.Add('released', Found);
+        Result.WriteTo(Response);
+        exit(Response);
+    end;
+
+    local procedure FindSaleGuard(PostingKey: Code[50]; var LegacyGuard: Record "BreMac POS Post Guard"; var Guard: Record "BreMac POS Sale Guard"; var ExistingGuard: Record "BreMac POS Sale Guard" temporary): Boolean
+    begin
+        ExistingGuard.Init();
+        if LegacyGuard.Get(PostingKey) then begin
+            ExistingGuard.TransferFields(LegacyGuard);
+            exit(true);
+        end;
+        if Guard.Get(PostingKey) then begin
+            ExistingGuard.TransferFields(Guard);
+            exit(true);
+        end;
+        exit(false);
     end;
 
     procedure GetVatConfiguration(): Text
@@ -667,7 +735,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         exit(ResponseText);
     end;
 
-    local procedure ExecutePostSale(SaleJson: Text; var DraftNo: Code[20]; var ResponseJson: Text; UsePosLocation: Boolean; RejectExistingInvoice: Boolean)
+    local procedure ExecutePostSale(SaleJson: Text; var DraftNo: Code[20]; var ResponseJson: Text; UsePosLocation: Boolean; GuardedSale: Boolean)
     var
         Customer: Record Customer;
         Currency: Record Currency;
@@ -710,12 +778,11 @@ codeunit 50603 "BreMac POS Sales Integration"
         Salesperson.TestField(Blocked, false);
         Location.Get(LocationCode);
 
-        if FindPostedInvoice(ExternalDocumentNumber, CustomerNumber, SalesInvoiceHeader) then begin
-            if RejectExistingInvoice then
-                Error('The POS invoice number already exists in Business Central. Reconcile it before posting.');
-            ResponseJson := PostedInvoiceResponse(SalesInvoiceHeader);
-            exit;
-        end;
+        if not GuardedSale then
+            if FindPostedInvoice(ExternalDocumentNumber, CustomerNumber, SalesInvoiceHeader) then begin
+                ResponseJson := PostedInvoiceResponse(SalesInvoiceHeader);
+                exit;
+            end;
 
         // The Branch Code goes hand in hand with the chosen location.
         if UsePosLocation then begin
@@ -727,7 +794,8 @@ codeunit 50603 "BreMac POS Sales Integration"
         end else
             BranchCode := GetBranchCodeFromLocation(Location);
 
-        DeleteExistingDraft(ExternalDocumentNumber, CustomerNumber);
+        if not GuardedSale then
+            DeleteExistingDraft(ExternalDocumentNumber, CustomerNumber);
         SalesHeader.Init();
         SalesHeader.Validate("Document Type", SalesHeader."Document Type"::Order);
         SalesHeader.Insert(true);
@@ -783,7 +851,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         EnsurePostingNumbersAvailable(SalesHeader);
         SalesHeader.SendToPosting(Codeunit::"Sales-Post");
 
-        if RejectExistingInvoice then begin
+        if GuardedSale then begin
             SalesInvoiceHeader.Reset();
             SalesInvoiceHeader.SetRange("Order No.", DraftNo);
             if not SalesInvoiceHeader.FindFirst() then

@@ -182,8 +182,17 @@
             $('<button>', { type: 'button', class: 'btn btn-danger' }).text(config.data(conflict ? 'discard' : 'clear'))
                 .on('click', function() {
                     if (!window.confirm(config.data(conflict ? 'discard-confirm' : 'clear-confirm'))) return;
-                    clear();
-                    reset_pos_form();
+                    if (form.find('.bc-submission-token').length && typeof bcForgetSaleSubmission !== 'function') {
+                        toastr.error('Cannot start a new sale safely. Reload the page and try again.');
+                        return;
+                    }
+                    var forget = typeof bcForgetSaleSubmission === 'function'
+                        ? bcForgetSaleSubmission(form, true) : Promise.resolve(true);
+                    forget.then(function(cleared) {
+                        if (!cleared) return;
+                        clear();
+                        reset_pos_form();
+                    });
                 }).appendTo(warning);
             form.before(warning);
         }

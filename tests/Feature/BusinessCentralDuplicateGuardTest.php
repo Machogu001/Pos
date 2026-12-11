@@ -557,6 +557,147 @@ class BusinessCentralDuplicateGuardTest extends TestCase
             ->assertOk()->assertSee('GUARD-LEGACY-HELD');
     }
 
+    public function test_admin_can_release_a_verified_unposted_submission_and_preserve_its_audit(): void
+    {
+        [$owner, $session] = $this->posCheckoutFixture();
+        $key = BusinessCentralSaleSubmission::webKey(str_repeat('f', 32), $owner->business_id, $owner->id);
+        $submission = BusinessCentralSaleSubmission::acquire($key, $owner->business_id, $owner->id);
+        $submission->saveRecoverySnapshot(['contact_id' => 42], 'web');
+        $submission->markRemoteStarted();
+        $submission->finish();
+        $snapshot = DB::table('bc_sale_submission_guards')->where('posting_key', $key)->value('recovery_snapshot');
+        $input = ['reference' => $key, 'reason' => 'Checked BC invoice, shipment and payments', 'confirmed' => 1];
+        $actions = [];
+        Http::fake(['*' => function ($request) use (&$actions, $key) {
+            $action = $request->header('SOAPAction')[0];
+            $operation = substr($action, strrpos($action, ':') + 1);
+            $actions[] = $operation;
+            $result = $operation === 'ReleaseUnpostedSale'
+                ? ['success' => true, 'postingKey' => $key, 'released' => true]
+                : ['success' => true, 'found' => count($actions) === 1, 'completed' => false];
+
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<'.$operation.'_Result><return_value>'.json_encode($result).'</return_value></'.$operation.'_Result>'
+                .'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
+        }]);
+        $this->actingAs($owner)->withSession($session)
+            ->post(route('admin.settings.business-central.sale-release'), $input)->assertRedirect();
+        Http::assertNothingSent();
+        $this->assertDatabaseHas('bc_sale_submission_guards', ['posting_key' => $key, 'status' => 'held']);
+
+        $owner->role = 'admin';
+        $owner->save();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('admin'));
+        $this->actingAs($owner)->withSession($session)
+            ->post(route('admin.settings.business-central.sale-release'), $input)
+            ->assertRedirect(route('admin.settings.business-central.sale-review'))
+            ->assertSessionHas('bc_sale_resolution');
+        $this->assertSame(['GetSaleGuardStatus', 'ReleaseUnpostedSale', 'GetSaleGuardStatus'], $actions);
+        $this->assertDatabaseMissing('bc_sale_submission_guards', ['posting_key' => $key]);
+        $this->assertDatabaseHas('bc_sale_guard_resolutions', [
+            'posting_key' => $key, 'admin_id' => $owner->id, 'recovery_snapshot' => $snapshot,
+        ]);
+    }
+
+    public function test_admin_cannot_release_a_completed_or_unverified_bc_guard(): void
+    {
+        [$owner, $session] = $this->posCheckoutFixture();
+        $owner->role = 'admin';
+        $owner->save();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('admin'));
+        $key = BusinessCentralSaleSubmission::webKey(str_repeat('e', 32), $owner->business_id, $owner->id);
+        $submission = BusinessCentralSaleSubmission::acquire($key, $owner->business_id, $owner->id);
+        $submission->markRemoteStarted();
+        $submission->finish();
+        $input = ['reference' => $key, 'reason' => 'Checked BC invoice, shipment and payments', 'confirmed' => 1];
+        Http::fake(['*' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+            .'<GetSaleGuardStatus_Result><return_value>{"success":true,"found":true,"completed":true}'
+            .'</return_value></GetSaleGuardStatus_Result></soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']
+        )]);
+        $this->actingAs($owner)->withSession($session)
+            ->post(route('admin.settings.business-central.sale-release'), $input)
+            ->assertSessionHasErrors('resolution');
+        Http::assertSentCount(1);
+        $this->assertDatabaseHas('bc_sale_submission_guards', ['posting_key' => $key, 'status' => 'held']);
+        $this->assertDatabaseCount('bc_sale_guard_resolutions', 0);
+
+        $this->actingAs($owner)->withSession($session)
+            ->post(route('admin.settings.business-central.sale-release'), array_diff_key($input, ['confirmed' => 1]))
+            ->assertSessionHasErrors('confirmed');
+        Http::assertSentCount(1);
+    }
+
+    public function test_admin_can_release_a_saved_held_sale_only_without_a_recorded_bc_invoice(): void
+    {
+        $sale = ($this->saleFactory())('GUARD-ADMIN-RELEASE');
+        $owner = \App\User::findOrFail($sale->created_by);
+        $owner->role = 'admin';
+        $owner->save();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('admin'));
+        $key = BusinessCentralSaleSubmission::existingSaleKey($sale->business_id, $sale->id);
+        $mapping = BusinessCentralMapping::create([
+            'business_id' => $sale->business_id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+            'status' => 'held', 'bc_number' => 'BC-RECORDED',
+        ]);
+        $input = ['reference' => $key, 'transaction_id' => $sale->id,
+            'reason' => 'Checked BC invoice, shipment and payments', 'confirmed' => 1];
+        Http::fake(['*' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+            .'<GetSaleGuardStatus_Result><return_value>{"success":true,"found":false}'
+            .'</return_value></GetSaleGuardStatus_Result></soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']
+        )]);
+        $this->actingAs($owner)->post(route('admin.settings.business-central.sale-release'), $input)
+            ->assertSessionHasErrors('resolution');
+        Http::assertNothingSent();
+        $mapping->update(['bc_number' => null]);
+        $this->actingAs($owner)->post(route('admin.settings.business-central.sale-release'), $input)
+            ->assertRedirect(route('admin.settings.business-central.sale-review'));
+        $this->assertSame('failed', $mapping->fresh()->status);
+        $this->assertDatabaseHas('bc_sale_guard_resolutions', ['posting_key' => $key, 'transaction_id' => $sale->id]);
+    }
+
+    public function test_admin_release_keeps_the_hold_when_verification_fails_or_is_unclear(): void
+    {
+        [$owner, $session] = $this->posCheckoutFixture();
+        $owner->role = 'admin';
+        $owner->save();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('admin'));
+        $key = BusinessCentralSaleSubmission::webKey(str_repeat('d', 32), $owner->business_id, $owner->id);
+        $submission = BusinessCentralSaleSubmission::acquire($key, $owner->business_id, $owner->id);
+        $input = ['reference' => $key, 'reason' => 'Checked BC invoice, shipment and payments', 'confirmed' => 1];
+        $response = 'unclear';
+        Http::fake(['*' => function ($request) use (&$response) {
+            if ($response === 'offline') {
+                throw new ConnectionException('BC unavailable');
+            }
+            $action = $request->header('SOAPAction')[0];
+            $operation = substr($action, strrpos($action, ':') + 1);
+            $result = $operation === 'ReleaseUnpostedSale'
+                ? ['success' => true, 'released' => true]
+                : ($response === 'unclear' ? ['success' => true] : ['success' => true, 'found' => true, 'completed' => false]);
+
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<'.$operation.'_Result><return_value>'.json_encode($result).'</return_value></'.$operation.'_Result>'
+                .'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
+        }]);
+        try {
+            $this->actingAs($owner)->withSession($session)
+                ->post(route('admin.settings.business-central.sale-release'), $input)->assertSessionHasErrors('resolution');
+            Http::assertNothingSent();
+        } finally {
+            $submission->markRemoteStarted();
+            $submission->finish();
+        }
+
+        foreach (['unclear', 'offline', 'malformed-release'] as $response) {
+            $this->actingAs($owner)->withSession($session)
+                ->post(route('admin.settings.business-central.sale-release'), $input)->assertSessionHasErrors('resolution');
+            $this->assertDatabaseHas('bc_sale_submission_guards', ['posting_key' => $key, 'status' => 'held']);
+            $this->assertDatabaseCount('bc_sale_guard_resolutions', 0);
+        }
+    }
+
     public function test_pos_repeated_submission_does_not_create_another_sale(): void
     {
         [$owner, $session, $input] = $this->posCheckoutFixture();
@@ -618,13 +759,106 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         }]);
 
         $first = $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
-            ->assertOk()->assertJson(['success' => 0, 'integration' => 'business_central']);
+            ->assertOk()->assertJson(['success' => 0, 'integration' => 'business_central', 'bc_submission_held' => true]);
         $this->assertStringContainsString('may have posted', $first->json('business_central_notice'));
         $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
-            ->assertOk()->assertJson(['success' => 0, 'integration' => 'business_central']);
+            ->assertOk()->assertJson(['success' => 0, 'integration' => 'business_central', 'bc_submission_held' => true]);
         $this->assertDatabaseMissing('transactions', ['invoice_no' => 'GUARD-CHECKOUT']);
         $this->assertSame(1, $attempts);
         $this->assertDatabaseHas('bc_sale_submission_guards', ['status' => 'held', 'user_id' => $owner->id]);
+        $input['bc_submission_token'] = str_repeat('b', 32);
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => true]);
+        $this->assertSame(2, $attempts);
+    }
+
+    public function test_confirmed_pre_post_date_rejection_releases_reservation_for_retry(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        AdminSetting::first()->update(['business_central_require_sale_sync' => true]);
+        $attempts = 0;
+        Http::fake(['*' => function ($request) use (&$attempts) {
+            $attempts++;
+            $xml = new \DOMDocument();
+            $xml->loadXML($request->body());
+            $payload = json_decode($xml->getElementsByTagName('saleJson')->item(0)->textContent, true);
+            $result = $attempts === 1
+                ? ['success' => true, 'rejectedBeforePosting' => true, 'postingKey' => $payload['postingKey'],
+                    'errorCode' => 'posting_date_not_allowed',
+                    'message' => 'Posting Date is not within your range of allowed posting dates.']
+                : ['success' => true, 'id' => 'posted-id', 'number' => 'BC-TEST'];
+
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<PostSaleV7_Result><return_value>'.json_encode($result).'</return_value></PostSaleV7_Result>'
+                .'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
+        }]);
+
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJsonPath('success', 0)
+            ->assertJsonPath('msg', 'Posting Date is not within your range of allowed posting dates.')
+            ->assertJsonPath('business_central_notice', 'Sale was not saved in POS.');
+        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'GUARD-CHECKOUT']);
+        $this->assertDatabaseCount('bc_sale_submission_guards', 0);
+
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJsonPath('success', 1);
+        $this->assertSame(2, $attempts);
+        $this->assertDatabaseHas('bc_sale_submission_guards', ['status' => 'completed', 'user_id' => $owner->id]);
+    }
+
+    public function test_unverified_pre_post_rejection_stays_held(): void
+    {
+        $sale = ($this->saleFactory())('GUARD-BAD-REJECTION');
+        Http::fake(['*' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+            .'<PostSaleV7_Result><return_value>'
+            .'{"success":true,"rejectedBeforePosting":true,"postingKey":"wrong","errorCode":"posting_date_not_allowed",'
+            .'"message":"Invalid date","id":"posted-id","number":"BC-TEST"}'
+            .'</return_value></PostSaleV7_Result></soap:Body></soap:Envelope>',
+            200, ['Content-Type' => 'text/xml']
+        )]);
+
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('An unverified rejection must require reconciliation.');
+        } catch (BusinessCentralSaleReconciliationRequired $error) {
+            $this->assertStringContainsString('reconciliation', $error->getMessage());
+        }
+        $this->assertDatabaseHas('business_central_mappings', [
+            'entity_type' => 'sale', 'local_id' => $sale->id, 'status' => 'held',
+        ]);
+    }
+
+    public function test_saved_sale_can_retry_after_confirmed_pre_post_date_rejection(): void
+    {
+        $sale = ($this->saleFactory())('GUARD-SAVED-REJECTION');
+        $attempts = 0;
+        Http::fake(['*' => function ($request) use (&$attempts) {
+            $attempts++;
+            $xml = new \DOMDocument();
+            $xml->loadXML($request->body());
+            $payload = json_decode($xml->getElementsByTagName('saleJson')->item(0)->textContent, true);
+            $result = $attempts === 1
+                ? ['success' => true, 'rejectedBeforePosting' => true, 'postingKey' => $payload['postingKey'],
+                    'errorCode' => 'posting_date_not_allowed', 'message' => 'Invalid posting date']
+                : ['success' => true, 'id' => 'posted-id', 'number' => 'BC-TEST'];
+
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<PostSaleV7_Result><return_value>'.json_encode($result).'</return_value></PostSaleV7_Result>'
+                .'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
+        }]);
+
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('The rejected sale must report the BC error.');
+        } catch (\App\Exceptions\BusinessCentralResponseException $error) {
+            $this->assertSame('Invalid posting date', $error->bcMessage);
+        }
+        $this->assertDatabaseHas('business_central_mappings', [
+            'entity_type' => 'sale', 'local_id' => $sale->id, 'status' => 'failed',
+        ]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale->fresh()));
+        $this->assertSame(2, $attempts);
     }
 
     public function test_mobile_timeout_stays_held_after_the_outer_transaction_rolls_back(): void

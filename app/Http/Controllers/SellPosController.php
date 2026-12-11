@@ -494,7 +494,9 @@ class SellPosController extends Controller
                 return $this->submissionFailure(
                     $request,
                     $outcome['message'],
-                    $outcome['completed']
+                    $outcome['completed'],
+                    null,
+                    $outcome['held']
                 );
             }
             $owned = true;
@@ -523,7 +525,7 @@ class SellPosController extends Controller
         }
     }
 
-    private function submissionFailure(Request $request, string $message, bool $completed = false, ?bool $direct = null)
+    private function submissionFailure(Request $request, string $message, bool $completed = false, ?bool $direct = null, bool $held = false)
     {
         $output = [
             'success' => 0,
@@ -534,6 +536,7 @@ class SellPosController extends Controller
                 ? 'The saved sale was not submitted again.'
                 : 'Check the sale and reconcile Business Central before retrying.',
             'bc_submission_completed' => $completed,
+            'bc_submission_held' => $held,
         ];
 
         if (! ($direct ?? $request->boolean('is_direct_sale'))) {
@@ -1342,6 +1345,7 @@ class SellPosController extends Controller
                 $output['business_central_notice'] = $e->getPrevious() instanceof BusinessCentralSaleReconciliationRequired
                     ? 'Sale was not saved in POS; Business Central may have posted it. Reconcile before retrying.'
                     : 'Sale was not saved in POS.';
+                $output['bc_submission_held'] = $e->getPrevious() instanceof BusinessCentralSaleReconciliationRequired;
             }
             // Also log the output form we will send to client for easier debugging
             \Log::info('SellPosController::store returning (exception)', ['output' => $output, 'exception_message' => $e->getMessage(), 'user_id' => $user_id ?? null]);
@@ -1914,7 +1918,8 @@ class SellPosController extends Controller
                 $request,
                 $outcome['message'],
                 $outcome['completed'],
-                (bool) $original->is_direct_sale
+                (bool) $original->is_direct_sale,
+                $outcome['held']
             );
         }
         $request->attributes->set('bc_posting_key', $postingKey);
@@ -2666,6 +2671,7 @@ class SellPosController extends Controller
                 $output['business_central_notice'] = $e->getPrevious() instanceof BusinessCentralSaleReconciliationRequired
                     ? 'Sale was not completed in POS; Business Central may have posted it. Reconcile before retrying.'
                     : 'Sale was not completed in POS.';
+                $output['bc_submission_held'] = $e->getPrevious() instanceof BusinessCentralSaleReconciliationRequired;
             }
         }
 

@@ -370,6 +370,15 @@ class BusinessCentralClient
         );
     }
 
+    public function releaseUnpostedSale(string $postingKey): array
+    {
+        return $this->callSalesCodeunit(
+            'ReleaseUnpostedSale',
+            ['postingKeyText' => $postingKey],
+            'release the verified unposted POS sale'
+        );
+    }
+
     public function postSale(array $payload, bool $usePosLocation = false, bool $guarded = false): array
     {
         if ($guarded) {

@@ -928,6 +928,7 @@ Route::prefix('admin')->middleware(['auth', 'admin', 'AdminSidebarMenu'])->group
     Route::get('/settings/business-central/locations', [AdminController::class, 'businessCentralLocations'])->name('admin.settings.business-central.locations');
     Route::get('/settings/business-central/sync-status', [AdminController::class, 'businessCentralSyncStatus'])->name('admin.settings.business-central.sync-status');
     Route::get('/settings/business-central/sale-review', [AdminController::class, 'businessCentralSaleReview'])->name('admin.settings.business-central.sale-review');
+    Route::post('/settings/business-central/sale-review/release', [AdminController::class, 'releaseBusinessCentralSale'])->name('admin.settings.business-central.sale-release');
     Route::post('/settings/toggle-subscription-requirement', [AdminController::class, 'toggleSubscriptionRequirement'])->name('admin.settings.toggle-subscription-requirement');
     Route::post('/settings/update-subscription-mpesa', [AdminController::class, 'updateSubscriptionMpesaCredentials'])->name('admin.settings.update-subscription-mpesa');
     Route::get('/settings/preview-registration-email', [AdminController::class, 'previewRegistrationEmail'])->name('admin.settings.previewRegistrationEmail');

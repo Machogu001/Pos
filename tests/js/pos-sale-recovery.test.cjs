@@ -114,6 +114,26 @@ test('a missing customer leaves the browser copy intact and blocks checkout', as
     }
 });
 
+test('discarding a guarded recovery requires the identity helper', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await setup(browser);
+        await page.evaluate(html => {
+            $('#pos_table tbody').append(html);
+            $('.bc-submission-token').val('original-reference');
+            posSaleRecovery.capture();
+            posSaleRecovery.markPending();
+        }, row);
+        await load(page);
+        await page.evaluate(() => $('#pos-recovery-warning button').last().trigger('click'));
+        assert.ok(await page.evaluate(() => sessionStorage.getItem('recovery-test')));
+        assert.match(await page.evaluate(() => window.recoveryError), /safely/i);
+        assert.equal(await page.$eval('.bc-submission-token', el => el.value), 'original-reference');
+    } finally {
+        await browser.close();
+    }
+});
+
 test('interrupted submission remains blocked across refresh until cashier confirms review', async () => {
     const browser = await puppeteer.launch({ headless: true });
     try {
