@@ -85,7 +85,7 @@ test('thermal receipt prints in isolation without clipping on short paper', asyn
             imagedestroy($image);
             $method = new ReflectionMethod(App\\Http\\Controllers\\SellPosController::class, 'businessCentralThermalReceiptHtml');
             $method->setAccessible(true);
-            echo $method->invoke($app->make(App\\Http\\Controllers\\SellPosController::class), [$file]);
+            echo $method->invoke($app->make(App\\Http\\Controllers\\SellPosController::class), [$file], 150);
         } finally {
             unlink($file);
         }

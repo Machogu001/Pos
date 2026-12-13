@@ -3595,7 +3595,7 @@ class SellPosController extends Controller
      */
     private function businessCentralPdfToPrintableHtml(string $pdf, bool $thermalReceipt = false): string
     {
-        $cacheKey = 'bc-invoice-print-html-'.($thermalReceipt ? 'receipt-80mm-v3-' : '').md5($pdf);
+        $cacheKey = 'bc-invoice-print-html-'.($thermalReceipt ? 'receipt-80mm-v4-' : '').md5($pdf);
 
         return \Cache::remember($cacheKey, now()->addHours(12), function () use ($pdf, $thermalReceipt) {
             $pdfPath = tempnam(sys_get_temp_dir(), 'bcinv');
@@ -3603,8 +3603,9 @@ class SellPosController extends Controller
             try {
                 file_put_contents($pdfPath, $pdf);
 
+                $dpi = $thermalReceipt ? 300 : 150;
                 $process = new \Symfony\Component\Process\Process([
-                    'pdftoppm', '-png', '-r', '150', $pdfPath, $pagePrefix,
+                    'pdftoppm', '-png', '-r', (string) $dpi, $pdfPath, $pagePrefix,
                 ]);
                 $process->setTimeout(60);
                 $process->mustRun();
@@ -3616,7 +3617,7 @@ class SellPosController extends Controller
                 }
 
                 if ($thermalReceipt) {
-                    return $this->businessCentralThermalReceiptHtml($pages);
+                    return $this->businessCentralThermalReceiptHtml($pages, $dpi);
                 }
 
                 $html = '<div class="bc-invoice-pages">';
@@ -3639,9 +3640,8 @@ class SellPosController extends Controller
         });
     }
 
-    private function businessCentralThermalReceiptHtml(array $pages): string
+    private function businessCentralThermalReceiptHtml(array $pages, int $dpi): string
     {
-        $dpi = 150;
         $rollWidthMm = 79.9;
         $rollWidthPixels = (int) floor($rollWidthMm * $dpi / 25.4);
         $bottomMarginPixels = (int) ceil(2 * $dpi / 25.4);
