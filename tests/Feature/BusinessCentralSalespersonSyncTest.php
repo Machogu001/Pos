@@ -3058,6 +3058,28 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertEquals(5, $sale->payment_lines()->where('is_return', 1)->firstOrFail()->amount);
         $this->assertSame('paid', $sale->payment_status);
 
+        $originalPosSettings = $business->pos_settings;
+        $business->update(['pos_settings' => json_encode(['disable_card' => 1])]);
+        $input['staff_note'] = 'CARD-DISABLED-CHECKOUT';
+        $input['change_return'] = 0;
+        foreach ([
+            [['amount' => 15, 'method' => 'card']],
+            [['amount' => 10, 'cash_tendered' => 10, 'method' => 'cash'], ['amount' => 5, 'method' => 'card']],
+        ] as $payments) {
+            $input['payment'] = $payments + ['change_return' => ['method' => 'cash']];
+            $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+                ->assertOk()->assertJson(['success' => 0, 'msg' => __('payment.pos_card_disabled')]);
+            $this->assertDatabaseMissing('transactions', ['staff_note' => 'CARD-DISABLED-CHECKOUT']);
+        }
+        $business->update(['pos_settings' => $originalPosSettings]);
+        $input['staff_note'] = 'CARD-ENABLED-CHECKOUT';
+        $input['payment'] = [['amount' => 15, 'method' => 'card'], 'change_return' => ['method' => 'cash']];
+        $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $this->assertSame('card', Transaction::where('staff_note', 'CARD-ENABLED-CHECKOUT')->firstOrFail()
+            ->payment_lines()->where('is_return', 0)->firstOrFail()->method);
+        $input['payment'] = [['amount' => '20', 'cash_tendered' => '20', 'method' => 'cash'], 'change_return' => ['method' => 'cash']];
+
         $changeAccount = \App\Account::create([
             'name' => 'Change payouts', 'business_id' => $business->id,
             'account_number' => 'CHANGE', 'created_by' => $owner->id,

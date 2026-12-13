@@ -29,6 +29,8 @@ return [
     'cash_balance_required' => 'Complete the remaining balance before finalizing a cash payment.',
     'cash_change_only' => 'Return change from a cash payment using Cash.',
     'pos_credit_sale_disabled' => 'POS credit sales are disabled. Collect the full payable amount or enable credit sales in Business Settings > POS.',
+    'pos_card_disabled' => 'Card payments are disabled in POS. Choose another payment method or enable card payments in Business Settings > POS.',
+    'pos_card_disabled_help' => 'Disables new card payments in POS, including split payments. Existing card payments and Add Sale are unaffected.',
     'c2b_retained_excess' => 'M-Pesa excess retained in BC',
     'c2b_retained_excess_help' => 'No cash change is given for this excess. It stays on the BC customer account for manual reconciliation; supervisor approval is required.',
     'c2b_store_required' => 'Save this branch\'s receiving Store/Till Number before registering C2B callbacks.',

@@ -150,7 +150,7 @@
 									</button>
 								@else
 									<button type="button" 
-									class="btn bg-maroon btn-block btn-flat no-print @if(!empty($pos_settings['disable_suspend'])) pos-express-btn btn-lg @endif pos-express-finalize @if(!array_key_exists('card', $payment_types)) hide @endif" 
+									class="btn bg-maroon btn-block btn-flat no-print @if(!empty($pos_settings['disable_suspend'])) pos-express-btn btn-lg @endif pos-express-finalize @if(!empty($pos_card_disabled) || !array_key_exists('card', $payment_types)) hide @endif"
 									data-pay_method="card"
 									title="@lang('lang_v1.tooltip_express_checkout_card')" >
 									<div class="text-center">

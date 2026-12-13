@@ -1441,7 +1441,7 @@ $(document).ready(function() {
         $.ajax({
             method: 'POST',
             url: base_path + '/sells/pos/get_payment_row',
-            data: { row_index: row_index, location_id: location_id },
+            data: { row_index: row_index, location_id: location_id, is_pos_checkout: $('#add_pos_sell_form, #edit_pos_sell_form').length ? 1 : 0 },
             dataType: 'html',
             success: function(result) {
                 if (result) {

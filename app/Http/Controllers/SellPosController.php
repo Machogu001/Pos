@@ -441,6 +441,7 @@ class SellPosController extends Controller
                 'categories',
                 'brands',
                 'pos_settings',
+                'pos_card_disabled',
                 'change_return',
                 'types',
                 'customer_groups',
@@ -1266,6 +1267,7 @@ class SellPosController extends Controller
                     //transaction_sell_lines_purchase_lines table
                     $business_details = $this->businessUtil->getDetails($business_id);
                     $pos_settings = empty($business_details->pos_settings) ? $this->businessUtil->defaultPosSettings() : json_decode($business_details->pos_settings, true);
+                    $pos_card_disabled = !empty($pos_settings['disable_card']);
 
                     $business = ['id' => $business_id,
                         'accounting_method' => $request->session()->get('business.accounting_method'),
@@ -1927,6 +1929,7 @@ class SellPosController extends Controller
         $shortcuts = json_decode($business_details->keyboard_shortcuts, true);
 
         $pos_settings = empty($business_details->pos_settings) ? $this->businessUtil->defaultPosSettings() : json_decode($business_details->pos_settings, true);
+        $pos_card_disabled = !empty($pos_settings['disable_card']);
 
         $commsn_agnt_setting = $business_details->sales_cmsn_agnt;
         $commission_agent = [];
@@ -2011,7 +2014,7 @@ class SellPosController extends Controller
         return view('sale_pos.edit')
             ->with(compact('business_details', 'taxes', 'payment_types', 'walk_in_customer',
                 'sell_details', 'transaction', 'payment_lines', 'location_printer_type', 'shortcuts',
-                'commission_agent', 'categories', 'pos_settings', 'change_return', 'types', 'customer_groups',
+                'commission_agent', 'categories', 'pos_settings', 'pos_card_disabled', 'change_return', 'types', 'customer_groups',
                 'brands', 'accounts', 'waiters', 'redeem_details', 'edit_price', 'edit_discount',
                 'shipping_statuses', 'warranties', 'sub_type', 'pos_module_data', 'invoice_schemes',
                 'default_invoice_schemes', 'invoice_layouts', 'featured_products', 'customer_due',
@@ -3312,6 +3315,9 @@ class SellPosController extends Controller
         $location_id = $request->input('location_id');
         $removable = true;
         $payment_types = $this->productUtil->payment_types($location_id, true);
+        $business = Business::findOrFail($business_id);
+        $pos_settings = json_decode($business->pos_settings ?? '{}', true);
+        $pos_card_disabled = $request->boolean('is_pos_checkout') && !empty($pos_settings['disable_card']);
 
         $payment_line = $this->dummyPaymentLine;
 
@@ -3322,7 +3328,7 @@ class SellPosController extends Controller
         }
 
         return view('sale_pos.partials.payment_row')
-            ->with(compact('payment_types', 'row_index', 'removable', 'payment_line', 'accounts'));
+            ->with(compact('payment_types', 'row_index', 'removable', 'payment_line', 'accounts', 'pos_card_disabled'));
     }
 
     /**

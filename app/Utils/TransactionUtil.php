@@ -746,6 +746,7 @@ class TransactionUtil extends Util
             ]);
         }
         app(\App\Services\BusinessCentralSyncService::class)->validatePosChangeUntilCreditAvailable($transaction, $payments, $uf_data);
+        app(\App\Services\PosCashCheckout::class)->validateCardPayments($transaction, $payments, $uf_data);
         app(\App\Services\PosCashCheckout::class)->validateCreditSale($transaction, $payments, false, $uf_data);
         app(\App\Services\PosMpesaReceiptService::class)->validateAndConsume($transaction, $payments, $uf_data);
         $c = 0;
