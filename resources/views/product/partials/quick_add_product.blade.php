@@ -74,7 +74,10 @@
           <br>
             <label>
               {!! Form::checkbox('enable_stock', 1, true, ['class' => 'input-icheck', 'id' => 'enable_stock']); !!} <strong>@lang('product.manage_stock')</strong>
-            </label>@show_tooltip(__('tooltip.enable_stock')) <p class="help-block"><i>@lang('product.enable_stock_help')</i></p>
+            </label>@show_tooltip(__('tooltip.enable_stock'))
+            @if((int) session('business.enable_tooltip', 1) !== 1)
+              <p class="help-block"><i>@lang('product.enable_stock_help')</i></p>
+            @endif
           </div>
         </div>
         <div class="clearfix"></div>

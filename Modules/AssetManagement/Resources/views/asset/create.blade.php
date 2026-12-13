@@ -29,10 +29,8 @@
                 <div class="col-md-4">
                     <div class="form-group">
                         {!! Form::label('asset_code', __('assetmanagement::lang.asset_code') . ':' )!!}
+                        <x-help-tooltip :label="__('assetmanagement::lang.asset_code')" :message="__('lang_v1.leave_empty_to_autogenerate')" />
                         {!! Form::text('asset_code', null, ['class' => 'form-control', 'placeholder' => __('assetmanagement::lang.asset_code')]); !!}
-                        <p class="help-block">
-                            @lang('lang_v1.leave_empty_to_autogenerate')
-                        </p>
                     </div>
                 </div>
                 <div class="col-md-4">
@@ -105,8 +103,8 @@
                                 <input type="checkbox" name="is_allocatable" value="1">
                                 @lang('assetmanagement::lang.is_allocatable')
 
-                                @show_tooltip(__('assetmanagement::lang.allocatable_tooltip'))
                             </label>
+                            @show_tooltip(__('assetmanagement::lang.allocatable_tooltip'))
                         </div>
                     </div>
                 </div>

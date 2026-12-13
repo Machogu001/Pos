@@ -39,44 +39,32 @@
 				<div class="col-sm-6">
 					<div class="form-group">
 						{!! Form::label('location_count', __('superadmin::lang.location_count').':') !!}
+                        <x-help-tooltip :label="__('superadmin::lang.location_count')" :message="__('superadmin::lang.infinite_help')" />
 						{!! Form::number('location_count', $packages->location_count, ['class' => 'form-control', 'required', 'min' => 0]); !!}
-
-						<span class="help-block">
-							@lang('superadmin::lang.infinite_help')
-						</span>
 					</div>
 				</div>
 
 				<div class="col-sm-6">
 					<div class="form-group">
 						{!! Form::label('user_count', __('superadmin::lang.user_count').':') !!}
+                        <x-help-tooltip :label="__('superadmin::lang.user_count')" :message="__('superadmin::lang.infinite_help')" />
 						{!! Form::number('user_count', $packages->user_count, ['class' => 'form-control', 'required', 'min' => 0]); !!}
-
-						<span class="help-block">
-							@lang('superadmin::lang.infinite_help')
-						</span>
 					</div>
 				</div>
 
 				<div class="col-sm-6">
 					<div class="form-group">
 						{!! Form::label('product_count', __('superadmin::lang.product_count').':') !!}
+                        <x-help-tooltip :label="__('superadmin::lang.product_count')" :message="__('superadmin::lang.infinite_help')" />
 						{!! Form::number('product_count', $packages->product_count, ['class' => 'form-control', 'required', 'min' => 0]); !!}
-
-						<span class="help-block">
-							@lang('superadmin::lang.infinite_help')
-						</span>
 					</div>
 				</div>
 
 				<div class="col-sm-6">
 					<div class="form-group">
 						{!! Form::label('invoice_count', __('superadmin::lang.invoice_count').':') !!}
+                        <x-help-tooltip :label="__('superadmin::lang.invoice_count')" :message="__('superadmin::lang.infinite_help')" />
 						{!! Form::number('invoice_count', $packages->invoice_count, ['class' => 'form-control', 'required', 'min' => 0]); !!}
-
-						<span class="help-block">
-							@lang('superadmin::lang.infinite_help')
-						</span>
 					</div>
 				</div>
 

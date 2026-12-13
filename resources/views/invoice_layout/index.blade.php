@@ -58,14 +58,10 @@
             } ]
         });
         $(document).on('click', 'button.delete_barcode_button', function(){
-            var is_confirmed = confirm("{{ __('barcode.delete_confirm') }}");
-            if(!is_confirmed){
-                return;
-            }
-
             var href = $(this).data('href');
             var data = $(this).serialize();
-
+            window.confirmAction(@json(__('barcode.delete_confirm'))).then(function(is_confirmed) {
+            if (!is_confirmed) return;
             $.ajax({
                 method: "DELETE",
                 url: href,
@@ -79,6 +75,7 @@
                         toastr.error(result.msg);
                     }
                 }
+            });
             });
         });
         $(document).on('click', 'button.set_default', function(){

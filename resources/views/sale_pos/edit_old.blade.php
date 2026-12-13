@@ -35,7 +35,7 @@
 						@elseif($transaction->status == 'final') 
 							Invoice 
 						@endif 
-					<span class="text-success">#{{$transaction->invoice_no}}</span> <i class="fa fa-keyboard-o hover-q text-muted" aria-hidden="true" data-container="body" data-toggle="popover" data-placement="bottom" data-content="@include('sale_pos.partials.keyboard_shortcuts_details')" data-html="true" data-trigger="hover" data-original-title="" title=""></i></h3>
+					<span class="text-success">#{{$transaction->invoice_no}}</span> <x-help-popover :label="__('stocktake.keyboard_shortcuts')">@include('sale_pos.partials.keyboard_shortcuts_details')</x-help-popover></h3>
 					<p><strong>@lang('sale.location'):</strong> {{$transaction->location->name}}</p>
 					<div class="pull-right box-tools">
                 <a class="btn btn-success btn-sm" href="{{action([\App\Http\Controllers\SellPosController::class, 'create'])}}">

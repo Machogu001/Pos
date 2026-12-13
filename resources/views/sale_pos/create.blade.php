@@ -24,9 +24,28 @@
             'method' => 'post',
             'id' => 'add_pos_sell_form',
         ]) !!}
+        @if(!empty($bc_recovery_reference))
+            @php
+                $recoveryItem = array_values($bc_recovery_snapshot['products'])[0];
+                $recoveryProduct = \App\Product::find($recoveryItem['product_id']);
+                $recoveryCustomer = \App\Contact::find($bc_recovery_snapshot['contact_id']);
+            @endphp
+            <div class="alert alert-warning" role="alert">
+                <strong>Recovering a held cash sale</strong>
+                <p>Re-enter and check the original sale: {{ $recoveryCustomer->name ?? 'Unknown customer' }},
+                    {{ $recoveryItem['quantity'] }} × {{ $recoveryProduct->name ?? 'Unknown item' }},
+                    total {{ $bc_recovery_snapshot['final_total'] }}. Select the original location and cash payment.</p>
+                <p>Cash was already collected. Record it in POS; do not collect it again. A new invoice and reference will be assigned. After posting, open a new POS page for other sales.</p>
+                <label>
+                    <input type="checkbox" name="bc_recovery_confirmed" value="1" required>
+                    I confirmed BC posting has stopped, this sale has no BC invoice, shipment or payment, it has not been re-entered, and the cash was already collected.
+                </label>
+                <input type="hidden" name="bc_recovery_reference" value="{{ $bc_recovery_reference }}">
+            </div>
+        @endif
         @if(!empty($bc_submission_guard))
             <input type="hidden" name="bc_submission_token" class="bc-submission-token"
-                data-storage-key="bc_sale_submission_{{ session('user.business_id') }}_{{ session('user.id') }}">
+                data-storage-key="bc_sale_submission_{{ session('user.business_id') }}_{{ session('user.id') }}{{ !empty($bc_recovery_reference) ? '_bc_recovery_'.$bc_recovery_reference : '' }}">
         @endif
         @include('sale_pos.partials.supervisor_approval')
         @include('sale_pos.partials.sale_recovery')

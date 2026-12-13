@@ -150,6 +150,7 @@
       <div class="col-md-4">
         <div class="form-group">
           {!! Form::label('username', __( 'business.username' ) . ':') !!}
+          <x-help-tooltip :label="__('business.username')" :message="__('lang_v1.username_help')" />
           @if(!empty($username_ext))
             <div class="input-group">
               {!! Form::text('username', null, ['class' => 'form-control', 'placeholder' => __( 'business.username' ) ]); !!}
@@ -159,7 +160,6 @@
           @else
               {!! Form::text('username', null, ['class' => 'form-control', 'placeholder' => __( 'business.username' ) ]); !!}
           @endif
-          <p class="help-block">@lang('lang_v1.username_help')</p>
         </div>
       </div>
       <div class="col-md-4">

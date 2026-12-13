@@ -209,9 +209,13 @@ class AppServiceProvider extends ServiceProvider
         Blade::directive('show_tooltip', function ($message) {
             return "<?php
                 if((int) session('business.enable_tooltip', 1) === 1){
-                    echo '<i class=\"fa fa-info-circle text-info hover-q no-print \" aria-hidden=\"true\" 
-                    data-container=\"body\" data-toggle=\"popover\" data-placement=\"auto bottom\" 
-                    data-content=\"' . $message . '\" data-html=\"true\" data-trigger=\"hover\"></i>';
+                    echo (function (\$helpMessage) {
+                        \$helpText = (string) \$helpMessage;
+                        return '<button type=\"button\" class=\"btn btn-link btn-sm p-0 text-info hover-q no-print help-popover-trigger\"
+                            aria-label=\"' . e(strip_tags(\$helpText)) . '\"
+                            data-container=\"body\" data-toggle=\"popover\" data-placement=\"auto bottom\"
+                            data-content=\"' . e(\$helpText) . '\" data-html=\"true\" data-trigger=\"hover focus\"><i class=\"fas fa-info-circle\" aria-hidden=\"true\"></i></button>';
+                    })($message);
                 }
                 ?>";
         });

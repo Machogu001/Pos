@@ -25,6 +25,7 @@
 	    @endif
 		"
 	    data-type="clock_in"
+	    aria-label="{{ __('essentials::lang.clock_in') }}"
 	    data-toggle="tooltip"
 	    data-placement="bottom"
 	    data-original-title="@lang('essentials::lang.clock_in')" 
@@ -41,6 +42,7 @@
 	    @endif
 		" 	
 	    data-type="clock_out"
+	    aria-label="{{ __('essentials::lang.clock_out') }}"
 	    data-toggle="tooltip"
 	    data-placement="bottom"
 	    data-html="true"

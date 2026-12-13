@@ -61,12 +61,12 @@
             <div class="nav-tabs-custom">
                 <ul class="nav nav-tabs">
                     @can('essentials.crud_all_attendance')
-                        <li class="active">
+                        <li class="active help-tab">
                             <a href="#shifts_tab" data-toggle="tab" aria-expanded="true">
                                 <i class="fas fa-user-clock" aria-hidden="true"></i>
                                 @lang('essentials::lang.shifts')
-                                @show_tooltip(__('essentials::lang.shift_datatable_tooltip'))
                             </a>
+                            <span class="help-tab-trigger">@show_tooltip(__('essentials::lang.shift_datatable_tooltip'))</span>
                         </li>
                     @endcan
                     <li @if(!auth()->user()->can('essentials.crud_all_attendance')) class="active" @endif>

@@ -43,8 +43,8 @@
         <div class="form-group">
             <label for="repair_status_id">
                 {{__('repair::lang.default_job_sheet_status') . ':'}}
-                @show_tooltip(__('repair::lang.default_job_sheet_status_tooltip'))
             </label>
+            @show_tooltip(__('repair::lang.default_job_sheet_status_tooltip'))
             <div class="input-group">
                 <span class="input-group-addon">
                     <i class="fas fa-info-circle"></i>

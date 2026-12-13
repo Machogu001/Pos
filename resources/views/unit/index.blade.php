@@ -23,31 +23,31 @@
                         <div class="col-sm-5">
                             <div class="form-group">
                                 {!! Form::label('default_purchase_unit_id', __('lang_v1.default_purchase_unit') . ':') !!}
+                                <x-help-tooltip :label="__('lang_v1.default_purchase_unit')" :message="__('lang_v1.default_purchase_unit_help')" />
                                 {!! Form::select('default_purchase_unit_id', $units_dropdown, !empty($common_settings['default_purchase_unit_id']) ? $common_settings['default_purchase_unit_id'] : null, ['class' => 'form-control select2', 'placeholder' => __('messages.please_select')]) !!}
-                                <p class="help-block">@lang('lang_v1.default_purchase_unit_help')</p>
                             </div>
                         </div>
                         <div class="row">
                             <div class="col-sm-5">
                                 <div class="form-group">
                                     {!! Form::label('default_direct_sale_unit_id', __('lang_v1.default_direct_sale_unit') . ':') !!}
+                                    <x-help-tooltip :label="__('lang_v1.default_direct_sale_unit')" :message="__('lang_v1.default_page_sale_unit_help')" />
                                     {!! Form::select('default_direct_sale_unit_id', $units_dropdown, $common_settings['default_direct_sale_unit_id'] ?? null, ['class' => 'form-control select2', 'placeholder' => __('messages.please_select')]) !!}
-                                    <p class="help-block">@lang('lang_v1.default_page_sale_unit_help')</p>
                                 </div>
                             </div>
                             <div class="col-sm-5">
                                 <div class="form-group">
                                     {!! Form::label('default_pos_sale_unit_id', __('lang_v1.default_pos_sale_unit') . ':') !!}
+                                    <x-help-tooltip :label="__('lang_v1.default_pos_sale_unit')" :message="__('lang_v1.default_page_sale_unit_help')" />
                                     {!! Form::select('default_pos_sale_unit_id', $units_dropdown, $common_settings['default_pos_sale_unit_id'] ?? null, ['class' => 'form-control select2', 'placeholder' => __('messages.please_select')]) !!}
-                                    <p class="help-block">@lang('lang_v1.default_page_sale_unit_help')</p>
                                 </div>
                             </div>
                         </div>
                         <div class="col-sm-5">
                             <div class="form-group">
                                 {!! Form::label('default_sale_unit_id', __('lang_v1.default_sales_unit') . ':') !!}
+                                <x-help-tooltip :label="__('lang_v1.default_sales_unit')" :message="__('lang_v1.default_sales_unit_help')" />
                                 {!! Form::select('default_sale_unit_id', $units_dropdown, !empty($common_settings['default_sale_unit_id']) ? $common_settings['default_sale_unit_id'] : null, ['class' => 'form-control select2', 'placeholder' => __('messages.please_select')]) !!}
-                                <p class="help-block">@lang('lang_v1.default_sales_unit_help')</p>
                             </div>
                         </div>
                         <div class="col-sm-2">

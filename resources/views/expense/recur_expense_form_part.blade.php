@@ -22,8 +22,8 @@
 		    <div class="col-md-4 col-sm-6">
 		        <div class="form-group">
 		        	{!! Form::label('recur_repetitions', __('lang_v1.no_of_repetitions') . ':' ) !!}
+                    <x-help-tooltip :label="__('lang_v1.no_of_repetitions')" :message="__('lang_v1.recur_expense_repetition_help')" />
 		        	{!! Form::number('recur_repetitions', !empty($expense->recur_repetitions) ? $expense->recur_repetitions : null, ['class' => 'form-control']); !!}
-			        <p class="help-block">@lang('lang_v1.recur_expense_repetition_help')</p>
 		        </div>
 		    </div>
 		    @php

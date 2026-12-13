@@ -19,6 +19,7 @@ return [
     'bc_sync_stalled' => 'No progress has been reported. Check the server sync log or reopen this window to try again.',
     'bc_sync_still_running' => 'Synchronization is still running. You can close this window and reopen it to check progress.',
     'bc_sync_close_help' => 'Closing this window does not stop synchronization. Use BC Sync again to view an active run.',
+    'supplier_due_location_help' => 'Choose the branch paying this due so the correct default payment account is used.',
     'bc_sync_counts' => [
         'items' => 'Items', 'customers' => 'Customers', 'vendors' => 'Suppliers', 'purchases' => 'Purchase invoices',
         'salespeople' => 'Salespeople', 'inventory' => 'Inventory rows', 'sales' => 'POS sales', 'invoice_payments' => 'Invoice balances',
@@ -247,6 +248,7 @@ return [
     'no_payment_history' => 'No payment history found.',
     'subscription_plans' => 'Subscription Plans',
     'manage_users_subscriptions_settings' => 'Manage users, subscriptions, and system settings',
+    'management_configuration' => 'Management & Configuration',
     'choose_plan_for_business_needs' => 'Choose the perfect plan for your business needs',
     'active_until' => 'Active Until',
     'total_registered' => 'Total registered',
@@ -404,6 +406,7 @@ return [
     'update_settings' => 'Update Settings',
     'manual_subscription_management' => 'Manual Subscription Management',
     'select_user' => 'Select User',
+    'select_all_users' => 'Select all users',
     'billing_cycle' => 'Billing Cycle',
     'custom_amount' => 'Custom Amount (Ksh)',
     'leave_empty_default' => 'Leave empty to use default pricing',

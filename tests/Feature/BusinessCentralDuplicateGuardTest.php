@@ -698,6 +698,248 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         }
     }
 
+    public function test_cash_recovery_posts_once_and_permanently_links_original_guard(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $owner->role = 'admin';
+        $owner->save();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('admin'));
+        AdminSetting::first()->update([
+            'business_central_require_sale_sync' => true,
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_payment_methods' => ['cash' => 'CASH'],
+        ]);
+        $key = BusinessCentralSaleSubmission::webKey(str_repeat('f', 32), $owner->business_id, $owner->id);
+        $submission = BusinessCentralSaleSubmission::acquire($key, $owner->business_id, $owner->id);
+        $submission->saveRecoverySnapshot($input, 'web');
+        $submission->markRemoteStarted();
+        $submission->finish();
+        $number = BusinessCentralMapping::where('entity_type', 'customer')
+            ->where('local_id', $input['contact_id'])->value('bc_number');
+        $actions = [];
+        $payments = [];
+        Http::fake(['*' => function ($request) use (&$actions, &$payments, $number) {
+            $action = $request->header('SOAPAction')[0];
+            $operation = substr($action, strrpos($action, ':') + 1);
+            $actions[] = $operation;
+            if ($operation === 'ApplyPosPayment') {
+                $xml = simplexml_load_string($request->body());
+                $payments[] = json_decode((string) $xml->xpath('//*[local-name()="paymentJson"]')[0], true);
+            }
+            $result = $operation === 'GetSaleGuardStatus'
+                ? ['success' => true, 'found' => true, 'completed' => false,
+                    'externalDocumentNumber' => 'COLLIDED', 'postedInvoiceNumber' => '', 'customerNumber' => $number]
+                : ['success' => true, 'id' => 'recovery-invoice-id', 'number' => 'BC-RECOVERED'];
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<'.$operation.'_Result><return_value>'.json_encode($result).'</return_value></'.$operation.'_Result>'
+                .'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
+        }]);
+        $this->actingAs($owner)->withSession($session)
+            ->get(route('admin.settings.business-central.sale-review', ['reference' => $key]))
+            ->assertOk()->assertSee('recover this cash sale with a new reference');
+        DB::connection()->getPdo()->sqliteCreateFunction('IF', fn ($condition, $yes, $no) => $condition ? $yes : $no, 3);
+        DB::connection()->getPdo()->sqliteCreateFunction('CONCAT', fn (...$parts) => implode('', $parts), -1);
+        Route::middleware('web')->get('/test-recovery-create', [\App\Http\Controllers\SellPosController::class, 'create']);
+        $this->actingAs($owner)->withSession($session)
+            ->get('/test-recovery-create?bc_recovery='.$key)
+            ->assertOk()->assertSee('Recovering a held cash sale')->assertSee('bc_recovery_reference');
+        $actions = [];
+        $input['bc_recovery_reference'] = $key;
+        $input['bc_recovery_confirmed'] = 1;
+        $input['products'][0]['quantity'] = 2;
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0]);
+        $this->assertSame([], $actions);
+        $input['products'][0]['quantity'] = 1;
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $replacementKey = BusinessCentralSaleSubmission::recoverySaleKey($owner->business_id, $key);
+        $sale = \App\Transaction::where('bc_posting_key', $replacementKey)->firstOrFail();
+        $this->assertNotSame('COLLIDED', $sale->invoice_no);
+        $this->assertDatabaseHas('bc_sale_submission_guards', [
+            'posting_key' => $key, 'status' => 'reconciled', 'transaction_id' => $sale->id,
+        ]);
+        $this->assertDatabaseHas('bc_sale_guard_resolutions', [
+            'posting_key' => $key, 'transaction_id' => $sale->id, 'admin_id' => $owner->id,
+        ]);
+        $input['bc_submission_token'] = str_repeat('b', 32);
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0]);
+        $this->assertSame(1, count(array_filter($actions, fn ($action) => $action === 'PostSaleV7')));
+        $this->assertCount(1, $payments);
+        $this->assertSame('CASH', $payments[0]['paymentMethodCode']);
+        $this->assertEquals(15, $payments[0]['amount']);
+        $this->assertSame(1, \App\Transaction::where('bc_posting_key', $replacementKey)->count());
+        $this->assertTrue(BusinessCentralSaleSubmission::duplicateOutcome($key, $owner->business_id, $owner->id)['completed']);
+    }
+
+    public function test_uncertain_cash_recovery_remains_held_and_cannot_post_again(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $owner->role = 'admin';
+        $owner->save();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('admin'));
+        AdminSetting::first()->update(['business_central_require_sale_sync' => true]);
+        $key = BusinessCentralSaleSubmission::webKey(str_repeat('f', 32), $owner->business_id, $owner->id);
+        $submission = BusinessCentralSaleSubmission::acquire($key, $owner->business_id, $owner->id);
+        $submission->saveRecoverySnapshot($input, 'web');
+        $submission->markRemoteStarted();
+        $submission->finish();
+        $number = BusinessCentralMapping::where('entity_type', 'customer')
+            ->where('local_id', $input['contact_id'])->value('bc_number');
+        $postAttempts = 0;
+        Http::fake(['*' => function ($request) use (&$postAttempts, $number) {
+            $action = $request->header('SOAPAction')[0];
+            if (str_ends_with($action, ':PostSaleV7')) {
+                $postAttempts++;
+                throw new ConnectionException('Lost BC response');
+            }
+            $result = ['success' => true, 'found' => true, 'completed' => false,
+                'externalDocumentNumber' => 'COLLIDED', 'postedInvoiceNumber' => '', 'customerNumber' => $number];
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<GetSaleGuardStatus_Result><return_value>'.json_encode($result).'</return_value></GetSaleGuardStatus_Result>'
+                .'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
+        }]);
+        $input['bc_recovery_reference'] = $key;
+        $input['bc_recovery_confirmed'] = 1;
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => true]);
+        $input['bc_submission_token'] = str_repeat('b', 32);
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => true]);
+        $this->assertSame(1, $postAttempts);
+        $this->assertDatabaseHas('bc_sale_submission_guards', ['posting_key' => $key, 'status' => 'held']);
+        $this->assertDatabaseHas('bc_sale_submission_guards', [
+            'posting_key' => BusinessCentralSaleSubmission::recoverySaleKey($owner->business_id, $key), 'status' => 'held',
+        ]);
+        $this->assertDatabaseCount('bc_sale_guard_resolutions', 0);
+        $sent = count(Http::recorded());
+        $this->actingAs($owner)->withSession($session)
+            ->post(route('admin.settings.business-central.sale-release'), [
+                'reference' => $key, 'reason' => 'Checked BC invoice, shipment and payments', 'confirmed' => 1,
+            ])->assertSessionHasErrors('resolution');
+        Http::assertSentCount($sent);
+        $this->assertDatabaseHas('bc_sale_submission_guards', ['posting_key' => $key, 'status' => 'held']);
+    }
+
+    public function test_cash_recovery_requires_admin_confirmation_matching_sale_and_incomplete_bc_guard(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        AdminSetting::first()->update(['business_central_require_sale_sync' => true]);
+        $key = BusinessCentralSaleSubmission::webKey(str_repeat('f', 32), $owner->business_id, $owner->id);
+        $submission = BusinessCentralSaleSubmission::acquire($key, $owner->business_id, $owner->id);
+        $submission->saveRecoverySnapshot($input, 'web');
+        $submission->markRemoteStarted();
+        $submission->finish();
+        $input['bc_recovery_reference'] = $key;
+        $input['bc_recovery_confirmed'] = 1;
+        Http::fake();
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)->assertForbidden();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('admin'));
+        $input['bc_recovery_confirmed'] = 0;
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0]);
+        $input['bc_recovery_confirmed'] = 1;
+        $input['payment'][0]['method'] = 'card';
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0]);
+        Http::assertNothingSent();
+        $input['payment'][0]['method'] = 'cash';
+        Http::fake(['*' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+            .'<GetSaleGuardStatus_Result><return_value>{"success":true,"found":true,"completed":true}'
+            .'</return_value></GetSaleGuardStatus_Result></soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']
+        )]);
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0]);
+        Http::assertSentCount(1);
+        $this->assertDatabaseHas('bc_sale_submission_guards', ['posting_key' => $key, 'status' => 'held']);
+        $this->assertDatabaseMissing('bc_sale_submission_guards', [
+            'posting_key' => BusinessCentralSaleSubmission::recoverySaleKey($owner->business_id, $key),
+        ]);
+    }
+
+    public function test_uncertain_cash_payment_never_reposts_recovery_invoice_or_payment(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('admin'));
+        AdminSetting::first()->update([
+            'business_central_require_sale_sync' => true,
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_payment_methods' => ['cash' => 'CASH'],
+        ]);
+        $key = BusinessCentralSaleSubmission::webKey(str_repeat('f', 32), $owner->business_id, $owner->id);
+        $submission = BusinessCentralSaleSubmission::acquire($key, $owner->business_id, $owner->id);
+        $submission->saveRecoverySnapshot($input, 'web');
+        $submission->markRemoteStarted();
+        $submission->finish();
+        $number = BusinessCentralMapping::where('entity_type', 'customer')->where('local_id', $input['contact_id'])->value('bc_number');
+        $actions = [];
+        Http::fake(['*' => function ($request) use (&$actions, $number) {
+            $action = $request->header('SOAPAction')[0];
+            $operation = substr($action, strrpos($action, ':') + 1);
+            $actions[] = $operation;
+            if ($operation === 'ApplyPosPayment') {
+                throw new ConnectionException('Lost payment response');
+            }
+            $result = $operation === 'GetSaleGuardStatus'
+                ? ['success' => true, 'found' => true, 'completed' => false,
+                    'externalDocumentNumber' => 'COLLIDED', 'postedInvoiceNumber' => '', 'customerNumber' => $number]
+                : ['success' => true, 'id' => 'recovery-invoice-id', 'number' => 'BC-RECOVERED'];
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<'.$operation.'_Result><return_value>'.json_encode($result).'</return_value></'.$operation.'_Result>'
+                .'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
+        }]);
+        $input['bc_recovery_reference'] = $key;
+        $input['bc_recovery_confirmed'] = 1;
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => true]);
+        $input['bc_submission_token'] = str_repeat('b', 32);
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => true]);
+        $this->assertSame(1, count(array_filter($actions, fn ($action) => $action === 'PostSaleV7')));
+        $this->assertSame(1, count(array_filter($actions, fn ($action) => $action === 'ApplyPosPayment')));
+        $this->assertDatabaseHas('bc_sale_submission_guards', ['posting_key' => $key, 'status' => 'held']);
+        $this->assertDatabaseHas('bc_sale_submission_guards', [
+            'posting_key' => BusinessCentralSaleSubmission::recoverySaleKey($owner->business_id, $key), 'status' => 'held',
+        ]);
+        $this->assertDatabaseCount('bc_sale_guard_resolutions', 0);
+    }
+
+    public function test_cash_recovery_rejects_reuse_of_the_original_invoice_number(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('admin'));
+        AdminSetting::first()->update(['business_central_require_sale_sync' => true]);
+        $key = BusinessCentralSaleSubmission::webKey(str_repeat('f', 32), $owner->business_id, $owner->id);
+        $submission = BusinessCentralSaleSubmission::acquire($key, $owner->business_id, $owner->id);
+        $submission->saveRecoverySnapshot($input, 'web');
+        $submission->markRemoteStarted();
+        $submission->finish();
+        $scheme = \App\InvoiceScheme::where('business_id', $owner->business_id)->where('is_default', 1)->firstOrFail();
+        $prefix = $scheme->prefix.($scheme->scheme_type === 'blank' ? '' : date('Y').config('constants.invoice_scheme_separator'));
+        $nextInvoice = $prefix.str_pad($scheme->start_number + $scheme->invoice_count, $scheme->total_digits, '0', STR_PAD_LEFT);
+        $number = BusinessCentralMapping::where('entity_type', 'customer')->where('local_id', $input['contact_id'])->value('bc_number');
+        $actions = [];
+        Http::fake(['*' => function ($request) use (&$actions, $number, $nextInvoice) {
+            $actions[] = $request->header('SOAPAction')[0];
+            $result = ['success' => true, 'found' => true, 'completed' => false,
+                'externalDocumentNumber' => $nextInvoice, 'postedInvoiceNumber' => '', 'customerNumber' => $number];
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<GetSaleGuardStatus_Result><return_value>'.json_encode($result).'</return_value></GetSaleGuardStatus_Result>'
+                .'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
+        }]);
+        $input['bc_recovery_reference'] = $key;
+        $input['bc_recovery_confirmed'] = 1;
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0]);
+        $this->assertCount(1, $actions);
+        $this->assertStringEndsWith(':GetSaleGuardStatus', $actions[0]);
+        $this->assertDatabaseHas('bc_sale_submission_guards', ['posting_key' => $key, 'status' => 'held']);
+        $this->assertDatabaseMissing('transactions', ['bc_posting_key' => BusinessCentralSaleSubmission::recoverySaleKey($owner->business_id, $key)]);
+        $this->assertDatabaseCount('bc_sale_guard_resolutions', 0);
+    }
+
     public function test_pos_repeated_submission_does_not_create_another_sale(): void
     {
         [$owner, $session, $input] = $this->posCheckoutFixture();
@@ -709,12 +951,19 @@ class BusinessCentralDuplicateGuardTest extends TestCase
             ->assertOk()->assertJson(['success' => 0])
             ->assertJsonPath('msg', 'This sale was already saved in POS. Check the sales list before making another sale.');
 
-        $this->assertSame(1, \App\Transaction::where('invoice_no', 'GUARD-CHECKOUT')->count());
-        $input['invoice_no'] = 'GUARD-NEXT-SALE';
+        $firstKey = BusinessCentralSaleSubmission::webKey($input['bc_submission_token'], (int) $owner->business_id, (int) $owner->id);
+        $first = \App\Transaction::where('bc_posting_key', $firstKey)->firstOrFail();
+        $this->assertNotSame('GUARD-CHECKOUT', $first->invoice_no);
         $input['bc_submission_token'] = str_repeat('b', 32);
         $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
             ->assertOk()->assertJson(['success' => 1]);
-        $this->assertSame(1, \App\Transaction::where('invoice_no', 'GUARD-NEXT-SALE')->count());
+        $secondKey = BusinessCentralSaleSubmission::webKey($input['bc_submission_token'], (int) $owner->business_id, (int) $owner->id);
+        $second = \App\Transaction::where('bc_posting_key', $secondKey)->firstOrFail();
+        $this->assertNotSame($first->invoice_no, $second->invoice_no);
+        $this->assertNotSame(
+            $first->payment_lines()->where('is_return', 0)->firstOrFail()->payment_ref_no,
+            $second->payment_lines()->where('is_return', 0)->firstOrFail()->payment_ref_no
+        );
         $this->assertSame(2, DB::table('bc_sale_submission_guards')->where('status', 'completed')->count());
     }
 
@@ -725,10 +974,12 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         $this->app->forgetInstance(BusinessCentralSyncService::class);
         unset($input['bc_submission_token']);
         Http::fake();
+        $before = \App\Transaction::count();
 
         $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
             ->assertOk()->assertJson(['success' => 1]);
-        $this->assertDatabaseHas('transactions', ['invoice_no' => 'GUARD-CHECKOUT', 'bc_posting_key' => null]);
+        $this->assertSame($before + 1, \App\Transaction::count());
+        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'GUARD-CHECKOUT']);
         $this->assertDatabaseCount('bc_sale_submission_guards', 0);
         Http::assertNothingSent();
     }
@@ -742,10 +993,30 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         $first = $this->actingAs($owner)->withSession($session)->post('/test-guarded-pos', $input);
         $first->assertRedirect()->assertSessionHas('status.success', 1)
             ->assertSessionHas('bc_submission_completed.token', $input['bc_submission_token']);
+        $this->assertStringEndsWith('#bc-sale-completed='.$input['bc_submission_token'], $first->headers->get('Location'));
         $second = $this->actingAs($owner)->withSession($session)->post('/test-guarded-pos', $input);
         $second->assertRedirect()->assertSessionHas('status.bc_submission_completed', true)
             ->assertSessionHas('bc_submission_completed.token', $input['bc_submission_token']);
-        $this->assertSame(1, \App\Transaction::where('invoice_no', 'GUARD-CHECKOUT')->count());
+        $this->assertStringEndsWith('#bc-sale-completed='.$input['bc_submission_token'], $second->headers->get('Location'));
+        $key = BusinessCentralSaleSubmission::webKey($input['bc_submission_token'], (int) $owner->business_id, (int) $owner->id);
+        $sales = \App\Transaction::where('bc_posting_key', $key)->get();
+        $this->assertCount(1, $sales);
+        $this->assertNotSame('GUARD-CHECKOUT', $sales->first()->invoice_no);
+    }
+
+    public function test_add_sale_post_and_print_clears_the_completed_identity_on_redirect(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $input['is_direct_sale'] = 1;
+        $input['is_save_and_print'] = 1;
+        Http::fake();
+
+        $response = $this->actingAs($owner)->withSession($session)->post('/test-guarded-pos', $input);
+        $response->assertRedirect();
+        $key = BusinessCentralSaleSubmission::webKey($input['bc_submission_token'], (int) $owner->business_id, (int) $owner->id);
+        $sale = \App\Transaction::where('bc_posting_key', $key)->firstOrFail();
+        $this->assertNotSame('GUARD-CHECKOUT', $sale->invoice_no);
+        $this->assertStringEndsWith('#bc-sale-completed='.$input['bc_submission_token'], $response->headers->get('Location'));
     }
 
     public function test_strict_pos_timeout_keeps_reservation_after_rollback(): void
@@ -770,6 +1041,102 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
             ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => true]);
         $this->assertSame(2, $attempts);
+    }
+
+    public function test_uncertain_web_sale_keeps_its_number_and_a_new_sale_gets_another(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        unset($input['invoice_no']);
+        AdminSetting::first()->update(['business_central_require_sale_sync' => true]);
+        $numbers = [];
+        Http::fake(['*' => function ($request) use (&$numbers) {
+            $xml = new \DOMDocument();
+            $xml->loadXML($request->body());
+            $payload = json_decode($xml->getElementsByTagName('saleJson')->item(0)->textContent, true);
+            $numbers[] = $payload['externalDocumentNumber'];
+            throw new ConnectionException('Simulated lost response');
+        }]);
+
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => true]);
+        $firstGuard = DB::table('bc_sale_submission_guards')->where('status', 'held')->first();
+        $snapshot = json_decode(\Illuminate\Support\Facades\Crypt::decryptString($firstGuard->recovery_snapshot), true);
+        $this->assertSame($numbers[0], $snapshot['invoice_no']);
+
+        $input['bc_submission_token'] = str_repeat('b', 32);
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => true]);
+        $this->assertCount(2, $numbers);
+        $this->assertNotSame($numbers[0], $numbers[1]);
+        $this->assertDatabaseMissing('transactions', ['invoice_no' => $numbers[0]]);
+        $this->assertDatabaseMissing('transactions', ['invoice_no' => $numbers[1]]);
+    }
+
+    public function test_suspended_draft_timeout_reserves_its_final_invoice_number(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $sale = \App\Transaction::where('invoice_no', 'GUARD-FIXTURE')->firstOrFail();
+        $sale->update(['status' => 'draft', 'is_suspend' => true]);
+        $input['is_suspend'] = 0;
+        $input['products'][0]['transaction_sell_lines_id'] = $sale->sell_lines()->firstOrFail()->id;
+        Route::middleware('web')->put('/test-guarded-pos/{id}', [\App\Http\Controllers\SellPosController::class, 'update']);
+        AdminSetting::first()->update(['business_central_require_sale_sync' => true]);
+        $number = null;
+        Http::fake(['*' => function ($request) use (&$number) {
+            $xml = new \DOMDocument();
+            $xml->loadXML($request->body());
+            $payload = json_decode($xml->getElementsByTagName('saleJson')->item(0)->textContent, true);
+            $number = $payload['externalDocumentNumber'];
+            throw new ConnectionException('Simulated lost response');
+        }]);
+
+        $this->actingAs($owner)->withSession($session)->putJson('/test-guarded-pos/'.$sale->id, $input)
+            ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => true]);
+        $this->assertNotEmpty($number);
+        $this->assertNotSame('GUARD-CHECKOUT', $number);
+        $this->assertSame('draft', $sale->fresh()->status);
+        $guard = DB::table('bc_sale_submission_guards')->where('status', 'held')->first();
+        $snapshot = json_decode(\Illuminate\Support\Facades\Crypt::decryptString($guard->recovery_snapshot), true);
+        $this->assertSame($number, $snapshot['invoice_no']);
+        $next = app(\App\Utils\TransactionUtil::class)->reserveFinalInvoiceNumber($sale->business_id, $sale->location_id);
+        $this->assertNotSame($number, $next);
+    }
+
+    public function test_finalizing_a_draft_ignores_a_submitted_invoice_number(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('direct_sell.access'));
+        $sale = \App\Transaction::where('invoice_no', 'GUARD-FIXTURE')->firstOrFail();
+        $sale->update(['status' => 'draft', 'is_direct_sale' => true]);
+        $input['is_direct_sale'] = 1;
+        $input['products'][0]['transaction_sell_lines_id'] = $sale->sell_lines()->firstOrFail()->id;
+        Route::middleware('web')->put('/test-guarded-pos/{id}', [\App\Http\Controllers\SellPosController::class, 'update']);
+        Http::fake();
+
+        $this->actingAs($owner)->withSession($session)->put('/test-guarded-pos/'.$sale->id, $input)
+            ->assertRedirect()->assertSessionHas('status.success', 1);
+        $sale->refresh();
+        $this->assertSame('final', $sale->status);
+        $this->assertNotSame('GUARD-CHECKOUT', $sale->invoice_no);
+        $this->assertNotSame('GUARD-FIXTURE', $sale->invoice_no);
+    }
+
+    public function test_editing_a_sale_keeps_its_existing_invoice_number(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('direct_sell.access'));
+        $sale = \App\Transaction::where('invoice_no', 'GUARD-FIXTURE')->firstOrFail();
+        $sale->update(['is_direct_sale' => true]);
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $this->app->forgetInstance(BusinessCentralSyncService::class);
+        $input['is_direct_sale'] = 1;
+        $input['products'][0]['transaction_sell_lines_id'] = $sale->sell_lines()->firstOrFail()->id;
+        Route::middleware('web')->put('/test-guarded-pos/{id}', [\App\Http\Controllers\SellPosController::class, 'update']);
+        Http::fake();
+
+        $this->actingAs($owner)->withSession($session)->put('/test-guarded-pos/'.$sale->id, $input)
+            ->assertRedirect()->assertSessionHas('status.success', 1);
+        $this->assertSame('GUARD-FIXTURE', $sale->fresh()->invoice_no);
     }
 
     public function test_confirmed_pre_post_date_rejection_releases_reservation_for_retry(): void
@@ -913,7 +1280,7 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         Cache::flush();
         $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-mobile', $input)
             ->assertOk();
-        $this->assertSame(1, \App\Transaction::where('invoice_no', 'GUARD-CHECKOUT')->count());
+        $this->assertSame(1, \App\Transaction::where('staff_note', 'mobile_ref:mobile-completed')->count());
     }
 
     private function posCheckoutFixture(): array

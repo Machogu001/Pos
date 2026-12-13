@@ -9,6 +9,10 @@ const posSource = fs.readFileSync(path.join(publicJs, 'pos.js'), 'utf8');
 const source = posSource.split('function posPreparePaymentRow')[0];
 const productRowSource = 'function pos_product_row' +
     posSource.split('function pos_product_row')[1].split('//Update values for each row')[0];
+const cleanupSource = fs.readFileSync(path.resolve(__dirname,
+    '../../resources/views/layouts/partials/bc_submission_cleanup.blade.php'), 'utf8')
+    .replace(/<\/?script>/g, '')
+    .replace("@json('bc_sale_submission_'.session('user.business_id').'_'.session('user.id'))", "'test-sale-key'");
 
 async function preparePage(browser) {
     const page = await browser.newPage();
@@ -19,12 +23,34 @@ async function preparePage(browser) {
     }));
     await page.goto('http://localhost/bc-sale-test');
     await page.addScriptTag({ path: path.join(publicJs, 'vendor.js') });
-    await page.evaluate(() => { window.toastr = { error: message => { throw new Error(message); } }; });
+    await page.evaluate(() => {
+        window.toastr = { error: message => { throw new Error(message); } };
+        window.confirmAction = message => Promise.resolve(window.confirm(message));
+    });
     await page.addScriptTag({ content: source });
     return page;
 }
 
-test('one durable sale identity survives reload and stale tabs cannot post it as a new sale', async () => {
+async function copiedPage(browser, original) {
+    const target = browser.waitForTarget(candidate => candidate.opener() === original.target());
+    await original.evaluate(() => window.open('', '_blank'));
+    const page = await (await target).page();
+    await page.setRequestInterception(true);
+    page.on('request', request => request.respond({
+        status: 200, contentType: 'text/html',
+        body: '<form id="sale"><input class="bc-submission-token" data-storage-key="test-sale-key"></form>',
+    }));
+    await page.goto('http://localhost/bc-sale-test');
+    await page.addScriptTag({ path: path.join(publicJs, 'vendor.js') });
+    await page.evaluate(() => {
+        window.toastr = { error: message => { throw new Error(message); } };
+        window.confirmAction = message => Promise.resolve(window.confirm(message));
+    });
+    await page.addScriptTag({ content: source });
+    return page;
+}
+
+test('independent tabs use different identities; a copied tab and refresh retain the original', async () => {
     const browser = await puppeteer.launch({ headless: true });
     try {
         const [first, second] = await Promise.all([preparePage(browser), preparePage(browser)]);
@@ -34,7 +60,14 @@ test('one durable sale identity survives reload and stale tabs cannot post it as
         })));
         assert.equal(identities[0].ready, true);
         assert.match(identities[0].token, /^[0-9a-f]{32}$/);
-        assert.equal(identities[0].token, identities[1].token);
+        assert.notEqual(identities[0].token, identities[1].token);
+
+        const duplicate = await copiedPage(browser, first);
+        const copied = await duplicate.evaluate(async () => {
+            await bcPrepareSaleSubmission(document.querySelector('#sale'));
+            return document.querySelector('.bc-submission-token').value;
+        });
+        assert.equal(copied, identities[0].token);
 
         await first.reload();
         await first.addScriptTag({ path: path.join(publicJs, 'vendor.js') });
@@ -46,26 +79,25 @@ test('one durable sale identity survives reload and stale tabs cannot post it as
         assert.equal(recovered, identities[0].token);
 
         await first.evaluate(() => bcForgetSaleSubmission(document.querySelector('#sale')));
-        await first.waitForFunction(() => localStorage.getItem('test-sale-key') === null);
-        const staleToken = await second.evaluate(async () => {
+        assert.equal(await first.evaluate(() => sessionStorage.getItem('test-sale-key')), null);
+        const staleToken = await duplicate.evaluate(async () => {
             await bcPrepareSaleSubmission(document.querySelector('#sale'));
             return document.querySelector('.bc-submission-token').value;
         });
         assert.equal(staleToken, recovered);
-        assert.equal(await first.evaluate(() => localStorage.getItem('test-sale-key')), null);
         const next = await first.evaluate(async () => {
             await bcPrepareSaleSubmission(document.querySelector('#sale'));
             return document.querySelector('.bc-submission-token').value;
         });
         assert.notEqual(next, recovered);
-        const staleTabToken = await second.evaluate(async () => {
+        const staleTabToken = await duplicate.evaluate(async () => {
             await bcPrepareSaleSubmission(document.querySelector('#sale'));
             return document.querySelector('.bc-submission-token').value;
         });
         assert.equal(staleTabToken, recovered);
-        await second.evaluate(() => bcForgetSaleSubmission(document.querySelector('#sale')));
-        await second.waitForFunction(() => document.querySelector('.bc-submission-token').value === '');
-        assert.equal(await first.evaluate(() => localStorage.getItem('test-sale-key')), next);
+        await duplicate.evaluate(() => bcForgetSaleSubmission(document.querySelector('#sale')));
+        assert.equal(await first.evaluate(() => sessionStorage.getItem('test-sale-key')), next);
+        assert.equal(await second.evaluate(() => sessionStorage.getItem('test-sale-key')), identities[1].token);
     } finally {
         await browser.close();
     }
@@ -95,7 +127,7 @@ test('adding the first item reserves the identity later used for posting', async
         await page.waitForFunction(() => document.querySelector('.bc-submission-token').value !== '');
         const firstToken = await page.$eval('.bc-submission-token', input => input.value);
         assert.match(firstToken, /^[0-9a-f]{32}$/);
-        assert.equal(await page.evaluate(() => localStorage.getItem('test-sale-key')), firstToken);
+        assert.equal(await page.evaluate(() => sessionStorage.getItem('test-sale-key')), firstToken);
         await page.evaluate(() => pos_product_row(43));
         const postingToken = await page.evaluate(async () => {
             await bcPrepareSaleSubmission(document.querySelector('#sale'));
@@ -110,12 +142,13 @@ test('adding the first item reserves the identity later used for posting', async
 test('a held sale can be left intact while starting a different sale', async () => {
     const browser = await puppeteer.launch({ headless: true });
     try {
-        const [first, stale] = await Promise.all([preparePage(browser), preparePage(browser)]);
+        const first = await preparePage(browser);
         const original = await first.evaluate(async () => {
             const form = document.querySelector('#sale');
             await bcPrepareSaleSubmission(form);
             return form.querySelector('input').value;
         });
+        const stale = await copiedPage(browser, first);
         await stale.evaluate(() => bcPrepareSaleSubmission(document.querySelector('#sale')));
         await first.evaluate(() => {
             $('#sale').attr('id', 'add_pos_sell_form');
@@ -126,7 +159,7 @@ test('a held sale can be left intact while starting a different sale', async () 
             $('#bc-held-sale-warning button').trigger('click');
         });
         await first.waitForFunction(() => window.saleReset === true);
-        assert.equal(await first.evaluate(() => localStorage.getItem('test-sale-key')), null);
+        assert.equal(await first.evaluate(() => sessionStorage.getItem('test-sale-key')), null);
         assert.equal(await stale.$eval('input', input => input.value), original);
         const next = await first.evaluate(async () => {
             const form = document.querySelector('#add_pos_sell_form');
@@ -140,7 +173,7 @@ test('a held sale can be left intact while starting a different sale', async () 
     }
 });
 
-test('starting a new sale does not overwrite another tab’s newer identity', async () => {
+test('a mismatched saved identity is not overwritten or cleared', async () => {
     const browser = await puppeteer.launch({ headless: true });
     try {
         const page = await preparePage(browser);
@@ -148,16 +181,64 @@ test('starting a new sale does not overwrite another tab’s newer identity', as
             const form = document.querySelector('#sale');
             await bcPrepareSaleSubmission(form);
             const original = form.querySelector('input').value;
-            localStorage.setItem('test-sale-key', 'newer-identity');
+            sessionStorage.setItem('test-sale-key', 'newer-identity');
             window.toastr.error = message => { window.identityError = message; };
+            const ready = await bcPrepareSaleSubmission(form);
             const cleared = await bcForgetSaleSubmission(form, true);
-            return { cleared, original, input: form.querySelector('input').value,
-                stored: localStorage.getItem('test-sale-key'), error: window.identityError };
+            return { ready, cleared, original, input: form.querySelector('input').value,
+                stored: sessionStorage.getItem('test-sale-key'), error: window.identityError };
         });
+
+        assert.equal(result.ready, false);
         assert.equal(result.cleared, false);
         assert.equal(result.input, result.original);
         assert.equal(result.stored, 'newer-identity');
-        assert.match(result.error, /other tab/i);
+        assert.match(result.error, /saved sale/i);
+    } finally {
+        await browser.close();
+    }
+});
+
+test('direct sale completion clears only the redirected tab and restores its original fragment', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const [first, second] = await Promise.all([preparePage(browser), preparePage(browser)]);
+        const original = await first.evaluate(async () => {
+            await bcPrepareSaleSubmission(document.querySelector('#sale'));
+            return document.querySelector('input').value;
+        });
+        const other = await second.evaluate(async () => {
+            await bcPrepareSaleSubmission(document.querySelector('#sale'));
+            return document.querySelector('input').value;
+        });
+        const duplicate = await copiedPage(browser, first);
+        await first.evaluate(token => { location.hash = '#bc-sale-completed=' + token + '&return=previous'; }, original);
+        await first.addScriptTag({ content: cleanupSource });
+        assert.equal(await first.evaluate(() => sessionStorage.getItem('test-sale-key')), null);
+        assert.equal(await first.evaluate(() => location.hash), '#previous');
+        assert.equal(await second.evaluate(() => sessionStorage.getItem('test-sale-key')), other);
+        assert.equal(await duplicate.evaluate(() => sessionStorage.getItem('test-sale-key')), original);
+        await second.evaluate(token => { location.hash = '#bc-sale-completed=' + token; }, original);
+        await second.addScriptTag({ content: cleanupSource });
+        assert.equal(await second.evaluate(() => sessionStorage.getItem('test-sale-key')), other);
+    } finally {
+        await browser.close();
+    }
+});
+
+test('unavailable session storage prevents submitting a guarded sale', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await preparePage(browser);
+        const result = await page.evaluate(async () => {
+            window.toastr.error = message => { window.identityError = message; };
+            Object.defineProperty(window, 'sessionStorage', { get() { throw new Error('Storage disabled'); } });
+            return { ready: await bcPrepareSaleSubmission(document.querySelector('#sale')),
+                token: document.querySelector('input').value, error: window.identityError };
+        });
+        assert.equal(result.ready, false);
+        assert.equal(result.token, '');
+        assert.match(result.error, /browser storage/i);
     } finally {
         await browser.close();
     }

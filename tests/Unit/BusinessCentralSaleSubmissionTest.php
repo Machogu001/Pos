@@ -55,6 +55,27 @@ class BusinessCentralSaleSubmissionTest extends TestCase
         $this->assertStringContainsString($formatted, $outcome['message']);
     }
 
+    public function test_web_references_are_scoped_by_cashier_and_token(): void
+    {
+        $token = str_repeat('a', 32);
+        $first = BusinessCentralSaleSubmission::webKey($token, 1, 2);
+        $otherSale = BusinessCentralSaleSubmission::webKey(str_repeat('b', 32), 1, 2);
+        $otherCashier = BusinessCentralSaleSubmission::webKey($token, 1, 3);
+
+        $this->assertNotSame($first, $otherSale);
+        $this->assertNotSame($first, $otherCashier);
+        $submission = BusinessCentralSaleSubmission::acquire($first, 1, 2);
+        $submission->markRemoteStarted();
+        $submission->finish();
+        $this->assertNull(BusinessCentralSaleSubmission::acquire($first, 1, 2));
+        $different = BusinessCentralSaleSubmission::acquire($otherSale, 1, 2);
+        $this->assertNotNull($different);
+        $different->finish();
+        $different = BusinessCentralSaleSubmission::acquire($otherCashier, 1, 3);
+        $this->assertNotNull($different);
+        $different->finish();
+    }
+
     public function test_locally_rejected_submission_can_be_retried_without_remote_posting(): void
     {
         $key = BusinessCentralSaleSubmission::webKey(str_repeat('b', 32), 1, 2);

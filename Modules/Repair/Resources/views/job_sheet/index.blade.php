@@ -44,19 +44,19 @@
         <div class="col-md-12">
             <div class="nav-tabs-custom">
                 <ul class="nav nav-tabs">
-                    <li class="active">
+                    <li class="active help-tab">
                         <a href="#pending_job_sheet_tab" data-toggle="tab" aria-expanded="true">
                             <i class="fas fa-exclamation-circle text-orange"></i>
                             @lang('repair::lang.pending')
-                            @show_tooltip(__('repair::lang.common_pending_status_tooltip'))
                         </a>
+                        <span class="help-tab-trigger">@show_tooltip(__('repair::lang.common_pending_status_tooltip'))</span>
                     </li>
-                    <li>
+                    <li class="help-tab">
                         <a href="#completed_job_sheet_tab" data-toggle="tab" aria-expanded="true">
                             <i class="fa fas fa-check-circle text-success"></i>
                             @lang('repair::lang.completed')
-                            @show_tooltip(__('repair::lang.common_completed_status_tooltip'))
                         </a>
+                        <span class="help-tab-trigger">@show_tooltip(__('repair::lang.common_completed_status_tooltip'))</span>
                     </li>
                 </ul>
                 <div class="tab-content">

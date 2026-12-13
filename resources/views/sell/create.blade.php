@@ -303,16 +303,17 @@
 						</div>
 					</div>
 				@endif
+					@if($sale_type == 'sales_order')
 					@can('edit_invoice_number')
-					{{-- Hidden in BC mode: the invoice number is always auto-generated --}}
 					<div class="col-sm-3 @if(!empty($bc_inline_entry)) hide @endif">
 						<div class="form-group">
 							{!! Form::label('invoice_no', $sale_type == 'sales_order' ? __('restaurant.order_no') : __('sale.invoice_no') . ':') !!}
+                            <x-help-tooltip :label="__('restaurant.order_no')" :message="__('lang_v1.keep_blank_to_autogenerate')" />
 							{!! Form::text('invoice_no', null, ['class' => 'form-control', 'placeholder' => $sale_type == 'sales_order' ? __('restaurant.order_no') : __('sale.invoice_no')]); !!}
-							<p class="help-block">@lang('lang_v1.keep_blank_to_autogenerate')</p>
 						</div>
 					</div>
 					@endcan
+					@endif
 				
 				@php
 			        $custom_field_1_label = !empty($custom_labels['sell']['custom_field_1']) ? $custom_labels['sell']['custom_field_1'] : '';

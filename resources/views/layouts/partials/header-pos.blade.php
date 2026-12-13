@@ -59,9 +59,7 @@
                     @if (!empty($transaction->location_id))
                         {{ $transaction->location->name }}
                     @endif &nbsp; <span class="curr_datetime">{{ @format_datetime('now') }}</span>
-                    <i class="fa fa-keyboard hover-q text-muted" aria-hidden="true" data-container="body"
-                        data-toggle="popover" data-placement="bottom" data-content="@include('sale_pos.partials.keyboard_shortcuts_details')"
-                        data-html="true" data-trigger="hover" data-original-title="" title=""></i>
+                    <x-help-popover :label="__('stocktake.keyboard_shortcuts')">@include('sale_pos.partials.keyboard_shortcuts_details')</x-help-popover>
                 </p>
             </div>
         </div>
@@ -192,9 +190,7 @@
                     class="tw-hidden md:tw-block tw-bg-[#646EE4] hover:tw-bg-[#414aac] tw-py-1.5 tw-px-2 tw-rounded-md">
                      &nbsp; <span
                         class="curr_datetime text-white tw-font-semibold">{{ @format_datetime('now') }}</span>
-                    <i class="fa fa-keyboard hover-q text-white" aria-hidden="true" data-container="body"
-                        data-toggle="popover" data-placement="bottom" data-content="@include('sale_pos.partials.keyboard_shortcuts_details')"
-                        data-html="true" data-trigger="hover" data-original-title="" title=""></i>
+                    <x-help-popover :label="__('stocktake.keyboard_shortcuts')">@include('sale_pos.partials.keyboard_shortcuts_details')</x-help-popover>
                 </div>
 
                 @if (empty($pos_settings['hide_product_suggestion']))

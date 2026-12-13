@@ -29,12 +29,12 @@
     <section class="content">
 @endif
 
-<div class="dashboard-wrapper" style="max-width: 100%; overflow-x: hidden; padding: 1.5rem; margin: 0 auto;">
+<div class="dashboard-wrapper users-page" style="max-width: 100%; overflow-x: hidden; padding: 1.5rem; margin: 0 auto;">
 
-    <div class="tw-mb-5 tw-overflow-hidden tw-rounded-2xl tw-border tw-border-slate-200 tw-bg-white" style="box-shadow: 0 20px 46px rgba(15, 23, 42, 0.10);">
+    <div class="users-hero tw-mb-5 tw-overflow-hidden tw-rounded-2xl tw-border tw-border-slate-200 tw-bg-white">
         <div class="tw-grid tw-grid-cols-1 lg:tw-grid-cols-[minmax(0,1fr)_220px]">
-            <div class="tw-p-5 md:tw-p-6" style="background: linear-gradient(135deg, #0f172a 0%, #0f766e 55%, #14b8a6 100%);">
-                <div class="sm:tw-flex sm:tw-items-start sm:tw-justify-between sm:tw-gap-6">
+            <div class="users-hero-intro tw-p-5 md:tw-p-6">
+                <div class="users-hero-layout sm:tw-flex sm:tw-items-start sm:tw-justify-between sm:tw-gap-6">
                     <div class="tw-max-w-2xl">
                         <span class="tw-inline-flex tw-items-center tw-gap-2 tw-rounded-full tw-px-3 tw-py-1 tw-text-xs tw-font-semibold tw-uppercase tw-tracking-[0.18em] tw-text-white" style="background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.20);">
                             <i class="fas fa-users"></i>
@@ -47,7 +47,7 @@
                             {{ __('payment.total_users', ['count' => $users->total()]) }}. Review account status, business assignments, and latest subscription activity.
                         </p>
                     </div>
-                    <div class="tw-mt-4 sm:tw-mt-0 tw-flex tw-flex-wrap tw-gap-2 sm:tw-justify-end">
+                    <div class="users-hero-actions tw-mt-4 sm:tw-mt-0 tw-flex tw-flex-wrap tw-gap-2 sm:tw-justify-end">
                         <button type="button" id="openUsersFiltersModal" class="tw-inline-flex tw-items-center tw-justify-center tw-gap-2 tw-rounded-xl tw-bg-white tw-px-4 tw-py-2.5 tw-text-sm tw-font-semibold tw-text-slate-900 tw-shadow-sm hover:tw-bg-slate-100">
                             <i class="fas fa-filter"></i> {{ __('payment.filters') }}
                         </button>
@@ -56,20 +56,6 @@
                             <i class="fas fa-arrow-left"></i> {{ __('payment.dashboard') }}
                         </a>
                     </div>
-                </div>
-            </div>
-            <div class="tw-flex tw-bg-slate-50 tw-p-4 tw-gap-3">
-                <div class="tw-flex tw-flex-1 tw-items-center tw-justify-center tw-rounded-xl tw-bg-white tw-px-4 tw-py-3 tw-ring-1 tw-ring-slate-200">
-                    <span class="tw-inline-flex tw-items-center tw-gap-2">
-                        <span class="tw-text-xs tw-font-semibold tw-uppercase tw-tracking-[0.16em] tw-text-slate-500">{{ __('payment.total') }}</span>
-                        <span class="tw-text-lg tw-font-semibold tw-leading-none tw-text-slate-900">{{ $stats['total'] ?? 0 }}</span>
-                    </span>
-                </div>
-                <div class="tw-flex tw-flex-1 tw-items-center tw-justify-center tw-rounded-xl tw-bg-white tw-px-4 tw-py-3 tw-ring-1 tw-ring-slate-200">
-                    <span class="tw-inline-flex tw-items-center tw-gap-2">
-                        <span class="tw-text-xs tw-font-semibold tw-uppercase tw-tracking-[0.16em] tw-text-slate-500">{{ __('payment.active') }}</span>
-                        <span class="tw-text-lg tw-font-semibold tw-leading-none tw-text-slate-900">{{ $stats['active'] ?? 0 }}</span>
-                    </span>
                 </div>
             </div>
         </div>
@@ -111,7 +97,7 @@
     @endif
 
     <!-- Quick Stats -->
-    <div class="tw-grid tw-grid-cols-1 tw-gap-4 sm:tw-grid-cols-2 xl:tw-grid-cols-4 sm:tw-gap-5 tw-mb-5">
+    <div class="users-stats tw-grid tw-grid-cols-1 tw-gap-4 sm:tw-grid-cols-2 xl:tw-grid-cols-4 sm:tw-gap-5 tw-mb-5">
         <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
@@ -177,7 +163,8 @@
         </div>
     </div>
 
-    <div class="card shadow-sm rounded-3 border-0">
+    <div class="card users-table-card shadow-sm rounded-3 border-0">
+        <div class="users-table-heading"><h2>{{ __('payment.users_management') }}</h2></div>
         <div class="card-body p-0">
             <!-- Users Table -->
             <div class="table-responsive">
@@ -185,7 +172,7 @@
                     <thead class="table-light">
                         <tr>
                             <th class="ps-4" style="width: 50px;">
-                                <input type="checkbox" id="selectAll" class="form-check-input">
+                                <input type="checkbox" id="selectAll" class="form-check-input" aria-label="{{ __('payment.select_all_users') }}">
                             </th>
                             <th style="min-width: 250px;">{{ __('payment.user') }}</th>
                             <th style="min-width: 150px;">{{ __('payment.business') }}</th>
@@ -200,7 +187,7 @@
                         @forelse($users ?? [] as $user)
                         <tr class="align-middle">
                             <td class="ps-4">
-                                <input type="checkbox" class="form-check-input user-checkbox" value="{{ $user->id }}">
+                                <input type="checkbox" class="form-check-input user-checkbox" value="{{ $user->id }}" aria-label="{{ __('payment.select_user') }}: {{ $user->username }}">
                             </td>
                             <td>
                                 <div class="d-flex align-items-center gap-3">
@@ -240,7 +227,7 @@
                                         class="form-select form-select-sm user-status" 
                                         data-user-id="{{ $user->id }}"
                                         onchange="this.form.submit()"
-                                        title="{{ __('payment.change_status') }}">
+                                        title="{{ __('payment.change_status') }}" aria-label="{{ __('payment.change_status') }}: {{ $user->username }}">
                                         <option value="active" {{ $user->status == 'active' ? 'selected' : '' }}>{{ __('payment.active') }}</option>
                                         <option value="inactive" {{ $user->status == 'inactive' ? 'selected' : '' }}>{{ __('payment.inactive') }}</option>
                                         <option value="terminated" {{ $user->status == 'terminated' ? 'selected' : '' }}>{{ __('payment.terminated') }}</option>
@@ -260,12 +247,12 @@
                                 <div class="btn-group btn-group-sm">
                                     <a href="{{ route($userShowRoute, ['user' => $user->id]) }}" 
                                        class="btn btn-info" 
-                                       title="{{ __('payment.view_details') }}">
+                                       title="{{ __('payment.view_details') }}" aria-label="{{ __('payment.view_details') }}: {{ $user->username }}">
                                         <i class="fas fa-eye"></i>
                                     </a>
                                     <button class="btn btn-outline-secondary dropdown-toggle" 
                                             type="button" 
-                                            data-bs-toggle="dropdown">
+                                            data-bs-toggle="dropdown" aria-label="{{ __('payment.actions') }}: {{ $user->username }}">
                                         <i class="fas fa-ellipsis-v"></i>
                                     </button>
                                     <ul class="dropdown-menu">
@@ -311,9 +298,9 @@
             </div>
 
             <!-- Bulk Actions -->
-            <div class="d-flex justify-content-between align-items-center p-3 bg-light">
+            <div class="users-table-footer d-flex justify-content-between align-items-center p-3 bg-light">
                 <div>
-                    <select class="form-select form-select-sm me-2" style="width: auto;" id="bulkAction">
+                    <select class="form-select form-select-sm me-2" style="width: auto;" id="bulkAction" aria-label="{{ __('payment.bulk_actions') }}">
                         <option value="">{{ __('payment.bulk_actions') }}</option>
                         <option value="activate">{{ __('payment.activate_selected') }}</option>
                         <option value="deactivate">{{ __('payment.deactivate_selected') }}</option>
@@ -348,8 +335,8 @@
                 <form method="GET" action="{{ route($usersIndexRoute) }}">
                     <div class="row g-3">
                         <div class="col-md-6">
-                            <label class="form-label">{{ __('payment.status') }}</label>
-                            <select class="form-select" name="status">
+                            <label class="form-label" for="users-filter-status">{{ __('payment.status') }}</label>
+                            <select class="form-select" id="users-filter-status" name="status">
                                 <option value="">{{ __('payment.all_statuses') }}</option>
                                 <option value="active" {{ request('status') == 'active' ? 'selected' : '' }}>{{ __('payment.active') }}</option>
                                 <option value="inactive" {{ request('status') == 'inactive' ? 'selected' : '' }}>{{ __('payment.inactive') }}</option>
@@ -357,8 +344,8 @@
                             </select>
                         </div>
                         <div class="col-md-6">
-                            <label class="form-label">{{ __('payment.business') }}</label>
-                            <select class="form-select" name="business_id">
+                            <label class="form-label" for="users-filter-business">{{ __('payment.business') }}</label>
+                            <select class="form-select" id="users-filter-business" name="business_id">
                                 <option value="">{{ __('payment.all_businesses') }}</option>
                                 @foreach($businesses ?? [] as $business)
                                     <option value="{{ $business->id }}" {{ request('business_id') == $business->id ? 'selected' : '' }}>
@@ -368,16 +355,16 @@
                             </select>
                         </div>
                         <div class="col-md-6">
-                            <label class="form-label">{{ __('payment.sort_by') }}</label>
-                            <select class="form-select" name="sort">
+                            <label class="form-label" for="users-filter-sort">{{ __('payment.sort_by') }}</label>
+                            <select class="form-select" id="users-filter-sort" name="sort">
                                 <option value="newest" {{ request('sort') == 'newest' ? 'selected' : '' }}>{{ __('payment.newest_first') }}</option>
                                 <option value="oldest" {{ request('sort') == 'oldest' ? 'selected' : '' }}>{{ __('payment.oldest_first') }}</option>
                                 <option value="name" {{ request('sort') == 'name' ? 'selected' : '' }}>{{ __('payment.name_az') }}</option>
                             </select>
                         </div>
                         <div class="col-md-6">
-                            <label class="form-label">{{ __('payment.results_per_page') }}</label>
-                            <select class="form-select" name="per_page">
+                            <label class="form-label" for="users-filter-per-page">{{ __('payment.results_per_page') }}</label>
+                            <select class="form-select" id="users-filter-per-page" name="per_page">
                                 <option value="10" {{ request('per_page') == 10 ? 'selected' : '' }}>10</option>
                                 <option value="25" {{ request('per_page') == 25 ? 'selected' : '' }}>25</option>
                                 <option value="50" {{ request('per_page') == 50 ? 'selected' : '' }}>50</option>
@@ -399,8 +386,46 @@
 @endif
 @endsection
 
-@push('styles')
+@section('styles')
 <style>
+.users-page { --users-ink: #172b4d; --users-muted: #60718a; }
+.users-hero { border: 1px solid #dfe8f3; border-radius: 16px; box-shadow: 0 6px 22px rgba(31, 57, 91, .07); margin-bottom: 22px; overflow: hidden; }
+.users-hero-intro { background: linear-gradient(115deg, #102d5c, #17458b 58%, #1b61a2); padding: 28px 30px; }
+.users-hero-layout { align-items: flex-start; display: flex; gap: 20px; justify-content: space-between; }
+.users-hero-intro h1 { color: #fff; font-size: clamp(26px, 2.3vw, 34px); line-height: 1.2; margin: 15px 0 8px; }
+.users-hero-intro p { color: #e0ecfc; line-height: 1.6; margin-bottom: 0; max-width: 650px; }
+.users-hero-intro .tw-max-w-2xl > span { align-items: center; border-radius: 999px; color: #fff; display: inline-flex; font-size: 11px; font-weight: 700; gap: 8px; letter-spacing: .08em; padding: 5px 10px; text-transform: uppercase; }
+.users-hero-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 0; }
+.users-hero-actions a, .users-hero-actions button { align-items: center; border: 1px solid rgba(255,255,255,.3); border-radius: 9px; display: inline-flex; font-size: 13px; font-weight: 700; gap: 8px; justify-content: center; min-height: 40px; padding: 9px 14px; text-decoration: none; }
+.users-hero-actions button { background: #fff; color: #17458b; }
+.users-hero-actions a { background: rgba(255,255,255,.12); color: #fff; }
+.users-stats { display: grid; gap: 16px; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 24px; }
+.users-stats > div { background: #fff; border: 1px solid #e1e9f2; border-radius: 14px; box-shadow: 0 4px 16px rgba(31,57,91,.05); min-width: 0; }
+.users-stats > div > div { padding: 18px; }
+.users-stats > div > div > div { align-items: center; display: flex; gap: 14px; }
+.users-stats > div > div > div > div:first-child { align-items: center; background: #eaf3ff; border-radius: 11px; color: #3475de; display: inline-flex; flex: 0 0 44px; height: 44px; justify-content: center; width: 44px; }
+.users-stats p { margin: 0; white-space: normal; }
+.users-stats p:first-child { color: var(--users-muted); font-size: 12px; font-weight: 600; }
+.users-stats p:last-child { color: var(--users-ink); font-family: inherit; font-size: 24px; font-weight: 700; line-height: 1.3; margin-top: 4px; }
+.users-table-card { border: 1px solid #e1e9f2 !important; border-radius: 14px !important; overflow: hidden; }
+.users-table-heading { border-bottom: 1px solid #eaf0f6; padding: 17px 20px; }
+.users-table-heading h2 { color: var(--users-ink); font-size: 16px; font-weight: 700; margin: 0; }
+.users-table-card .table-responsive { overflow-x: auto; }
+.users-table-card table { min-width: 1100px; }
+.users-table-card th { color: #60718a; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.users-table-card th, .users-table-card td { padding-bottom: 14px; padding-top: 14px; vertical-align: middle; }
+.users-table-footer { align-items: center; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; padding: 14px 20px; }
+.users-table-footer > div { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; }
+.users-page button:focus-visible, .users-page a:focus-visible, .users-page select:focus-visible, .users-page input:focus-visible { outline: 3px solid #76a9fa; outline-offset: 2px; }
+@media (max-width: 1100px) { .users-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 767px) {
+    .users-page { padding: 1rem !important; }
+    .users-hero-intro { padding: 24px 20px; }
+    .users-hero-layout { flex-direction: column; }
+    .users-stats { gap: 10px; }
+    .users-stats > div > div { padding: 14px; }
+}
+
 .avatar-sm {
     width: 40px;
     height: 40px;
@@ -467,7 +492,7 @@
     z-index: 1055;
 }
 </style>
-@endpush
+@endsection
 
 @push('scripts')
 <script>
@@ -546,7 +571,7 @@ $(document).ready(function() {
     $('#bulkAction').on('change', toggleBulkActionButton);
 
     // Bulk actions - FIXED: Now properly handles the click event
-    $('#applyBulkAction').on('click', function() {
+    $('#applyBulkAction').on('click', async function() {
         const action = $('#bulkAction').val();
         const selectedUsers = $('.user-checkbox:checked').map(function() {
             return $(this).val();
@@ -563,7 +588,7 @@ $(document).ready(function() {
                 ? Lang.get('payment.confirm_delete_users', {count: selectedUsers.length})
                 : Lang.get('payment.confirm_terminate_users', {count: selectedUsers.length});
             
-            if (!confirm(confirmMessage)) {
+            if (!await window.confirmAction(confirmMessage)) {
                 return;
             }
         }
@@ -601,10 +626,10 @@ $(document).ready(function() {
     });
 
     // Delete confirmation
-    $('.delete-form').on('submit', function(e) {
+    $('.delete-form').on('submit', async function(e) {
         e.preventDefault();
-        if (confirm(Lang.get('payment.confirm_delete_user'))) {
-            this.submit();
+        if (await window.confirmAction(Lang.get('payment.confirm_delete_user'))) {
+            HTMLFormElement.prototype.submit.call(this);
         }
     });
 

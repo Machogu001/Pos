@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <title>M-Pesa Payment</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="{{ asset('css/sweetalert2.min.css?v=' . filemtime(public_path('css/sweetalert2.min.css'))) }}">
+    <script src="{{ asset('js/sweetalert2.min.js?v=' . filemtime(public_path('js/sweetalert2.min.js'))) }}"></script>
 
     <!-- Bootstrap CDN (Optional but improves UI) -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
@@ -86,14 +88,19 @@
                 @if (session('success') || session('error'))
                     <script>
                         document.addEventListener('DOMContentLoaded', function () {
-                            if (typeof window.showToast === 'function') {
-                                @if (session('success'))
-                                    window.showToast('success', @json(session('success')));
-                                @elseif (session('error'))
-                                    window.showToast('error', @json(session('error')));
-                                @endif
+                            var message = @json(session('success') ?? session('error'));
+                            var type = @json(session('success') ? 'success' : 'error');
+                            if (window.Sweetalert2) {
+                                window.Sweetalert2.fire({
+                                    toast: true, position: 'top-end', icon: type, titleText: message,
+                                    showConfirmButton: false, timer: 4000, timerProgressBar: true
+                                });
                             } else {
-                                alert(@json(session('success') ?? session('error')));
+                                var notice = document.createElement('div');
+                                notice.className = 'alert alert-' + (type === 'success' ? 'success' : 'danger');
+                                notice.setAttribute('role', 'alert');
+                                notice.textContent = message;
+                                document.querySelector('.container').prepend(notice);
                             }
                         });
                     </script>

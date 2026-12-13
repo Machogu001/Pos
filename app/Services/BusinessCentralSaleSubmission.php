@@ -47,6 +47,15 @@ class BusinessCentralSaleSubmission
         return self::key('sale|'.$businessId.'|'.$transactionId);
     }
 
+    public static function recoverySaleKey(int $businessId, string $originalKey): string
+    {
+        if (! preg_match('/\AP[0-9A-F]{40}\z/', $originalKey)) {
+            throw new RuntimeException('The original sale reference is invalid.');
+        }
+
+        return self::key('recovery|'.$businessId.'|'.$originalKey);
+    }
+
     public static function displayReference(string $postingKey): string
     {
         return 'P-'.implode('-', str_split(substr($postingKey, 1), 4));
@@ -62,21 +71,40 @@ class BusinessCentralSaleSubmission
         return 'P'.strtoupper(substr(hash('sha256', $installationId.'|'.$value), 0, 40));
     }
 
-    public static function acquire(string $postingKey, int $businessId, int $userId, bool $sharedSale = false): ?self
+    public static function acquire(string $postingKey, int $businessId, int $userId, bool $sharedSale = false, ?string $recoveryOriginalKey = null, ?string $recoverySnapshot = null): ?self
     {
         if (DB::transactionLevel() !== 0 || self::$current !== null) {
             throw new RuntimeException('The Business Central sale submission must be reserved before the POS transaction begins.');
         }
 
         try {
-            DB::table('bc_sale_submission_guards')->insert([
-                'posting_key' => $postingKey,
-                'business_id' => $businessId,
-                'user_id' => $userId,
-                'status' => 'processing',
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
+            $insert = function () use ($postingKey, $businessId, $userId, $recoveryOriginalKey, $recoverySnapshot) {
+                if ($recoveryOriginalKey !== null) {
+                    $original = DB::table('bc_sale_submission_guards')->where('posting_key', $recoveryOriginalKey)
+                        ->where('business_id', $businessId)->lockForUpdate()->first();
+                    if ($postingKey !== self::recoverySaleKey($businessId, $recoveryOriginalKey)
+                        || ! $original || $original->status !== 'held' || $original->transaction_id !== null
+                        || (int) $original->user_id !== $userId
+                        || ! is_string($original->recovery_snapshot) || ! is_string($recoverySnapshot)
+                        || ! hash_equals($original->recovery_snapshot, $recoverySnapshot)
+                        || Transaction::where('business_id', $businessId)->where('bc_posting_key', $recoveryOriginalKey)->exists()) {
+                        throw new RuntimeException('The original held sale changed before recovery could be reserved.');
+                    }
+                }
+                DB::table('bc_sale_submission_guards')->insert([
+                    'posting_key' => $postingKey,
+                    'business_id' => $businessId,
+                    'user_id' => $userId,
+                    'status' => 'processing',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            };
+            if ($recoveryOriginalKey !== null) {
+                DB::transaction($insert);
+            } else {
+                $insert();
+            }
         } catch (QueryException $error) {
             if (! in_array((string) $error->getCode(), ['23000', '23505', '19'], true)) {
                 throw $error;
@@ -203,6 +231,12 @@ class BusinessCentralSaleSubmission
         $transactionId = Transaction::where('business_id', $businessId)
             ->where('bc_posting_key', $postingKey)
             ->value('id');
+        if ($transactionId === null && $guard !== null && $guard->status === 'reconciled') {
+            $transactionId = Transaction::where('business_id', $businessId)
+                ->where('id', $guard->transaction_id)
+                ->where('bc_posting_key', self::recoverySaleKey($businessId, $postingKey))
+                ->value('id');
+        }
         if ($guard !== null && $transactionId !== null) {
             return [
                 'completed' => true,

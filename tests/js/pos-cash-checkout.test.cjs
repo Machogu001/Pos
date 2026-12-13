@@ -60,6 +60,7 @@ async function setup(browser, fixture = {}) {
         window.moment_time_format = 'HH:mm';
         window.base_path = '/pos/public';
         window.confirm = () => true;
+        window.confirmAction = message => Promise.resolve(window.confirm(message));
         window.posts = [];
         $.fn.modal = function(action) {
             if (action === 'show') {
@@ -207,6 +208,44 @@ test('POS restores the configured default customer or leaves it blank when switc
         });
         assert.equal(await page.$eval('#customer_id', el => el.value), '');
         assert.equal(await page.$eval('#customer_id', el => el.validity.valueMissing), true);
+    } finally {
+        await browser.close();
+    }
+});
+
+test('changing a customer branch keeps items on cancellation and switches only after confirmation', async () => {
+    const routing = {
+        locations: { B: { id: 2, name: 'B', allowed: true } },
+        attributes: {}, fallbackId: '1', fallbackName: 'A', defaultCustomerLocation: '',
+    };
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await setup(browser, {
+            inside: '<input id="default_customer_id" value="11"><input id="default_customer_name" value="Original">' +
+                '<select id="customer_id"><option value="11">Original</option></select>',
+            outside: '<select id="select_location_id"><option value="1">A</option><option value="2">B</option></select>' +
+                `<script type="application/json" id="bc-branch-routing">${JSON.stringify(routing)}</script>`,
+        });
+        await page.evaluate(() => {
+            window.pos_total_row = () => {};
+            window.confirmAction = () => new Promise(resolve => { window.answerBranch = resolve; });
+            window.selectBranchCustomer = () => {
+                const event = $.Event('select2:selecting');
+                event.params = { args: { data: { id: 99, text: 'Customer B', bc_location_code: 'B' } } };
+                $('#customer_id').trigger(event);
+                return event.isDefaultPrevented();
+            };
+        });
+        assert.equal(await page.evaluate(() => selectBranchCustomer()), true);
+        assert.equal(await page.$eval('#location_id', el => el.value), '1');
+        await page.evaluate(() => answerBranch(false));
+        await page.evaluate(() => Promise.resolve());
+        assert.equal(await page.$$('#pos_table tr.product_row').then(rows => rows.length), 1);
+        assert.equal(await page.evaluate(() => selectBranchCustomer()), true);
+        await page.evaluate(() => answerBranch(true));
+        await page.waitForFunction(() => document.querySelector('#customer_id').value === '99');
+        assert.equal(await page.$eval('#location_id', el => el.value), '2');
+        assert.equal(await page.$$('#pos_table tr.product_row').then(rows => rows.length), 0);
     } finally {
         await browser.close();
     }
@@ -712,12 +751,75 @@ test('a held checkout offers a new sale without reusing the held reference', asy
         assert.match(original, /^[0-9a-f]{32}$/);
         await page.click('#bc-held-sale-warning button');
         await page.waitForFunction(() => window.saleReset === true);
-        assert.equal(await page.evaluate(() => localStorage.getItem('held-checkout-key')), null);
+        assert.equal(await page.evaluate(() => sessionStorage.getItem('held-checkout-key')), null);
         const next = await page.evaluate(async () => {
             await bcPrepareSaleSubmission(document.querySelector('#add_pos_sell_form'));
             return document.querySelector('.bc-submission-token').value;
         });
         assert.notEqual(next, original);
+    } finally {
+        await browser.close();
+    }
+});
+
+test('a short non-cash payment is not submitted until confirmed', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await setup(browser);
+        await page.evaluate(() => {
+            window.showToast = (type, message) => { window.confirmationToast = { type, message }; };
+            window.confirmAction = () => {
+                window.confirmations = (window.confirmations || 0) + 1;
+                return new Promise(resolve => { window.answerCheckout = resolve; });
+            };
+        });
+        await page.click('#pos-finalize');
+        await page.select('#method_0', 'card');
+        await page.evaluate(() => {
+            $('#in_balance_due').val('5');
+            $('#pos-save').trigger('click');
+            $('#pos-save').trigger('click');
+        });
+        assert.equal(await page.evaluate(() => window.confirmations), 1);
+        assert.equal(await page.evaluate(() => posts.length), 0);
+        await page.evaluate(() => answerCheckout(false));
+        await page.evaluate(() => Promise.resolve());
+        assert.equal(await page.evaluate(() => posts.length), 0);
+        await page.click('#pos-save');
+        await page.evaluate(() => {
+            document.querySelector('[name="payment[0][amount]"]').value = '20';
+            answerCheckout(true);
+        });
+        await page.waitForFunction(() => window.confirmationToast);
+        assert.equal(await page.evaluate(() => posts.length), 0);
+        await page.click('#pos-save');
+        await page.evaluate(() => answerCheckout(true));
+        await page.waitForFunction(() => posts.length === 1);
+    } finally {
+        await browser.close();
+    }
+});
+
+test('resetting a sale clears its identity, except during recovery restoration', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await setup(browser, {
+            inside: '<input class="bc-submission-token" data-storage-key="reset-checkout-key">',
+        });
+        const result = await page.evaluate(async () => {
+            const form = document.querySelector('#add_pos_sell_form');
+            await bcPrepareSaleSubmission(form);
+            const original = form.querySelector('.bc-submission-token').value;
+            window.posSaleRecovery = { isRestoring: () => true, clear: () => {} };
+            reset_pos_form();
+            const duringRestore = sessionStorage.getItem('reset-checkout-key');
+            form.querySelector('.bc-submission-token').value = original;
+            window.posSaleRecovery.isRestoring = () => false;
+            reset_pos_form();
+            return { original, duringRestore, afterReset: sessionStorage.getItem('reset-checkout-key') };
+        });
+        assert.equal(result.duringRestore, result.original);
+        assert.equal(result.afterReset, null);
     } finally {
         await browser.close();
     }

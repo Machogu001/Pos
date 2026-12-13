@@ -70,7 +70,7 @@
     </div>
 
     @if(session('bc_sale_resolution'))
-        <div class="alert alert-success">{{ session('bc_sale_resolution') }}</div>
+        <div id="bc-sale-resolution" class="alert alert-success" role="status">{{ session('bc_sale_resolution') }}</div>
     @endif
     @if($errors->any())
         <div class="alert alert-danger" role="alert">
@@ -142,7 +142,10 @@
                     <div class="bc-review-guidance">
                         <h3>Release a verified unposted sale</h3>
                         <p>Only release after confirming that BC posting has stopped and no invoice, shipment or payment was posted for this sale. An absent guard alone is not proof. Saved POS sales may sync automatically after release.</p>
-                        <form method="post" action="{{ route('admin.settings.business-central.sale-release') }}">
+                        @if(!$savedSale && $snapshot !== null)
+                            <p>If another sale used the same invoice number, do not release this guard. After checking BC and cash collection, the original cashier, if an administrator, can <a href="{{ action([\App\Http\Controllers\SellPosController::class, 'create'], ['bc_recovery' => $selected->posting_key]) }}">recover this cash sale with a new reference</a>.</p>
+                        @endif
+                        <form id="bc-sale-release-form" method="post" action="{{ route('admin.settings.business-central.sale-release') }}">
                             @csrf
                             <input type="hidden" name="reference" value="{{ $selected->posting_key }}">
                             @if($savedSale)<input type="hidden" name="transaction_id" value="{{ $selected->transaction_id }}">@endif
@@ -152,7 +155,7 @@
                                 <input type="checkbox" name="confirmed" value="1" required>
                                 I confirmed posting has stopped and no invoice, shipment or payment was posted for this sale.
                             </label>
-                            <button type="submit" class="btn btn-warning" onclick="return confirm('Release this verified unposted sale?');">Release verified unposted sale</button>
+                            <button type="submit" class="btn btn-warning">Release verified unposted sale</button>
                         </form>
                     </div>
                 @endif
@@ -232,4 +235,30 @@
         @endif
     </div>
 </section>
+@endsection
+
+@section('javascript')
+<script>
+    $(function() {
+        var notice = document.getElementById('bc-sale-resolution');
+        if (notice && typeof window.showToast === 'function') {
+            window.showToast('success', notice.textContent);
+            notice.remove();
+        }
+
+        var form = document.getElementById('bc-sale-release-form');
+        if (form) {
+            var confirming = false;
+            form.addEventListener('submit', function(event) {
+                event.preventDefault();
+                if (confirming) return;
+                confirming = true;
+                window.confirmAction('Release this verified unposted sale?').then(function(confirmed) {
+                    if (confirmed) HTMLFormElement.prototype.submit.call(form);
+                    else confirming = false;
+                });
+            });
+        }
+    });
+</script>
 @endsection

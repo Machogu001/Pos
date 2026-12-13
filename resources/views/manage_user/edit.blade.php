@@ -150,8 +150,8 @@
             <div class="col-md-4">
                 <div class="form-group">
                     {!! Form::label('pos_supervisor_pin', __('lang_v1.pos_supervisor_pin')) !!}
+                    <x-help-tooltip :label="__('lang_v1.pos_supervisor_pin')" :message="__('lang_v1.pos_supervisor_pin_help')" />
                     {!! Form::password('pos_supervisor_pin', ['class' => 'form-control', 'inputmode' => 'numeric', 'pattern' => '[0-9]{6}', 'maxlength' => 6, 'autocomplete' => 'new-password']) !!}
-                    <p class="help-block">@lang('lang_v1.pos_supervisor_pin_help')</p>
                     <label>{!! Form::checkbox('clear_pos_supervisor_pin', 1, false, ['class' => 'input-icheck']) !!} @lang('lang_v1.pos_supervisor_pin_clear')</label>
                 </div>
             </div>
@@ -174,6 +174,7 @@
                 <div class="col-md-4">
                     <div class="form-group">
                       {!! Form::label('username', __( 'business.username' ) . ':') !!}
+                      <x-help-tooltip :label="__('business.username')" :message="__('lang_v1.username_help')" />
                       @if(!empty($username_ext))
                         <div class="input-group">
                           {!! Form::text('username', null, ['class' => 'form-control', 'placeholder' => __( 'business.username' ) ]); !!}
@@ -183,7 +184,6 @@
                       @else
                           {!! Form::text('username', null, ['class' => 'form-control', 'placeholder' => __( 'business.username' ) ]); !!}
                       @endif
-                      <p class="help-block">@lang('lang_v1.username_help')</p>
                     </div>
                 </div>
             @endif
@@ -191,8 +191,8 @@
             <div class="col-md-4">
                 <div class="form-group">
                   {!! Form::label('password', __( 'business.password' ) . ':') !!}
+                    <x-help-tooltip :label="__('business.password')" :message="__('user.leave_password_blank')" />
                     {!! Form::password('password', ['class' => 'form-control', 'placeholder' => __( 'business.password'), 'required' => empty($user->allow_login) ? true : false ]); !!}
-                    <p class="help-block">@lang('user.leave_password_blank')</p>
                 </div>
             </div>
             <div class="col-md-4">

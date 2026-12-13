@@ -37,7 +37,7 @@ $(document).ready(function() {
                 response: function (event, ui) {
 
                     if(ui.content[0].NotFound ==  true){
-                        alert ("Product doesn't exist");
+                        window.showToast('error', "Product doesn't exist");
                     }
                     else if (ui.content.length == 1) {
                         ui.item = ui.content[0];
@@ -171,7 +171,7 @@ function sendAjaxCall(obj){
             }
         },
         error:function(exception){
-            alert('Exception:'+exception);
+            window.showToast('error', 'Exception:' + exception);
         }
     });
 }

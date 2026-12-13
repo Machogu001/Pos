@@ -359,10 +359,10 @@
                                             </form>
                                         @endif
                                         @if($sub->status === 'active')
-                                            <form action="{{ route('admin.subscriptions.cancel', $sub->id) }}" method="POST" class="ajax-form d-inline">
+                                            <form action="{{ route('admin.subscriptions.cancel', $sub->id) }}" method="POST" class="ajax-form d-inline confirm-subscription-cancel">
                                                 @csrf
                                                 @method('DELETE')
-                                                <button type="submit" class="btn btn-danger" title="{{ __('payment.cancel') }}" onclick="return confirm('Are you sure you want to cancel this subscription?')">
+                                                <button type="submit" class="btn btn-danger" title="{{ __('payment.cancel') }}">
                                                     <span class="btn-text">
                                                         <i class="fas fa-times"></i>
                                                     </span>
@@ -433,6 +433,24 @@
 
 @push('scripts')
 <script>
+document.addEventListener('submit', function(event) {
+    var form = event.target;
+    if (!form.matches('.confirm-subscription-cancel')) return;
+    if (form.dataset.confirmed === '1') {
+        delete form.dataset.confirmed;
+        return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (form.dataset.confirming === '1') return;
+    form.dataset.confirming = '1';
+    window.confirmAction('Are you sure you want to cancel this subscription?').then(function(confirmed) {
+        delete form.dataset.confirming;
+        if (!confirmed) return;
+        form.dataset.confirmed = '1';
+        form.requestSubmit();
+    });
+}, true);
 document.addEventListener("DOMContentLoaded", function () {
     // AJAX forms are handled centrally in /public/js/ajax-forms.js
     console.log('Using centralized AJAX form handler for .ajax-form');

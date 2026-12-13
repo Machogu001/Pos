@@ -153,13 +153,13 @@
           <div class="col-md-6">
             <div class="form-group">
               {!! Form::label("account_id" , __('lang_v1.payment_account') . ':') !!}
+              <x-help-tooltip :label="__('lang_v1.payment_account')" :message="__('lang_v1.transaction_payment_account_help')" />
               <div class="input-group">
                 <span class="input-group-addon">
                   <i class="fas fa-money-bill-alt"></i>
                 </span>
                 {!! Form::select("account_id", $accounts, !empty($payment_line->account_id) ? $payment_line->account_id : '' , ['class' => 'form-control select2', 'id' => "account_id", 'style' => 'width:100%;']); !!}
               </div>
-              <p class="help-block">@lang('lang_v1.transaction_payment_account_help')</p>
             </div>
           </div>
         @endif

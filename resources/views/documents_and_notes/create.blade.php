@@ -47,8 +47,8 @@
                         <div class="checkbox">
                             <label>
                                 <input type="checkbox" name="is_private" value="1"> @lang('lang_v1.is_private')
-                                <i class="fa fa-info-circle" data-toggle="tooltip" title="@lang('lang_v1.note_will_be_visible_to_u_only')"></i>
                             </label>
+                            <x-help-tooltip :label="__('lang_v1.is_private')" :message="__('lang_v1.note_will_be_visible_to_u_only')" />
                         </div>
                     </div>
                 </div>

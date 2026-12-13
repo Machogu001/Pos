@@ -1359,7 +1359,7 @@
         saveClientBtn.addEventListener('click', function () {
             var name = newClientName ? newClientName.value.trim() : '';
             var url  = newClientUrl  ? newClientUrl.value.trim()  : '';
-            if (! name || ! url) { alert('Name and URL are required.'); return; }
+            if (! name || ! url) { showToast('error', 'Name and URL are required.'); return; }
             saveClientBtn.disabled = true;
 
             fetch('{{ route("superadmin.update.clients.store") }}', {
@@ -1378,10 +1378,10 @@
                     clientSecretBox && (clientSecretBox.style.display = '');
                     renderClients();
                 } else {
-                    alert(data.message || 'Failed to add client.');
+                    showToast('error', data.message || 'Failed to add client.');
                 }
             })
-            .catch(function () { saveClientBtn.disabled = false; alert('Request failed.'); });
+            .catch(function () { saveClientBtn.disabled = false; showToast('error', 'Request failed.'); });
         });
     }
 
@@ -1916,8 +1916,8 @@
             });
 
             clientsList.querySelectorAll('.tw-client-delete').forEach(function (btn) {
-                btn.addEventListener('click', function () {
-                    if (! confirm('Remove this client?')) return;
+                btn.addEventListener('click', async function () {
+                    if (!await window.confirmAction('Remove this client?')) return;
                     var id = btn.dataset.id;
                     var url = '{{ route("superadmin.update.clients.destroy", ["id" => "__ID__"]) }}'.replace('__ID__', id);
                     fetch(url, { method: 'DELETE', headers: { 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' } })

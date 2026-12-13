@@ -9,7 +9,7 @@
     <div class="col-sm-12">
         <h4>
             @lang('lang_v1.weighing_scale_setting'):
-            <button type="button" class="btn btn-link btn-sm p-0 text-info"
+            <button type="button" class="btn btn-link btn-sm p-0 text-info help-tooltip-trigger no-print"
                 data-toggle="tooltip" data-placement="auto top" data-container="body" data-trigger="hover focus"
                 title="{{ __('lang_v1.weighing_scale_setting_help') }}"
                 aria-label="{{ __('lang_v1.weighing_scale_help_label') }}"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
@@ -49,7 +49,7 @@
     <div class="col-sm-3">
         <div class="form-group">
             {!! Form::label('product_sku_prefix', __('lang_v1.weighing_product_sku_prefix') . ':') !!}
-            <button type="button" class="btn btn-link btn-sm p-0 text-info"
+            <button type="button" class="btn btn-link btn-sm p-0 text-info help-tooltip-trigger no-print"
                 data-toggle="tooltip" data-placement="auto top" data-container="body" data-trigger="hover focus"
                 title="{{ __('lang_v1.weighing_product_sku_prefix_help') }}"
                 aria-label="{{ __('lang_v1.weighing_product_sku_prefix_help_label') }}"><i class="fas fa-info-circle" aria-hidden="true"></i></button>

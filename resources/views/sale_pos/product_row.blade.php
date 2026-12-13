@@ -215,8 +215,8 @@
 	@endif
 		@if(!empty($is_direct_sell))
 			<div class="pos-product-note @if(!empty($bc_line_layout)) hide @endif">
-			<textarea class="form-control" name="products[{{$row_count}}][sell_line_note]" rows="2" @if(!empty($bc_line_layout)) readonly @endif>{{$sell_line_note}}</textarea>
-  		<p class="help-block"><small>@lang('lang_v1.sell_line_description_help')</small></p>
+			<x-help-tooltip :label="__('lang_v1.description')" :message="__('lang_v1.sell_line_description_help')" />
+			<textarea class="form-control" name="products[{{$row_count}}][sell_line_note]" rows="2" aria-label="{{ __('lang_v1.description') }}" @if(!empty($bc_line_layout)) readonly @endif>{{$sell_line_note}}</textarea>
 	 		</div>
 	@endif
 	</td>

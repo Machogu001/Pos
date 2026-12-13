@@ -14,10 +14,8 @@
                     <div class="col-md-4">
                         <div class="form-group">
                             {!! Form::label('ref_no', __('assetmanagement::lang.allocation_code') . ':' )!!}
+                            <x-help-tooltip :label="__('assetmanagement::lang.allocation_code')" :message="__('lang_v1.leave_empty_to_autogenerate')" />
                             {!! Form::text('ref_no', null, ['class' => 'form-control', 'placeholder' => __('assetmanagement::lang.allocation_code')]); !!}
-                            <p class="help-block">
-                                @lang('lang_v1.leave_empty_to_autogenerate')
-                            </p>
                         </div>
                     </div>
                     <div class="col-md-4">

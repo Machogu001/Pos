@@ -1,10 +1,8 @@
 <div class="pos-tab-content">
-    <h4>@lang('business.add_keyboard_shortcuts'):</h4>
-    <p class="help-block">@lang('lang_v1.shortcut_help'); @lang('lang_v1.example'): <b>ctrl+shift+b</b>, <b>ctrl+h</b></p>
-    <p class="help-block">
-        <b>@lang('lang_v1.available_key_names_are'):</b>
-        <br> shift, ctrl, alt, backspace, tab, enter, return, capslock, esc, escape, space, pageup, pagedown, end, home, <br>left, up, right, down, ins, del, and plus
-    </p>
+    <h4>@lang('business.add_keyboard_shortcuts'):
+        <x-help-tooltip :label="__('business.add_keyboard_shortcuts')"
+            :message="__('lang_v1.shortcut_help').'; '.__('lang_v1.example').': ctrl+shift+b, ctrl+h. '.__('lang_v1.available_key_names_are').': shift, ctrl, alt, backspace, tab, enter, return, capslock, esc, escape, space, pageup, pagedown, end, home, left, up, right, down, ins, del, and plus'" />
+    </h4>
     <div class="row">
         <div class="col-sm-6">
             <table class="table table-striped">

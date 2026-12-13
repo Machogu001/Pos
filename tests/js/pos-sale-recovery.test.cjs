@@ -12,7 +12,7 @@ const markup = `
  data-pending="Check the sales list" data-review="Review" data-review-url="/sells"
  data-resume="Not saved" data-clear="Saved" data-resume-confirm="Confirm" data-clear-confirm="Clear"></div>
 <input id="location_id" value="1"><input id="product_row_count" value="0">
-<input class="bc-submission-token"><input id="discount_amount" value="0">
+<input class="bc-submission-token" data-storage-key="recovery-identity"><input id="discount_amount" value="0">
 <input id="discount_amount_modal" value="0"><button type="button" id="discount-apply">Apply</button>
 <select id="customer_id"><option value="1">Walk-in</option><option value="2">Customer</option></select>
 <table id="pos_table"><tbody></tbody></table>
@@ -36,6 +36,7 @@ async function load(page) {
         window.pos_total_row = () => {};
         window.posSupervisorRememberQuantity = () => {};
         window.confirm = () => true;
+        window.confirmAction = message => Promise.resolve(window.confirm(message));
         window.reset_pos_form = () => $('#pos_table tbody').empty();
         $('#discount-apply').on('click', () => $('#discount_amount').val($('#discount_amount_modal').val()));
         $('#customer_id').on('select2:select', event => { window.restoredCustomer = event.params.data; });
@@ -109,6 +110,34 @@ test('a missing customer leaves the browser copy intact and blocks checkout', as
         assert.equal(await page.evaluate(() => posSaleRecovery.isPending()), true);
         assert.ok(await page.evaluate(() => sessionStorage.getItem('recovery-test')));
         assert.equal(await page.$$('#pos_table tr.product_row').then(rows => rows.length), 0);
+    } finally {
+        await browser.close();
+    }
+});
+
+test('a failed restore can discard its own identity without affecting another tab', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await setup(browser);
+        const other = await setup(browser);
+        await page.evaluate(html => {
+            $('#pos_table tbody').append(html);
+            $('.bc-submission-token').val('original-reference');
+            sessionStorage.setItem('recovery-identity', 'original-reference');
+            $('#customer_id').val('2').trigger('change');
+            posSaleRecovery.capture();
+            sessionStorage.setItem('missing-customer', '1');
+        }, row);
+        await other.evaluate(() => sessionStorage.setItem('recovery-identity', 'other-reference'));
+        await load(page);
+        assert.equal(await page.$eval('.bc-submission-token', el => el.value), '');
+        const source = require('node:fs').readFileSync(path.join(publicJs, 'pos.js'), 'utf8')
+            .split('function posPreparePaymentRow')[0];
+        await page.addScriptTag({ content: source });
+        await page.evaluate(() => $('#pos-recovery-warning button').last().trigger('click'));
+        await page.waitForFunction(() => sessionStorage.getItem('recovery-test') === null);
+        assert.equal(await page.evaluate(() => sessionStorage.getItem('recovery-identity')), null);
+        assert.equal(await other.evaluate(() => sessionStorage.getItem('recovery-identity')), 'other-reference');
     } finally {
         await browser.close();
     }

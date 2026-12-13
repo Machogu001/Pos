@@ -1,4 +1,5 @@
 <div class="pos-tab-content">
+    <h4>@lang('business.tax') @show_tooltip(__('tooltip.business_tax'))</h4>
     <div class="row">
         <div class="col-sm-4">
             <div class="form-group">

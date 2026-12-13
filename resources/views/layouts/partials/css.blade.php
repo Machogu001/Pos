@@ -21,6 +21,18 @@
 	</style>
 @endif
 <style type="text/css">
+	@media (any-hover: hover) {
+		.help-hoverable { pointer-events: auto; }
+	}
+	.nav-tabs > li.help-tab { position: relative; }
+	.nav-tabs > li.help-tab > a { padding-right: 48px; }
+	.nav-tabs > li.help-tab > .help-tab-trigger {
+		position: absolute;
+		right: 6px;
+		top: 50%;
+		transform: translateY(-50%);
+		z-index: 1;
+	}
 	/*
 	* Pattern lock css
 	* Pattern direction

@@ -1,5 +1,5 @@
 <div id="pos_sale_recovery"
-     data-key="pos_sale_recovery_{{ session('user.business_id') }}_{{ session('user.id') }}_{{ $transaction->id ?? 'new' }}"
+     data-key="pos_sale_recovery_{{ session('user.business_id') }}_{{ session('user.id') }}_{{ $transaction->id ?? 'new' }}{{ !empty($bc_recovery_reference) ? '_bc_recovery_'.$bc_recovery_reference : '' }}"
      data-error="{{ __('lang_v1.pos_recovery_error') }}"
      data-conflict="{{ __('lang_v1.pos_recovery_conflict') }}"
      data-restored="{{ __('lang_v1.pos_recovery_restored') }}"

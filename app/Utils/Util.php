@@ -374,6 +374,28 @@ class Util
             $business_id = request()->session()->get('user.business_id');
         }
 
+        if ($type === 'sell_payment') {
+            return DB::transaction(function () use ($type, $business_id) {
+                $query = ReferenceCount::where('ref_type', $type)->where('business_id', $business_id);
+                $ref = (clone $query)->first();
+                if ($ref) {
+                    $ref = ReferenceCount::whereKey($ref->id)->lockForUpdate()->firstOrFail();
+                }
+
+                if ($ref) {
+                    $ref->ref_count++;
+                    $ref->save();
+                    return $ref->ref_count;
+                }
+
+                return ReferenceCount::create([
+                    'ref_type' => $type,
+                    'business_id' => $business_id,
+                    'ref_count' => 1,
+                ])->ref_count;
+            });
+        }
+
         $ref = ReferenceCount::where('ref_type', $type)
             ->where('business_id', $business_id)
             ->first();
@@ -391,6 +413,24 @@ class Util
 
             return $new_ref->ref_count;
         }
+    }
+
+    public function ensureSellPaymentReferenceCount($business_id)
+    {
+        if (DB::transactionLevel() !== 0) {
+            throw new \RuntimeException('The payment reference counter must be prepared before the sale transaction begins.');
+        }
+        if (ReferenceCount::where('ref_type', 'sell_payment')->where('business_id', $business_id)->exists()) {
+            return;
+        }
+
+        // Create the counter before sale inserts acquire foreign-key locks on the business.
+        DB::transaction(function () use ($business_id) {
+            Business::whereKey($business_id)->lockForUpdate()->firstOrFail();
+            if (! ReferenceCount::where('ref_type', 'sell_payment')->where('business_id', $business_id)->lockForUpdate()->exists()) {
+                ReferenceCount::create(['ref_type' => 'sell_payment', 'business_id' => $business_id, 'ref_count' => 0]);
+            }
+        });
     }
 
     /**

@@ -6,6 +6,9 @@ This deployment is owned and maintained by BreMac Consultant Limited.
 
 For the full BreMac installation and maintenance runbook, see [INSTALLATION.md](INSTALLATION.md).
 
+On forms with blue help buttons, hover, focus or tap the button to read the instructions. Press Escape or tap outside to dismiss it.
+Keep validation errors, warnings, links, and copyable instructions visible rather than placing them in help buttons.
+
 ## Installation & Setup
 
 BreMac supports two installation paths that now share the same backend install sequence.

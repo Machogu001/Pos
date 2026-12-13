@@ -31,9 +31,9 @@
 
 <div class="dashboard-wrapper" style="max-width: 100%; overflow-x: hidden; padding: 1.5rem; margin: 0 auto;">
 
-    <div class="tw-mb-5 tw-overflow-hidden tw-rounded-2xl tw-border tw-border-slate-200 tw-bg-white" style="box-shadow: 0 20px 46px rgba(15, 23, 42, 0.10);">
-        <div class="tw-grid tw-grid-cols-1 lg:tw-grid-cols-[minmax(0,1fr)_300px]">
-            <div class="tw-px-5 tw-py-5 md:tw-px-6 md:tw-py-6" style="background: linear-gradient(135deg, #0f172a 0%, #0b3b66 45%, #0f766e 100%);">
+    <div class="ops-hero tw-mb-5 tw-overflow-hidden tw-rounded-2xl tw-border tw-border-slate-200 tw-bg-white">
+        <div class="ops-hero-layout tw-grid tw-grid-cols-1 lg:tw-grid-cols-[minmax(0,1fr)_300px]">
+            <div class="ops-hero-intro tw-px-5 tw-py-5 md:tw-px-6 md:tw-py-6">
                 <div class="tw-max-w-3xl">
                     <span class="tw-inline-flex tw-items-center tw-gap-2 tw-rounded-full tw-px-3 tw-py-1 tw-text-xs tw-font-semibold tw-uppercase tw-tracking-[0.18em] tw-text-white" style="background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.20);">
                         <i class="fas fa-tachometer-alt"></i>
@@ -57,8 +57,8 @@
                     </div>
                 </div>
             </div>
-            <div class="tw-p-4" style="background: linear-gradient(180deg, #f8fafc 0%, #eef6ff 100%);">
-                <div class="tw-grid tw-h-full tw-grid-cols-1 tw-gap-2.5 sm:tw-grid-cols-2 lg:tw-grid-cols-1 xl:tw-grid-cols-2">
+            <div class="ops-quick-actions tw-p-4">
+                <div class="ops-quick-grid tw-grid tw-h-full tw-grid-cols-1 tw-gap-2.5 sm:tw-grid-cols-2 lg:tw-grid-cols-1 xl:tw-grid-cols-2">
                     <a href="{{ route($subscriptionsIndexRoute) }}"
                        class="tw-group tw-flex tw-items-start tw-gap-3 tw-rounded-xl tw-px-3.5 tw-py-3 tw-text-left tw-transition" style="background: linear-gradient(180deg, #fff8e8 0%, #ffffff 100%); border: 1px solid #f3d28b; box-shadow: 0 10px 24px rgba(217, 119, 6, 0.10);">
                         <span class="tw-inline-flex tw-h-9 tw-w-9 tw-items-center tw-justify-center tw-rounded-lg tw-text-white tw-shrink-0" style="background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);">
@@ -149,7 +149,7 @@
     @endif
 
     <!-- Statistics Cards (match Home dashboard styling) -->
-    <div class="tw-grid tw-grid-cols-1 tw-gap-4 sm:tw-grid-cols-2 xl:tw-grid-cols-4 sm:tw-gap-5 tw-mb-5">
+    <div class="ops-stats tw-grid tw-grid-cols-1 tw-gap-4 sm:tw-grid-cols-2 xl:tw-grid-cols-4 sm:tw-gap-5 tw-mb-5">
         <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
@@ -233,9 +233,10 @@
     @endphp
 
     <!-- Management & Configuration Cards -->
-    <div class="tw-grid tw-grid-cols-1 tw-gap-4 sm:tw-grid-cols-2 xl:tw-grid-cols-4 sm:tw-gap-5 tw-mb-5">
+    <h2 class="ops-section-title">{{ __('payment.management_configuration') }}</h2>
+    <div class="ops-cards tw-grid tw-grid-cols-1 tw-gap-4 sm:tw-grid-cols-2 xl:tw-grid-cols-4 sm:tw-gap-5 tw-mb-5">
         <!-- Subscription Enforcement -->
-        <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('subscriptionEnforcementModal')">
+        <div role="button" tabindex="0" class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('subscriptionEnforcementModal')">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
                     <div class="tw-inline-flex tw-items-center tw-justify-center tw-w-10 tw-h-10 tw-rounded-full sm:tw-w-12 sm:tw-h-12 tw-shrink-0 {{ ($settings->subscription_required ?? false) ? 'tw-bg-green-100 tw-text-green-600' : 'tw-bg-gray-100 tw-text-gray-400' }}">
@@ -256,7 +257,7 @@
         </div>
 
         <!-- M-Pesa Credentials -->
-        <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('mpesaCredentialsModal')">
+        <div role="button" tabindex="0" class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('mpesaCredentialsModal')">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
                     <div class="tw-inline-flex tw-items-center tw-justify-center tw-w-10 tw-h-10 tw-rounded-full sm:tw-w-12 sm:tw-h-12 tw-shrink-0 tw-bg-blue-100 tw-text-blue-600">
@@ -271,7 +272,7 @@
         </div>
 
         <!-- User Management -->
-        <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('userManagementModal')">
+        <div role="button" tabindex="0" class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('userManagementModal')">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
                     <div class="tw-inline-flex tw-items-center tw-justify-center tw-w-10 tw-h-10 tw-rounded-full sm:tw-w-12 sm:tw-h-12 tw-shrink-0 tw-bg-purple-100 tw-text-purple-600">
@@ -286,7 +287,7 @@
         </div>
 
         <!-- Recent Subscriptions -->
-        <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('subscriptionsModal')">
+        <div role="button" tabindex="0" class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('subscriptionsModal')">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
                     <div class="tw-inline-flex tw-items-center tw-justify-center tw-w-10 tw-h-10 tw-rounded-full sm:tw-w-12 sm:tw-h-12 tw-shrink-0 tw-bg-green-100 tw-text-green-600">
@@ -301,7 +302,7 @@
         </div>
 
         <!-- Manual Subscription Management -->
-        <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('manualSubscriptionModal')">
+        <div role="button" tabindex="0" class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('manualSubscriptionModal')">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
                     <div class="tw-inline-flex tw-items-center tw-justify-center tw-w-10 tw-h-10 tw-rounded-full sm:tw-w-12 sm:tw-h-12 tw-shrink-0 tw-bg-emerald-100 tw-text-emerald-600">
@@ -316,7 +317,7 @@
         </div>
 
         <!-- Registration -->
-        <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('registrationModal')">
+        <div role="button" tabindex="0" class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('registrationModal')">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
                     <div class="tw-inline-flex tw-items-center tw-justify-center tw-w-10 tw-h-10 tw-rounded-full sm:tw-w-12 sm:tw-h-12 tw-shrink-0 tw-bg-blue-100 tw-text-blue-600">
@@ -331,7 +332,7 @@
         </div>
 
         <!-- Payroll -->
-        <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('payrollModal')">
+        <div role="button" tabindex="0" class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('payrollModal')">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
                     <div class="tw-inline-flex tw-items-center tw-justify-center tw-w-10 tw-h-10 tw-rounded-full sm:tw-w-12 sm:tw-h-12 tw-shrink-0 tw-bg-green-100 tw-text-green-600">
@@ -366,7 +367,7 @@
         @endif
 
         <!-- Invoicing -->
-        <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('invoicingModal')">
+        <div role="button" tabindex="0" class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('invoicingModal')">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
                     <div class="tw-inline-flex tw-items-center tw-justify-center tw-w-10 tw-h-10 tw-rounded-full sm:tw-w-12 sm:tw-h-12 tw-shrink-0 tw-bg-yellow-100 tw-text-yellow-600">
@@ -381,7 +382,7 @@
         </div>
 
         <!-- System -->
-        <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('systemModal')">
+        <div role="button" tabindex="0" class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('systemModal')">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
                     <div class="tw-inline-flex tw-items-center tw-justify-center tw-w-10 tw-h-10 tw-rounded-full sm:tw-w-12 sm:tw-h-12 tw-shrink-0 tw-bg-cyan-100 tw-text-cyan-600">
@@ -396,7 +397,7 @@
         </div>
 
         <!-- Push Updates to Clients -->
-        <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-green-200 tw-cursor-pointer" onclick="if(typeof window.openUpdateModal==='function'){window.openUpdateModal();}else{alert('Update modal not available.');}">
+        <div role="button" tabindex="0" class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-green-200 tw-cursor-pointer" onclick="if(typeof window.openUpdateModal==='function'){window.openUpdateModal();}else{alert('Update modal not available.');}">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
                     <div class="tw-inline-flex tw-items-center tw-justify-center tw-w-10 tw-h-10 tw-rounded-full sm:tw-w-12 sm:tw-h-12 tw-shrink-0 tw-bg-green-100 tw-text-green-600">
@@ -411,7 +412,7 @@
         </div>
 
         <!-- Company Info -->
-        <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('companyModal')">
+        <div role="button" tabindex="0" class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('companyModal')">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
                     <div class="tw-inline-flex tw-items-center tw-justify-center tw-w-10 tw-h-10 tw-rounded-full sm:tw-w-12 sm:tw-h-12 tw-shrink-0 tw-bg-red-100 tw-text-red-600">
@@ -426,7 +427,7 @@
         </div>
 
         <!-- eTIMS Integration -->
-        <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('etimsModal')">
+        <div role="button" tabindex="0" class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('etimsModal')">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
                     <div class="tw-inline-flex tw-items-center tw-justify-center tw-w-10 tw-h-10 tw-rounded-full sm:tw-w-12 sm:tw-h-12 tw-shrink-0 {{ ($settings->etims_api_url ?? false) ? 'tw-bg-green-100 tw-text-green-600' : 'tw-bg-gray-100 tw-text-gray-400' }}">
@@ -442,7 +443,7 @@
         </div>
 
         <!-- Microsoft Dynamics 365 Business Central -->
-        <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('businessCentralModal')">
+        <div role="button" tabindex="0" class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200 tw-cursor-pointer" onclick="openModal('businessCentralModal')">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
                     <div class="tw-inline-flex tw-items-center tw-justify-center tw-w-10 tw-h-10 tw-rounded-full sm:tw-w-12 sm:tw-h-12 tw-shrink-0 {{ ($settings->business_central_enabled ?? false) ? 'tw-bg-green-100 tw-text-green-600' : 'tw-bg-gray-100 tw-text-gray-400' }}">
@@ -1653,7 +1654,6 @@
                             <h5 class="modal-title mb-0" id="businessCentralModalLabel">Dynamics 365 Business Central</h5>
                             <small class="bc-header-subtitle">Inventory, sales, customers, vendors, and financial documents</small>
                         </div>
-                        <span class="badge bc-version-badge ms-3">Dynamics 365 Business Central</span>
                     </div>
                     <button type="button" class="close text-white" data-dismiss="modal" aria-label="Close">
                         <span aria-hidden="true">&times;</span>
@@ -1681,7 +1681,7 @@
 
                     <div class="modal-body bc-modal-body">
                         <div id="bcSyncPanel" class="bc-sync-panel mb-3 d-none">
-                            <div class="d-flex align-items-start gap-3 flex-wrap" style="gap: 1rem;">
+                            <div class="bc-sync-layout d-flex align-items-start gap-3 flex-wrap">
                                 <div class="bc-panel-ring" aria-hidden="true">
                                     <svg viewBox="0 0 64 64" width="64" height="64">
                                         <circle class="bc-panel-ring-track" cx="32" cy="32" r="28"></circle>
@@ -1710,9 +1710,9 @@
                             </div>
                         </div>
                         <div class="bc-readiness-panel mb-3">
-                            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+                            <div class="bc-readiness-heading d-flex flex-wrap align-items-center justify-content-between gap-2">
                                 <div>
-                                    <div class="d-flex align-items-center gap-2">
+                                    <div class="bc-readiness-title d-flex align-items-center gap-2">
                                         <h6 class="mb-0 fw-bold">Setup readiness</h6>
                                         <span class="bc-readiness-value">{{ $bcReadinessPercent }}%</span>
                                     </div>
@@ -1770,7 +1770,7 @@
                         </div>
 
                         @if(!empty($settings?->business_central_last_error))
-                            <div class="alert alert-danger d-flex align-items-start">
+                            <div class="alert alert-danger bc-sync-error d-flex align-items-start" role="alert">
                                 <i class="fas fa-exclamation-circle mt-1 me-2"></i>
                                 <div><strong>Last synchronization error</strong><br>{{ $settings->business_central_last_error }}</div>
                             </div>
@@ -1779,7 +1779,7 @@
                         <div class="row bc-setup-workspace">
                             <div class="col-lg-3 mb-3 bc-setup-sidebar">
                                 <div class="list-group bc-setup-nav">
-                                    <a href="#bc-setup-behavior" class="list-group-item list-group-item-action active"
+                                    <a href="#bc-setup-behavior" class="list-group-item list-group-item-action active" aria-current="step"
                                        onclick="navigateBusinessCentralSetup(this, 'bc-setup-behavior'); return false;">
                                         <span class="bc-nav-number">1</span><span><strong>Integration mode</strong><small>Business and sale policy</small></span>
                                     </a>
@@ -2262,7 +2262,7 @@
                 <div class="modal-header">
                     <h5 class="modal-title" id="bcPaymentSettingsTitle">
                         BC Payment Settings
-                        <button type="button" class="btn btn-link btn-sm p-0 text-info" data-toggle="tooltip" data-placement="auto top" data-container="#bcPaymentSettingsModal"
+                        <button type="button" class="btn btn-link btn-sm p-0 text-info help-tooltip-trigger no-print" data-toggle="tooltip" data-placement="auto top" data-container="#bcPaymentSettingsModal"
                                 title="Map each payment mode to an existing BC Payment Method Code with a balancing bank or G/L account. Publish extension 1.9.0.0 or later, then enable Automatically post and apply POS payments in section 1, Integration mode. Missing mappings stop payment posting with an error."
                                 aria-label="Help with BC payment setup"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
                     </h5>
@@ -2285,7 +2285,7 @@
                     <div class="bc-toggle-card mb-2">
                         <div class="bc-toggle-copy">
                             <label for="bc_change_enabled_mpesa">Post M-Pesa change in BC</label>
-                            <button type="button" class="btn btn-link btn-sm p-0 text-info" data-toggle="tooltip" data-placement="auto top" data-container="#bcPaymentSettingsModal"
+                            <button type="button" class="btn btn-link btn-sm p-0 text-info help-tooltip-trigger no-print" data-toggle="tooltip" data-placement="auto top" data-container="#bcPaymentSettingsModal"
                                     title="ON: Post the full receipt and give cash change using the Cash Payment Method Code. OFF: Apply the invoice amount; excess stays in the BC customer account for manual reconciliation; do not give cash change. Both require supervisor approval above the remaining payable balance. Automatic posting must be on; retained excess needs extension 1.13.0.0 or later."
                                     aria-label="Help with M-Pesa change posting"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
                         </div>
@@ -2299,7 +2299,7 @@
                     </div>
                     <p class="small text-muted mt-2">
                         Payment posting rules
-                        <button type="button" class="btn btn-link btn-sm p-0 text-info" data-toggle="tooltip" data-placement="auto top" data-container="#bcPaymentSettingsModal"
+                        <button type="button" class="btn btn-link btn-sm p-0 text-info help-tooltip-trigger no-print" data-toggle="tooltip" data-placement="auto top" data-container="#bcPaymentSettingsModal"
                                 title="Cash posts net of change. Other non-cash modes must match the remaining payable amount. Advance uses existing customer funds in BC; Add Sale credit invoices are excluded. Turning automatic payment posting off keeps normal invoice sync, local POS payments and saved codes. Existing retries keep their original accounting."
                                 aria-label="Help with payment posting rules"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
                     </p>
@@ -2575,6 +2575,72 @@
 @section('styles')
     <link rel="stylesheet" href="{{ asset('css/admin-dashboard.css') }}">
     <style>
+        .dashboard-wrapper {
+            --ops-ink: #172b4d;
+            --ops-muted: #60718a;
+        }
+        .ops-hero {
+            background: #fff;
+            border: 1px solid #dfe8f3;
+            border-radius: 16px;
+            box-shadow: 0 6px 22px rgba(31, 57, 91, .07);
+            margin-bottom: 22px;
+            overflow: hidden;
+        }
+        .ops-hero-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 36%); }
+        .ops-hero-intro { background: linear-gradient(115deg, #102d5c, #17458b 58%, #1b61a2); padding: 28px 30px; }
+        .ops-hero-intro > div > span, .ops-hero-intro > div > div > span { align-items: center; border-radius: 999px; color: #fff; display: inline-flex; gap: 8px; padding: 5px 10px; }
+        .ops-hero-intro > div > span { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+        .ops-hero-intro > div > div > span { font-size: 12px; }
+        .ops-hero-intro h1 { color: #fff; font-size: clamp(26px, 2.3vw, 34px); line-height: 1.2; margin: 15px 0 8px; }
+        .ops-hero-intro p { color: #e0ecfc; line-height: 1.6; margin-bottom: 0; max-width: 650px; }
+        .ops-hero-intro > div > div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+        .ops-quick-actions { background: #f5f8fd; padding: 16px; }
+        .ops-quick-grid { display: grid; gap: 10px; height: 100%; }
+        .ops-quick-grid a { align-items: center; display: flex; gap: 12px; min-width: 0; padding: 14px !important; text-decoration: none; }
+        .ops-quick-grid a > span:first-child { align-items: center; border-radius: 9px; display: inline-flex; flex: 0 0 36px; height: 36px; justify-content: center; width: 36px; }
+        .ops-quick-grid a > span:last-child, .ops-quick-grid a > span:last-child > span { display: block; min-width: 0; }
+        .ops-quick-grid a > span:last-child > span:first-child { font-size: 13px; font-weight: 700; }
+        .ops-quick-grid a > span:last-child > span:last-child { font-size: 12px; line-height: 1.4; margin-top: 3px; }
+        .ops-quick-grid a:first-child > span:last-child > span:first-child { color: #704808; }
+        .ops-quick-grid a:last-child > span:last-child > span:first-child { color: #fff; }
+        .ops-stats, .ops-cards { display: grid; gap: 16px; margin-bottom: 24px; }
+        .ops-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+        .ops-stats > div, .ops-cards > div, .ops-cards > a {
+            background: #fff;
+            border: 1px solid #e1e9f2;
+            border-radius: 14px;
+            box-shadow: 0 4px 16px rgba(31, 57, 91, .05);
+            color: var(--ops-ink);
+            min-width: 0;
+        }
+        .ops-stats > div > div { padding: 18px; }
+        .ops-stats > div > div > div, .ops-cards > div > div > div, .ops-cards > a > div { align-items: center; display: flex; gap: 14px; }
+        .ops-stats > div > div > div > div:first-child, .ops-cards > div > div > div > div:first-child, .ops-cards > a > div > div:first-child {
+            align-items: center; background: #eaf3ff; border-radius: 11px; color: #3475de; display: inline-flex; flex: 0 0 44px; height: 44px; justify-content: center; width: 44px;
+        }
+        .ops-stats p, .ops-cards p { margin: 0; overflow-wrap: anywhere; white-space: normal; }
+        .ops-stats p:first-child { color: var(--ops-muted); font-size: 12px; font-weight: 600; }
+        .ops-stats p:last-child { color: var(--ops-ink); font-family: inherit; font-size: 24px; font-weight: 700; line-height: 1.3; margin-top: 4px; }
+        .ops-section-title { color: var(--ops-ink); font-size: 18px; font-weight: 700; margin: 4px 0 14px; }
+        .ops-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        .ops-cards > div, .ops-cards > a { cursor: pointer; transition: border-color .2s, box-shadow .2s, transform .2s; }
+        .ops-cards > div:hover, .ops-cards > a:hover { border-color: #9cbaeb; box-shadow: 0 8px 22px rgba(31, 57, 91, .1); text-decoration: none; transform: translateY(-2px); }
+        .ops-cards > div > div, .ops-cards > a > div { height: 100%; padding: 18px; }
+        .ops-cards p:first-child { color: var(--ops-ink); font-size: 14px; font-weight: 700; line-height: 1.4; }
+        .ops-cards p:last-child { color: var(--ops-muted); font-size: 12px; line-height: 1.5; margin-top: 5px; }
+        .ops-cards [role="button"]:focus-visible, .ops-cards a:focus-visible, .ops-quick-grid a:focus-visible { outline: 3px solid #76a9fa; outline-offset: 2px; }
+        @media (min-width: 1500px) { .ops-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+        @media (max-width: 1100px) { .ops-stats, .ops-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+        @media (max-width: 767px) {
+            .ops-hero-layout { grid-template-columns: 1fr; }
+            .ops-hero-intro { padding: 24px 20px; }
+            .ops-quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .ops-stats, .ops-cards { gap: 10px; }
+            .ops-stats > div > div, .ops-cards > div > div, .ops-cards > a > div { padding: 14px; }
+        }
+        @media (max-width: 480px) { .ops-cards, .ops-quick-grid { grid-template-columns: 1fr; } }
+
         /* eTIMS setup */
         .etims-modal {
             border: 0;
@@ -2812,14 +2878,30 @@
         .bc-modal {
             border: 0;
             border-radius: 16px;
+            display: flex;
+            flex-direction: column;
+            max-height: calc(100vh - 3.5rem);
             overflow: hidden;
             box-shadow: 0 28px 70px rgba(15, 23, 42, .28);
         }
-        .bc-modal-header {
-            border: 0;
-            padding: 16px 20px;
-            background: linear-gradient(120deg, #0f3b67 0%, #075985 55%, #0f766e 100%);
+        .bc-modal > form {
+            display: flex;
+            flex: 1 1 auto;
+            flex-direction: column;
+            min-height: 0;
         }
+        .bc-modal-header {
+            align-items: center;
+            border: 0;
+            display: flex;
+            flex: 0 0 auto;
+            justify-content: space-between;
+            padding: 16px 20px;
+            background: linear-gradient(115deg, #102d5c, #17458b 58%, #1b61a2);
+        }
+        .bc-modal-header > div { align-items: center; display: flex; min-width: 0; }
+        .bc-modal-header .modal-title { color: #fff; font-size: 19px; font-weight: 700; line-height: 1.3; }
+        .bc-modal-header .close { flex: 0 0 auto; margin-left: 12px; opacity: .9; }
         .bc-brand-icon {
             display: inline-flex;
             align-items: center;
@@ -2841,6 +2923,8 @@
             padding: 16px 18px;
             background: linear-gradient(180deg, #f8fbff 0%, #f8fafc 100%);
         }
+        .bc-sync-layout { align-items: flex-start; display: flex; flex-wrap: wrap; gap: 16px; }
+        .bc-sync-panel .flex-grow-1 { min-width: 0 !important; }
         .bc-sync-panel.is-failed {
             border-color: #fecaca;
             background: #fef5f5;
@@ -2960,7 +3044,13 @@
         }
         .bc-modal-body {
             background: #f3f6fa;
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            padding: 20px;
         }
+        .bc-sync-error { overflow-wrap: anywhere; }
         .bc-readiness-panel {
             padding: 18px;
             border: 1px solid #dce5ef;
@@ -2968,6 +3058,8 @@
             background: linear-gradient(135deg, #fff 0%, #f7fbff 100%);
             box-shadow: 0 8px 24px rgba(15, 23, 42, .05);
         }
+        .bc-readiness-heading { align-items: center; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; }
+        .bc-readiness-title { align-items: center; display: flex; gap: 8px; }
         .bc-readiness-value {
             padding: 3px 9px;
             border-radius: 999px;
@@ -3056,6 +3148,7 @@
             border-radius: 11px;
             background: linear-gradient(180deg, #fff 0%, #f8fafc 100%);
         }
+        .bc-toggle-card + .bc-toggle-card { margin-top: 12px; }
         .bc-toggle-copy {
             flex: 1;
             min-width: 0;
@@ -3189,8 +3282,7 @@
             animation: bcStepEnter .18s ease-out;
         }
         .bc-setup-content {
-            overflow-y: auto;
-            max-height: calc(100vh - 390px);
+            min-width: 0;
             padding-right: 8px;
         }
         .bc-setup-sidebar {
@@ -3230,7 +3322,13 @@
         .bc-modal-footer {
             border-top: 1px solid #dce5ef;
             background: #fff;
+            flex: 0 0 auto;
             box-shadow: 0 -8px 22px rgba(15, 23, 42, .04);
+        }
+        #businessCentralModal .bc-setup-nav a:focus-visible, #businessCentralModal button:focus-visible,
+        #businessCentralModal input:focus-visible, #businessCentralModal select:focus-visible {
+            outline: 3px solid #76a9fa;
+            outline-offset: 2px;
         }
         @media (max-width: 991.98px) {
             .bc-setup-nav {
@@ -3247,6 +3345,12 @@
             }
         }
         @media (max-width: 575.98px) {
+            .bc-modal { max-height: calc(100vh - 1rem); }
+            .bc-modal-header { padding: 14px; }
+            .bc-modal-header .modal-title { font-size: 16px; }
+            .bc-brand-icon { flex: 0 0 36px; width: 36px; height: 36px; }
+            .bc-modal-body { padding: 14px; }
+            .bc-setup-nav { grid-template-columns: 1fr; }
             .bc-toggle-card {
                 align-items: flex-start;
             }
@@ -3690,6 +3794,13 @@
 @push('scripts')
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <script>
+        document.querySelector('.ops-cards')?.addEventListener('keydown', function (event) {
+            if ((event.key === 'Enter' || event.key === ' ') && event.target.matches('[role="button"]')) {
+                event.preventDefault();
+                event.target.click();
+            }
+        });
+
         // ── Auto-close register switch: live status badge update ──────────
         document.getElementById('autoCloseRegister')?.addEventListener('change', function () {
             var badge = document.getElementById('autoCloseRegisterStatus');
@@ -3981,8 +4092,10 @@
         function navigateBusinessCentralSetup(link, sectionId) {
             document.querySelectorAll('#businessCentralModal .bc-setup-nav .list-group-item').forEach(function(item) {
                 item.classList.remove('active');
+                item.removeAttribute('aria-current');
             });
             link.classList.add('active');
+            link.setAttribute('aria-current', 'step');
 
             document.querySelectorAll('#businessCentralModal .bc-step-card').forEach(function(section) {
                 section.classList.remove('bc-step-active');

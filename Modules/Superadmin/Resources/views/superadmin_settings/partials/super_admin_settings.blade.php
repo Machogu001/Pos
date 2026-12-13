@@ -115,7 +115,7 @@
                     {!! Form::checkbox('enable_business_based_username', 1, (int)$settings["enable_business_based_username"] , 
                     [ 'class' => 'input-icheck']); !!} {{ __( 'superadmin::lang.enable_business_based_username' ) }}
                 </label>
-                <p class="help-block">@lang('superadmin::lang.business_based_username_help')</p>
+                <x-help-tooltip :label="__('superadmin::lang.enable_business_based_username')" :message="__('superadmin::lang.business_based_username_help')" />
             </div>
         </div>
 

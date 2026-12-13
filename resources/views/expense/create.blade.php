@@ -44,10 +44,8 @@
 				<div class="col-sm-4">
 					<div class="form-group">
 						{!! Form::label('ref_no', __('purchase.ref_no').':') !!}
+                        <x-help-tooltip :label="__('purchase.ref_no')" :message="__('lang_v1.leave_empty_to_autogenerate')" />
 						{!! Form::text('ref_no', null, ['class' => 'form-control']); !!}
-						<p class="help-block">
-			                @lang('lang_v1.leave_empty_to_autogenerate')
-			            </p>
 					</div>
 				</div>
 				<div class="clearfix"></div>

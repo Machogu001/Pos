@@ -30,10 +30,8 @@
                 <div class="col-sm-6">
                     <div class="form-group">
                         {!! Form::label('expense_ref_no', __('purchase.ref_no').':') !!}
+                        <x-help-tooltip :label="__('purchase.ref_no')" :message="__('lang_v1.leave_empty_to_autogenerate')" />
                         {!! Form::text('ref_no', null, ['class' => 'form-control', 'id' => 'expense_ref_no']); !!}
-                        <p class="help-block">
-                            @lang('lang_v1.leave_empty_to_autogenerate')
-                        </p>
                     </div>
                 </div>
                 <div class="col-sm-6">

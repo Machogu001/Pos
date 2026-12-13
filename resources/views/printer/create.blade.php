@@ -61,8 +61,8 @@
       <div class="col-sm-12" id="port_div">
         <div class="form-group">
           {!! Form::label('port', __('printer.port') . ':*') !!}
+          <x-help-tooltip :label="__('printer.port')" :message="__('lang_v1.port_help')" />
             {!! Form::text('port', 9100, ['class' => 'form-control', 'required']); !!}
-            <span class="help-block">@lang('lang_v1.port_help')</span>
         </div>
       </div>
 

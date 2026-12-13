@@ -80,8 +80,8 @@
 				<div class="col-md-6">
 					<div class="form-group">
 						{!! Form::label('password', __( 'business.password' ) . ':') !!}
+						<x-help-tooltip :label="__('business.password')" :message="__('user.leave_password_blank')" />
 						{!! Form::password('password', ['class' => 'form-control', 'placeholder' => __( 'business.password' ) ]); !!}
-						<p class="help-block">@lang('user.leave_password_blank')</p>
 					</div>
 				</div>
 				<div class="col-md-6">
