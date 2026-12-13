@@ -838,6 +838,11 @@ class AdminController extends Controller
                 if ($guard && ! in_array($guard->status, ['held', 'completed'], true)) {
                     throw ValidationException::withMessages(['resolution' => 'The sale is processing and cannot be released.']);
                 }
+                if ($guard && DB::table('bc_sale_submission_guards')
+                    ->where('posting_key', BusinessCentralSaleSubmission::recoverySaleKey($businessId, $reference))
+                    ->exists()) {
+                    throw ValidationException::withMessages(['resolution' => 'A recovery is already associated with this sale. Reconcile it before releasing the original guard.']);
+                }
 
                 $transactionId = ! empty($data['transaction_id']) ? (int) $data['transaction_id'] : null;
                 $mapping = null;

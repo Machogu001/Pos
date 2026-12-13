@@ -9,7 +9,7 @@
                 <th>@lang('purchase.supplier')</th>
                 <th>@lang('purchase.payment_status')</th>
                 <th>@lang('purchase.grand_total')</th>
-                <th>@lang('purchase.payment_due') &nbsp;&nbsp;<i class="fa fa-info-circle text-info" data-toggle="tooltip" data-placement="bottom" data-html="true" data-original-title="{{ __('messages.purchase_due_tooltip')}}" aria-hidden="true"></i></th>
+                <th>@lang('purchase.payment_due') <span onclick="event.stopPropagation()" onkeydown="event.stopPropagation()"><x-help-tooltip :label="__('purchase.payment_due')" :message="strip_tags(str_ireplace(['<br>', '<br/>', '<br />'], ' / ', __('messages.purchase_due_tooltip')))" /></span></th>
                 <th>@lang('messages.action')</th>
             </tr>
         </thead>

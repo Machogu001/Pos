@@ -657,8 +657,8 @@
             <div class="checkbox">
               <label>
               {!! Form::checkbox('show_sale_description', 1, $invoice_layout->show_sale_description, ['class' => 'input-icheck']); !!} @lang('lang_v1.show_sale_description')</label>
+              <x-help-tooltip :label="__('lang_v1.show_sale_description')" :message="__('lang_v1.product_imei_or_sn')" />
             </div>
-            <p class="help-block">@lang('lang_v1.product_imei_or_sn')</p>
           </div>
         </div>
         <div class="col-sm-3">

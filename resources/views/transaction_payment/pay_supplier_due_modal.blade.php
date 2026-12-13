@@ -117,13 +117,13 @@
           <div class="col-md-4">
             <div class="form-group">
               {!! Form::label('location_id', __('purchase.location') . ':*') !!}
+              <x-help-tooltip :label="__('purchase.location')" :message="__('payment.supplier_due_location_help')" />
               <div class="input-group">
                 <span class="input-group-addon">
                   <i class="fas fa-map-marker-alt"></i>
                 </span>
                 {!! Form::select('location_id', $location_dropdown, !empty($default_location) ? $default_location->id : null, ['class' => 'form-control select2', 'id' => 'contact_due_location_id', 'required', 'style' => 'width:100%;']) !!}
               </div>
-              <p class="help-block">Choose the branch paying this due so the correct default payment account is used.</p>
             </div>
           </div>
         </div>
@@ -233,13 +233,13 @@
           <div class="col-md-6">
             <div class="form-group">
               {!! Form::label("account_id" , __('lang_v1.payment_account') . ':') !!}
+              <x-help-tooltip :label="__('lang_v1.payment_account')" :message="__('lang_v1.supplier_due_payment_account_help')" />
               <div class="input-group">
                 <span class="input-group-addon">
                   <i class="fas fa-money-bill-alt"></i>
                 </span>
                 {!! Form::select("account_id", $accounts, !empty($payment_line->account_id) ? $payment_line->account_id : '' , ['class' => 'form-control select2', 'id' => "account_id", 'style' => 'width:100%;']); !!}
               </div>
-              <p class="help-block">@lang('lang_v1.supplier_due_payment_account_help')</p>
             </div>
           </div>
         @endif

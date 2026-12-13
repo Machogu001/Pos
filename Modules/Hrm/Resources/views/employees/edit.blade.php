@@ -165,15 +165,16 @@
                             <div class="col-md-4">
                                 <div class="form-group">
                                     <label for="total_leave">{{ __('ui.total_annual_leave_days') }}</label>
+                                    <x-help-tooltip :label="__('ui.total_annual_leave_days')" :message="__('ui.employee_s_total_annual_leave_entitlement')" />
                                     <input id="total_leave" name="total_leave" type="number" min="0" step="1" class="form-control" value="{{ old('total_leave', $employee->total_leave ?? config('hrm.default_annual_leave', 21)) }}" />
-                                    <small class="form-text text-muted">{{ __('ui.employee_s_total_annual_leave_entitlement') }}</small>
                                 </div>
                             </div>
                             <div class="col-md-4">
                                 <div class="form-group">
                                     <label for="remaining_leave">{{ __('ui.remaining_leave_days') }}</label>
-                                    <input id="remaining_leave" name="remaining_leave" type="number" min="0" step="1" class="form-control" value="{{ old('remaining_leave', $employee->remaining_leave ?? $employee->total_leave ?? config('hrm.default_annual_leave', 21)) }}" />
-                                    <small id="remaining_help" class="form-text text-muted">{{ __('ui.remaining_leave_days_must_be_less_than_or_equal_to_total_leave') }}</small>
+                                    <x-help-tooltip :label="__('ui.remaining_leave_days')" :message="__('ui.remaining_leave_days_must_be_less_than_or_equal_to_total_leave')" />
+                                    <input id="remaining_leave" name="remaining_leave" type="number" min="0" step="1" class="form-control" aria-describedby="remaining_help" value="{{ old('remaining_leave', $employee->remaining_leave ?? $employee->total_leave ?? config('hrm.default_annual_leave', 21)) }}" />
+                                    <small id="remaining_help" class="form-text text-danger" role="status" aria-live="polite"></small>
                                 </div>
                             </div>
                         </div>
@@ -197,17 +198,10 @@
 @push('scripts')
 <script>
 document.addEventListener('DOMContentLoaded', function(){
-    function showRemainingMessage(msg, isError){
+    function showRemainingMessage(msg){
         var help = document.getElementById('remaining_help');
         if (!help) return;
         help.textContent = msg;
-        help.classList.toggle('text-danger', !!isError);
-        help.classList.toggle('text-muted', !isError);
-        setTimeout(function(){
-            help.textContent = "{{ __('ui.remaining_leave_days_must_be_less_than_or_equal_to_total_leave') }}";
-            help.classList.remove('text-danger');
-            help.classList.add('text-muted');
-        }, 3000);
     }
     function enforceLeaveBounds(){
         var totalEl = document.getElementById('total_leave');
@@ -217,8 +211,9 @@ document.addEventListener('DOMContentLoaded', function(){
         var rem = parseInt(remEl.value, 10);
         if (isNaN(total)) total = 0;
         if (isNaN(rem)) rem = 0;
-        if (rem < 0) { remEl.value = 0; showRemainingMessage("{{ __('ui.remaining_cannot_be_negative') }}", true); }
-        if (rem > total) { remEl.value = total; showRemainingMessage("{{ __('ui.remaining_cannot_exceed_total_adjusted_to_total') }}", true); }
+        if (rem < 0) { remEl.value = 0; showRemainingMessage("{{ __('ui.remaining_cannot_be_negative') }}"); return; }
+        if (rem > total) { remEl.value = total; showRemainingMessage("{{ __('ui.remaining_cannot_exceed_total_adjusted_to_total') }}"); return; }
+        showRemainingMessage('');
     }
     var totalInput = document.getElementById('total_leave');
     var remainingInput = document.getElementById('remaining_leave');

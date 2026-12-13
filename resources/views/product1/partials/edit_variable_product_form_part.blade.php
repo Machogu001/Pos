@@ -26,8 +26,8 @@
                 <table class="table table-condensed table-bordered blue-header variation_value_table">
                     <tr>
                         <th>@lang('product.value')</th>
-                        <th>@lang('product.default_purchase_price') &nbsp;&nbsp;<b><i class="fa fa-info-circle" aria-hidden="true" data-toggle="popover" data-html="true" data-trigger="hover" data-content="<p class='text-primary'>Drag the mouse over the table cells to copy input values</p>" data-placement="top"></i></b></th>
-                        <th>@lang('product.default_selling_price') &nbsp;&nbsp;<b><i class="fa fa-info-circle" aria-hidden="true" data-toggle="popover" data-html="true" data-trigger="hover" data-content="<p class='text-primary'>Drag the mouse over the table cells to copy input values</p>" data-placement="top"></i></b></th>
+                        <th>@lang('product.default_purchase_price') <x-help-tooltip :label="__('product.default_purchase_price')" :message="__('product.variation_copy_values_help')" /></th>
+                        <th>@lang('product.default_selling_price') <x-help-tooltip :label="__('product.default_selling_price')" :message="__('product.variation_copy_values_help')" /></th>
                         <th><button type="button" class="tw-dw-btn tw-dw-btn-xs tw-dw-btn-outline  tw-dw-btn-accent add_variation_value_row">+</button></th>
                     </tr>
                     @foreach($product_variation->variations as $variation )

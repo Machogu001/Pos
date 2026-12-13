@@ -3,6 +3,8 @@
     <head>
         <title>{{__('myfatoorah.pageCheckout')}}</title>
         <link rel="stylesheet" href="{{asset('vendor/myfatoorah/css/style.css')}}"/>
+        <link rel="stylesheet" href="{{ asset('css/sweetalert2.min.css?v=' . filemtime(public_path('css/sweetalert2.min.css'))) }}">
+        <script src="{{ asset('js/sweetalert2.min.js?v=' . filemtime(public_path('js/sweetalert2.min.js'))) }}"></script>
     </head>
 
     <body dir="{{App::isLocale('ar') ? 'rtl' : 'ltr'}}">

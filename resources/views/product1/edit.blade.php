@@ -123,7 +123,10 @@
               <br>
                 <label>
                   {!! Form::checkbox('enable_stock', 1, $product->enable_stock, ['class' => 'input-icheck', 'id' => 'enable_stock']); !!} <strong>@lang('product.manage_stock')</strong>
-                </label>@show_tooltip(__('tooltip.enable_stock')) <p class="help-block"><i>@lang('product.enable_stock_help')</i></p>
+                </label>@show_tooltip(__('tooltip.enable_stock'))
+                @if((int) session('business.enable_tooltip', 1) !== 1)
+                  <p class="help-block"><i>@lang('product.enable_stock_help')</i></p>
+                @endif
               </div>
             </div>
             <div class="col-sm-4" id="alert_quantity_div" @if(!$product->enable_stock) style="display:none" @endif>

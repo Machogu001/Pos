@@ -58,6 +58,7 @@ use App\Warranty;
 use App\Services\SellPostingAuditService;
 use App\AdminSetting;
 use App\Services\BusinessCentralClient;
+use App\Services\BusinessCentralCashSaleRecovery;
 use App\Services\BusinessCentralSaleSubmission;
 use App\Services\BusinessCentralSyncService;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -281,6 +282,20 @@ class SellPosController extends Controller
     {
         $business_id = request()->session()->get('user.business_id');
         $user = auth()->user();
+        $bc_recovery_reference = strtoupper(str_replace('-', '', (string) request()->query('bc_recovery', '')));
+        $bc_recovery_snapshot = null;
+        if ($bc_recovery_reference !== '') {
+            $this->authorize('admin');
+            try {
+                [$recoveryGuard, $bc_recovery_snapshot] = app(BusinessCentralCashSaleRecovery::class)
+                    ->heldSubmission($bc_recovery_reference, (int) $business_id);
+                if ((int) $recoveryGuard->user_id !== (int) $user->id) {
+                    throw new \RuntimeException('The original cashier must perform this recovery.');
+                }
+            } catch (\RuntimeException $error) {
+                abort(422, $error->getMessage());
+            }
+        }
 
         $has_pos_create_permission = $this->userHasAnyPermission($user, ['superadmin', 'sell.create', 'direct_sell.access']);
         $has_repair_create_permission = $this->moduleUtil->hasThePermissionInSubscription($business_id, 'repair_module')
@@ -445,6 +460,8 @@ class SellPosController extends Controller
                 'bc_branch_routing',
                 'bc_branch_locations',
                 'bc_submission_guard',
+                'bc_recovery_reference',
+                'bc_recovery_snapshot',
             ));
     }
 
@@ -458,6 +475,7 @@ class SellPosController extends Controller
     {
         $businessId = (int) $request->session()->get('user.business_id');
         $userId = (int) $request->session()->get('user.id');
+        $recoveryReference = strtoupper(str_replace('-', '', (string) $request->input('bc_recovery_reference', '')));
         $guarded = BusinessCentralSaleSubmission::available()
             && app(BusinessCentralSyncService::class)->enabledFor($businessId)
             && $request->input('status') === 'final'
@@ -465,6 +483,9 @@ class SellPosController extends Controller
             && ($request->input('type') ?: 'sell') === 'sell'
             && $request->input('sub_type') !== 'subscription_invoice';
         if (! $guarded) {
+            if ($recoveryReference !== '') {
+                return $this->submissionFailure($request, 'A recovered sale must be finalized with Business Central enabled.');
+            }
             return $this->storeSale($request);
         }
 
@@ -472,24 +493,82 @@ class SellPosController extends Controller
             abort(403, 'Unauthorized action.');
         }
 
+        $recovery = null;
+        if ($recoveryReference !== '') {
+            $this->authorize('admin');
+            try {
+                if (! $request->boolean('bc_recovery_confirmed')
+                    || ! Schema::hasTable('bc_sale_guard_resolutions')) {
+                    throw new \RuntimeException('Confirm the original sale and payment checks before recovering it.');
+                }
+                $settings = AdminSetting::firstOrFail();
+                if (! $settings->business_central_require_sale_sync) {
+                    throw new \RuntimeException('Strict Business Central posting must be enabled for this recovery.');
+                }
+                $recovery = app(BusinessCentralCashSaleRecovery::class);
+                [$recoveryGuard, $snapshot] = $recovery->heldSubmission($recoveryReference, $businessId);
+                if ((int) $recoveryGuard->user_id !== $userId) {
+                    throw new \RuntimeException('The original cashier must perform this recovery.');
+                }
+                $recovery->verifyInput($request->all(), $snapshot);
+                $customerNumber = BusinessCentralMapping::where('business_id', $businessId)
+                    ->where('entity_type', 'customer')->where('local_id', $snapshot['contact_id'])->value('bc_number');
+                $status = (new BusinessCentralClient($settings))->saleGuardStatus($recoveryReference);
+                if (($status['success'] ?? null) !== true || ($status['found'] ?? null) !== true
+                    || ($status['completed'] ?? null) !== false || empty($status['externalDocumentNumber'])
+                    || ! empty($status['postedInvoiceNumber']) || ! $customerNumber
+                    || ($status['customerNumber'] ?? null) !== $customerNumber) {
+                    throw new \RuntimeException('Business Central did not confirm the expected incomplete original guard.');
+                }
+                $request->attributes->set('bc_recovery_snapshot', $snapshot);
+                $request->attributes->set('bc_recovery_original_invoice', $status['externalDocumentNumber']);
+            } catch (\RuntimeException|\Illuminate\Http\Client\ConnectionException $error) {
+                \Log::warning('Business Central cash recovery verification failed.', ['reference' => $recoveryReference, 'error' => $error->getMessage()]);
+                return $this->submissionFailure($request, $error->getMessage());
+            }
+        }
+
         $submission = $request->attributes->get('bc_sale_submission');
         $owned = false;
         if ($submission instanceof BusinessCentralSaleSubmission
             && $submission === BusinessCentralSaleSubmission::current()
             && $submission->belongsTo($businessId, $userId)) {
+            if ($recovery !== null) {
+                return $this->submissionFailure($request, 'Recovery must be submitted from the POS recovery form.');
+            }
             $postingKey = $submission->postingKey;
         } else {
             try {
-                $postingKey = BusinessCentralSaleSubmission::webKey(
-                    (string) $request->input('bc_submission_token', ''),
-                    $businessId,
-                    $userId
-                );
+                $postingKey = $recovery !== null
+                    ? BusinessCentralSaleSubmission::recoverySaleKey($businessId, $recoveryReference)
+                    : BusinessCentralSaleSubmission::webKey(
+                        (string) $request->input('bc_submission_token', ''),
+                        $businessId,
+                        $userId
+                    );
             } catch (\RuntimeException $error) {
                 return $this->submissionFailure($request, $error->getMessage());
             }
-            $submission = BusinessCentralSaleSubmission::acquire($postingKey, $businessId, $userId);
+            try {
+                $submission = BusinessCentralSaleSubmission::acquire(
+                    $postingKey, $businessId, $userId, false, $recovery !== null ? $recoveryReference : null,
+                    $recovery !== null ? $recoveryGuard->recovery_snapshot : null
+                );
+            } catch (\Illuminate\Database\QueryException $error) {
+                throw $error;
+            } catch (\RuntimeException $error) {
+                \Log::warning('Business Central sale reservation failed.', ['posting_key' => $postingKey, 'error' => $error->getMessage()]);
+                return $this->submissionFailure($request, $error->getMessage());
+            }
             if ($submission === null) {
+                if ($recovery !== null) {
+                    try {
+                        $recovery->complete($recoveryReference, $businessId, $userId);
+                    } catch (\RuntimeException $error) {
+                        \Log::error('Business Central cash recovery reconciliation failed.', ['reference' => $recoveryReference, 'error' => $error->getMessage()]);
+                        return $this->submissionFailure($request, 'The recovery may have posted. Check its POS and BC records before taking further action.', false, null, true);
+                    }
+                }
                 $outcome = BusinessCentralSaleSubmission::duplicateOutcome($postingKey, $businessId, $userId);
                 return $this->submissionFailure(
                     $request,
@@ -510,19 +589,29 @@ class SellPosController extends Controller
             $result = $this->storeSale($request);
             if ($owned && $request->boolean('is_direct_sale')
                 && $result instanceof \Illuminate\Http\RedirectResponse
-                && (int) $request->session()->get('status.success') === 1) {
+                && Transaction::where('bc_posting_key', $postingKey)->exists()) {
                 $result->with('bc_submission_completed', [
                     'storage_key' => 'bc_sale_submission_'.$businessId.'_'.$userId,
                     'token' => (string) $request->input('bc_submission_token'),
                 ]);
+                $this->markDirectSaleCompleted($result, (string) $request->input('bc_submission_token'));
             }
 
-            return $result;
         } finally {
             if ($owned) {
                 $submission->finish();
             }
         }
+        if ($recovery !== null) {
+            try {
+                $recovery->complete($recoveryReference, $businessId, $userId);
+            } catch (\RuntimeException $error) {
+                \Log::error('Business Central cash recovery reconciliation failed.', ['reference' => $recoveryReference, 'error' => $error->getMessage()]);
+                return $this->submissionFailure($request, 'The recovery may have posted. Check its POS and BC records before taking further action.', false, null, true);
+            }
+        }
+
+        return $result;
     }
 
     private function submissionFailure(Request $request, string $message, bool $completed = false, ?bool $direct = null, bool $held = false)
@@ -549,9 +638,20 @@ class SellPosController extends Controller
                     .'_'.(int) $request->session()->get('user.id'),
                 'token' => (string) $request->input('bc_submission_token'),
             ]);
+            $this->markDirectSaleCompleted($result, (string) $request->input('bc_submission_token'));
         }
 
         return $result;
+    }
+
+    private function markDirectSaleCompleted(\Illuminate\Http\RedirectResponse $result, string $token): void
+    {
+        $parts = explode('#', $result->getTargetUrl(), 2);
+        $fragment = '#bc-sale-completed='.$token;
+        if (isset($parts[1])) {
+            $fragment .= '&return='.rawurlencode($parts[1]);
+        }
+        $result->setTargetUrl($parts[0].$fragment);
     }
 
     private function storeSale(Request $request)
@@ -574,6 +674,12 @@ class SellPosController extends Controller
 
         try {
             $input = $request->except('_token');
+            if (($input['type'] ?? 'sell') === 'sell') {
+                unset($input['invoice_no']);
+                if ($request->attributes->has('bc_reserved_invoice_number')) {
+                    $input['invoice_no'] = $request->attributes->get('bc_reserved_invoice_number');
+                }
+            }
             $input['is_credit_sale'] = $request->boolean('is_credit_sale') ? 1 : 0;
             $bcInvoicePayments = $is_direct_sale
                 && ($input['type'] ?? 'sell') === 'sell'
@@ -703,7 +809,34 @@ class SellPosController extends Controller
                 ];
                 $bc_invoice_total = \App\Services\BusinessCentralVatService::forCurrentSettings()->validateSaleInput((int) $business_id, $input);
                 $invoice_total = $bc_invoice_total ?? $this->productUtil->calculateInvoiceTotal($input['products'], $input['tax_rate_id'], $discount);
+                if ($request->attributes->has('bc_recovery_snapshot')) {
+                    $snapshot = $request->attributes->get('bc_recovery_snapshot');
+                    app(BusinessCentralCashSaleRecovery::class)->verifyInput($input, $snapshot);
+                    if (! is_array($invoice_total) || ! isset($invoice_total['final_total'])
+                        || abs((float) $invoice_total['final_total'] - $this->productUtil->num_uf($snapshot['final_total'])) > 0.000001) {
+                        throw new \RuntimeException('The calculated recovery total does not match the original sale.');
+                    }
+                }
 
+                $submission = BusinessCentralSaleSubmission::current();
+                if ($submission && DB::transactionLevel() === 0 && empty($input['invoice_no'])) {
+                    $input['invoice_no'] = $this->transactionUtil->reserveFinalInvoiceNumber(
+                        $business_id, $input['location_id'], $input['invoice_scheme_id'] ?? null
+                    );
+                    if ($request->attributes->has('bc_recovery_original_invoice')
+                        && (strcasecmp($input['invoice_no'], $request->attributes->get('bc_recovery_original_invoice')) === 0
+                            || Transaction::where('business_id', $business_id)->where('invoice_no', $input['invoice_no'])->exists())) {
+                        throw new \RuntimeException('The reserved recovery invoice number is already in use.');
+                    }
+                    $submission->saveRecoverySnapshot(array_replace($request->all(), [
+                        'invoice_no' => $input['invoice_no'],
+                        'location_id' => $input['location_id'],
+                    ]), 'web');
+                }
+
+                if (DB::transactionLevel() === 0 && ($input['type'] ?? 'sell') === 'sell' && $input['status'] === 'final') {
+                    $this->transactionUtil->ensureSellPaymentReferenceCount($business_id);
+                }
                 DB::beginTransaction();
 
                 if (empty($request->input('transaction_date'))) {
@@ -1924,11 +2057,12 @@ class SellPosController extends Controller
         }
         $request->attributes->set('bc_posting_key', $postingKey);
         try {
-            $submission->saveRecoverySnapshot($request->all() + [
+            $submission->saveRecoverySnapshot(array_replace($request->all() + [
                 'location_id' => $original->location_id,
                 'contact_id' => $original->contact_id,
+            ], [
                 'invoice_no' => $original->invoice_no,
-            ], 'suspended_sale');
+            ]), 'suspended_sale');
             return $this->updateSale($request, $id);
         } finally {
             $submission->finish();
@@ -1958,6 +2092,9 @@ class SellPosController extends Controller
 
         try {
             $input = $request->except('_token');
+            if ($original->type === 'sell') {
+                unset($input['invoice_no']);
+            }
 
             $input['is_credit_sale'] = $request->boolean('is_credit_sale') ? 1 : 0;
             //status is send as quotation from edit sales screen.
@@ -2145,6 +2282,10 @@ class SellPosController extends Controller
                 }
                 $only_payment = !$is_direct_sale && !$can_manage_suspended && !auth()->user()->can('sell.update') && auth()->user()->can('edit_pos_payment');
 
+                if (DB::transactionLevel() === 0 && $transaction_before->type === 'sell' && $input['status'] === 'final') {
+                    $this->transactionUtil->ensureSellPaymentReferenceCount($business_id);
+                }
+
                 //if edit pos not allowed and only edit payment allowed
                 if ($only_payment) {
                     DB::beginTransaction();
@@ -2160,6 +2301,19 @@ class SellPosController extends Controller
                     $output = ['success' => 1, 'msg' => $msg, 'receipt' => $receipt];
 
                     return $output;
+                }
+
+                $reservedInvoice = false;
+                $submission = BusinessCentralSaleSubmission::current();
+                if ($submission && $status_before !== 'final' && $input['status'] === 'final') {
+                    $input['invoice_no'] = $this->transactionUtil->reserveFinalInvoiceNumber(
+                        $business_id, $transaction_before->location_id, $input['invoice_scheme_id'] ?? null
+                    );
+                    $submission->saveRecoverySnapshot(array_replace($request->all(), [
+                        'invoice_no' => $input['invoice_no'],
+                        'location_id' => $transaction_before->location_id,
+                    ]), 'suspended_sale');
+                    $reservedInvoice = true;
                 }
 
                 //Begin transaction
@@ -2237,7 +2391,7 @@ class SellPosController extends Controller
                     }
                 }
 
-                $transaction = $this->transactionUtil->updateSellTransaction($id, $business_id, $input, $invoice_total, $user_id);
+                $transaction = $this->transactionUtil->updateSellTransaction($id, $business_id, $input, $invoice_total, $user_id, true, ! $reservedInvoice);
                 if ($request->attributes->has('bc_posting_key')) {
                     $transaction->bc_posting_key = $request->attributes->get('bc_posting_key');
                     $transaction->save();

@@ -35,6 +35,10 @@
 </script>
 
 <script src="{{ asset('js/vendor.js?v=' . $asset_v) }}"></script>
+<link rel="stylesheet" href="{{ asset('css/sweetalert2.min.css?v=' . filemtime(public_path('css/sweetalert2.min.css'))) }}">
+<script src="{{ asset('js/sweetalert2.min.js?v=' . filemtime(public_path('js/sweetalert2.min.js'))) }}"></script>
+<script>window.Swal = window.Swal || window.Sweetalert2;</script>
+<script src="{{ asset('js/app-dialogs.js?v=' . filemtime(public_path('js/app-dialogs.js'))) }}"></script>
 
 @php
     $selected_lang = session()->get('user.language', config('app.locale'));
@@ -295,7 +299,7 @@
 
                 Toast.fire({
                     icon: type,
-                    title: title,
+                    titleText: String(title),
                     background: type === 'success' ? '#10b981' : (type === 'error' ? '#ef4444' : '#f59e0b'),
                     color: '#ffffff',
                     iconColor: '#ffffff'
@@ -425,13 +429,78 @@
 
         function initializeHelpOverlays(context) {
             var $scope = context ? $(context) : $(document);
+            prepareHelpTriggers($scope.find('.help-tooltip-trigger, .help-popover-trigger'));
+            $scope.find('.help-popover-trigger').popover({delay: {show: 0, hide: 300}});
+            $scope.find('.help-tooltip-trigger').tooltip({delay: {show: 0, hide: 300}});
             $scope.find('[data-toggle="popover"], [data-bs-toggle="popover"]').popover();
             $scope.find('[data-toggle="tooltip"], [data-bs-toggle="tooltip"]').tooltip();
         }
 
+        function prepareHelpTriggers($help) {
+            if (window.matchMedia && !window.matchMedia('(any-hover: hover)').matches) {
+                $help.attr('data-trigger', 'focus').removeData('trigger');
+            }
+        }
+
+        $(document).on('inserted.bs.tooltip inserted.bs.popover', '.help-tooltip-trigger, .help-popover-trigger', function () {
+            var $help = $(this);
+            var type = $help.hasClass('help-popover-trigger') ? 'popover' : 'tooltip';
+            $help.data('bs.' + type).tip().addClass('help-hoverable');
+        });
+
         initializeHelpOverlays(document);
 
+        $(document).on('mouseenter focusin', '.help-tooltip-trigger, .help-popover-trigger', function (e) {
+            var $help = $(this);
+            var type = $help.hasClass('help-popover-trigger') ? 'popover' : 'tooltip';
+            if (!$help.data('bs.' + type)) {
+                prepareHelpTriggers($help);
+                if (e.type === 'mouseenter' && $help.attr('data-trigger') === 'focus') return;
+                $help[type]({delay: {show: 0, hide: 300}});
+                $help.data('bs.' + type).enter(e);
+            }
+        });
+
+        $(document).on('mouseenter mouseleave', '.help-hoverable', function (e) {
+            var $overlay = $(this);
+            var instance = $overlay.data('bs.tooltip') || $overlay.data('bs.popover');
+            if (!instance) return;
+            if (e.type === 'mouseenter') {
+                clearTimeout(instance.timeout);
+                instance.inState.hover = true;
+                instance.hoverState = 'in';
+            } else {
+                instance.inState.hover = false;
+                instance.leave(instance);
+            }
+        });
+
+        document.addEventListener('keydown', function (e) {
+            if (e.key !== 'Escape') return;
+            var $openHelp = $('.help-tooltip-trigger[aria-describedby], .help-popover-trigger[aria-describedby]');
+            if (!$openHelp.length) return;
+            $openHelp.each(function () {
+                var $help = $(this);
+                var type = $help.hasClass('help-popover-trigger') ? 'popover' : 'tooltip';
+                $help[type]('hide');
+            });
+            e.stopPropagation();
+        }, true);
+
+        $(document).on('click', '.help-tooltip-trigger, .help-popover-trigger', function () {
+            var $help = $(this);
+            var type = $help.hasClass('help-popover-trigger') ? 'popover' : 'tooltip';
+            if (!$help.data('bs.' + type)) {
+                prepareHelpTriggers($help);
+                $help[type]({delay: {show: 0, hide: 300}});
+            }
+            if (!$help.attr('aria-describedby')) $help[type]('show');
+        });
+
         $(document).on('click', function (e) {
+            if (!$(e.target).closest('.help-tooltip-trigger, .tooltip').length) {
+                $('.help-tooltip-trigger[aria-describedby]').tooltip('hide');
+            }
             $('[data-toggle="popover"], [data-bs-toggle="popover"]').each(function () {
                 // Hide open popovers when clicking outside of trigger or popover body.
                 if (!$(this).is(e.target) && $(this).has(e.target).length === 0 && $('.popover').has(e.target).length === 0) {

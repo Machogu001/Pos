@@ -5,6 +5,7 @@ return [
     'manage_your_account' => 'Manage your account',
     'all_accounts' => 'All accounts',
     'account_number' => 'Account Number',
+    'account_number_help' => 'Use your chart code order, for example 1000-1999 Assets, 2000-2999 Liabilities, 3000-3999 Equity/Capital, 4000-4999 Income, 5000-5999 COGS, 6000-7999 Expenses.',
     'add_account' => 'Add Account',
     'account_created_success' => 'Account created successfully',
     'account_updated_success' => 'Account updated successfully',

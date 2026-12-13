@@ -113,9 +113,9 @@
             <div class="box box-default" style="margin-top: 4px;">
                 <div class="box-header with-border">
                     <h4 class="box-title">@lang('product.item_units_of_measure')</h4>
+                    <x-help-tooltip :label="__('product.item_units_of_measure')" :message="__('product.unit_conversion_reference')" />
                 </div>
                 <div class="box-body">
-                    <p class="help-block" style="margin-top: 0;">@lang('product.unit_conversion_reference')</p>
                     <table class="table table-condensed" id="unit-conversions-table">
                         <thead>
                             <tr>
@@ -200,7 +200,10 @@
                 <br>
                 <label>
                     {!! Form::checkbox('enable_stock', 1, !empty($duplicate_product) ? $duplicate_product->enable_stock : true, ['class' => 'input-icheck', 'id' => 'enable_stock']); !!} <strong>@lang('product.manage_stock')</strong>
-                </label>@show_tooltip(__('tooltip.enable_stock')) <p class="help-block"><i>@lang('product.enable_stock_help')</i></p>
+                </label>@show_tooltip(__('tooltip.enable_stock'))
+                @if((int) session('business.enable_tooltip', 1) !== 1)
+                    <p class="help-block"><i>@lang('product.enable_stock_help')</i></p>
+                @endif
             </div>
         </div>
         <div class="col-sm-4 @if(!empty($duplicate_product) && $duplicate_product->enable_stock == 0) hide @endif" id="alert_quantity_div">
@@ -306,16 +309,16 @@
         <div class="col-sm-4">
             <div class="form-group">
                 {!! Form::label('bonus_trigger_quantity', 'Bonus trigger qty:') !!}
+                <x-help-tooltip label="Bonus trigger qty" :message="__('product.bonus_trigger_quantity_help')" />
                 {!! Form::text('bonus_trigger_quantity', !empty($duplicate_product->bonus_trigger_quantity) ? @num_format($duplicate_product->bonus_trigger_quantity) : null, ['class' => 'form-control input_number', 'placeholder' => 'e.g. 100']); !!}
-                <p class="help-block">Customer buys this quantity to qualify for free units.</p>
             </div>
         </div>
 
         <div class="col-sm-4">
             <div class="form-group">
                 {!! Form::label('bonus_free_quantity', 'Bonus free qty:') !!}
+                <x-help-tooltip label="Bonus free qty" :message="__('product.bonus_free_quantity_help')" />
                 {!! Form::text('bonus_free_quantity', !empty($duplicate_product->bonus_free_quantity) ? @num_format($duplicate_product->bonus_free_quantity) : null, ['class' => 'form-control input_number', 'placeholder' => 'e.g. 2']); !!}
-                <p class="help-block">Free quantity issued without charging the customer.</p>
             </div>
         </div>
 

@@ -143,10 +143,12 @@
 
 			//Remove the row
 		    $( "#droppable_container" ).on("click", ".remove_row", function() {
-		    	if(confirm(LANG.sure)){
-		    		$(this).closest('div.row').remove();
-		    		update_configuration_input();
-		    	}
+                var row = $(this).closest('div.row');
+                window.confirmAction(LANG.sure).then(function(confirmed) {
+                    if (!confirmed) return;
+                    row.remove();
+                    update_configuration_input();
+                });
 		    });
 		});
 		

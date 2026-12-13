@@ -2,8 +2,8 @@
     <div class="col-md-12">
         <div class="form-group">
             {!! Form::label('cc', 'CC:' )!!}
+            <x-help-tooltip label="CC" :message="__('crm::lang.comma_separated_email')" />
             {!! Form::text('cc',!empty($proposal_template) ? $proposal_template->cc : '', ['class' => 'form-control' ]) !!}
-            <p class="help-block">@lang('crm::lang.comma_separated_email')</p>
        </div>
     </div>
 </div>
@@ -11,8 +11,8 @@
     <div class="col-md-12">
         <div class="form-group">
             {!! Form::label('bcc', 'BCC:' )!!}
+            <x-help-tooltip label="BCC" :message="__('crm::lang.comma_separated_email')" />
             {!! Form::text('bcc',!empty($proposal_template) ? $proposal_template->bcc : '', ['class' => 'form-control' ]) !!}
-            <p class="help-block">@lang('crm::lang.comma_separated_email')</p>
        </div> 
     </div>
 </div>

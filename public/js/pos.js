@@ -4,14 +4,17 @@ var global_p_category_id = null;
 function bcPrepareSaleSubmission(form) {
     var input = $(form).find('.bc-submission-token').first();
     if (!input.length) return Promise.resolve(true);
-    if (!navigator.locks || !window.crypto || !window.crypto.getRandomValues) {
+    if (!window.crypto || !window.crypto.getRandomValues) {
         toastr.error('Cannot safely submit this sale. Use a current browser over HTTPS.');
         return Promise.resolve(false);
     }
-    return navigator.locks.request(input.attr('data-storage-key'), function() {
+    try {
         var storageKey = input.attr('data-storage-key');
-        var storedToken = localStorage.getItem(storageKey);
+        var storedToken = sessionStorage.getItem(storageKey);
         var existingToken = input.val();
+        if (storedToken && existingToken && storedToken !== existingToken) {
+            throw new Error('The saved sale identity does not match this form.');
+        }
         var token = existingToken || storedToken;
         if (!token) {
             var bytes = new Uint8Array(16);
@@ -20,43 +23,41 @@ function bcPrepareSaleSubmission(form) {
                 return value.toString(16).padStart(2, '0');
             }).join('');
         }
-        if (!storedToken && !existingToken) {
-            localStorage.setItem(storageKey, token);
-        }
+        sessionStorage.setItem(storageKey, token);
         input.val(token);
         if (window.posSaleRecovery) window.posSaleRecovery.capture();
-        return true;
-    }).catch(function(error) {
+        return Promise.resolve(true);
+    } catch (error) {
         console.error('Unable to reserve the Business Central sale identity.', error);
         toastr.error('Cannot safely submit this sale. Enable browser storage and reload the page.');
-        return false;
-    });
-}
-
-function bcForgetSaleSubmission(form, requireCurrent) {
-    var input = $(form).find('.bc-submission-token').first();
-    if (!input.length) return Promise.resolve(true);
-    if (!navigator.locks) {
-        toastr.error('Cannot clear the sale identity safely. Use a current browser over HTTPS.');
         return Promise.resolve(false);
     }
+}
+
+function bcClearSaleSubmission(form) {
+    var input = $(form).find('.bc-submission-token').first();
+    if (!input.length) return true;
     var storageKey = input.attr('data-storage-key');
     var token = input.val();
-    return navigator.locks.request(storageKey, function() {
-        var storedToken = localStorage.getItem(storageKey);
-        if (requireCurrent && storedToken && storedToken !== token) {
-            throw new Error('Another tab changed the sale identity.');
+    try {
+        var storedToken = sessionStorage.getItem(storageKey);
+        if (storedToken && token && storedToken !== token) {
+            throw new Error('The saved sale identity does not match this form.');
         }
-        if (storedToken === token) {
-            localStorage.removeItem(storageKey);
+        if (!token || storedToken === token) {
+            sessionStorage.removeItem(storageKey);
         }
         input.val('');
         return true;
-    }).catch(function(error) {
+    } catch (error) {
         console.error('Unable to clear the Business Central sale identity.', error);
-        toastr.error('Cannot start a new sale safely. Check the other tab and reload.');
+        toastr.error('Cannot start a new sale safely. Check the saved sale and reload.');
         return false;
-    });
+    }
+}
+
+function bcForgetSaleSubmission(form) {
+    return Promise.resolve(bcClearSaleSubmission(form));
 }
 
 function bcShowHeldSaleActions(form) {
@@ -66,11 +67,13 @@ function bcShowHeldSaleActions(form) {
         .append($('<p>').text('This sale remains on hold for administrator review. You can start a different sale without retrying it.'));
     $('<button>', { type: 'button', class: 'btn btn-warning' }).text('Start a new sale')
         .on('click', function() {
-            if (!window.confirm('Start a different sale? This clears the current items and payment details. Do not re-enter the held sale until an administrator resolves it.')) return;
-            bcForgetSaleSubmission(form, true).then(function(cleared) {
-                if (!cleared) return;
-                warning.remove();
-                reset_pos_form();
+            window.confirmAction('Start a different sale? This clears the current items and payment details. Do not re-enter the held sale until an administrator resolves it.').then(function(confirmed) {
+                if (!confirmed) return;
+                bcForgetSaleSubmission(form).then(function(cleared) {
+                    if (!cleared) return;
+                    warning.remove();
+                    reset_pos_form();
+                });
             });
         }).appendTo(warning);
     $(form).before(warning);
@@ -424,6 +427,8 @@ $(document).ready(function() {
             );
         }
     });
+    var bcConfirmedCustomer = null;
+    var bcCustomerConfirmationPending = false;
     $('#customer_id').on('select2:selecting', function(e) {
         var selectedCustomer = e.params.args.data || {};
         var vatRows = $('tr.product_row[data-bc-vat-customer]').filter(function() {
@@ -444,8 +449,33 @@ $(document).ready(function() {
         }
         var target = location ? String(location.id) : bcFallbackLocation;
         if (target !== String($('input#location_id').val() || '')) {
-            if ($('tr.product_row').length && !window.confirm('Changing the sale branch removes the current items. Continue?')) {
+            if ($('tr.product_row').length && bcConfirmedCustomer !== data) {
                 e.preventDefault();
+                if (bcCustomerConfirmationPending) return;
+                bcCustomerConfirmationPending = true;
+                var previousLocation = String($('input#location_id').val() || '');
+                var previousCustomer = String($('#customer_id').val() || '');
+                window.confirmAction('Changing the sale branch removes the current items. Continue?').then(function(confirmed) {
+                    bcCustomerConfirmationPending = false;
+                    if (!confirmed) return;
+                    if (String($('input#location_id').val() || '') !== previousLocation
+                        || String($('#customer_id').val() || '') !== previousCustomer) {
+                        toastr.error('The sale changed. Select the customer again.');
+                        return;
+                    }
+                    var selecting = $.Event('select2:selecting');
+                    selecting.params = { args: { data: data } };
+                    bcConfirmedCustomer = data;
+                    $('#customer_id').trigger(selecting);
+                    bcConfirmedCustomer = null;
+                    if (selecting.isDefaultPrevented()) return;
+                    var customer = $('#customer_id');
+                    if (!customer.find('option').filter(function() { return this.value === String(data.id); }).length) {
+                        customer.append(new Option(data.text, data.id));
+                    }
+                    customer.val(data.id).trigger('change');
+                    customer.trigger({ type: 'select2:select', params: { data: data } });
+                });
                 return;
             }
             $('tr.product_row').remove();
@@ -1458,8 +1488,10 @@ $(document).ready(function() {
         });
     });
 
+    var checkoutConfirmationPending = false;
     pos_form_validator = pos_form_obj.validate({
         submitHandler: function(form) {
+            if (checkoutConfirmationPending) return false;
             if (window.posSaleRecovery && window.posSaleRecovery.isPending()) return false;
             if ($('#is_credit_sale').val() === '1' && $('#is_credit_sale').attr('data-disabled') === '1') {
                 toastr.error($('#is_credit_sale').attr('data-disabled-message'));
@@ -1490,19 +1522,6 @@ $(document).ready(function() {
             }
             // var total_payble = __read_number($('input#final_total_input'));
             // var total_paying = __read_number($('input#total_paying_input'));
-            var cnf = true;
-
-            //Ignore if the difference is less than 0.5
-            if ($('input#in_balance_due').val() >= 0.5) {
-                cnf = confirm(LANG.paid_amount_is_less_than_payable);
-                // if( total_payble > total_paying ){
-                // 	cnf = confirm( LANG.paid_amount_is_less_than_payable );
-                // } else if(total_payble < total_paying) {
-                // 	alert( LANG.paid_amount_is_more_than_payable );
-                // 	cnf = false;
-                // }
-            }
-
             var total_advance_payments = 0;
             $('#payment_rows_div').find('select.payment_types_dropdown').each( function(){
                 if ($(this).val() == 'advance') {
@@ -1511,7 +1530,7 @@ $(document).ready(function() {
             });
 
             if (total_advance_payments > 1) {
-                alert(LANG.advance_payment_cannot_be_more_than_once);
+                window.showToast('error', LANG.advance_payment_cannot_be_more_than_once);
                 return false;
             }
 
@@ -1534,7 +1553,18 @@ $(document).ready(function() {
                 return false;
             }
 
-            if (cnf) {
+            checkoutConfirmationPending = true;
+            var requiresConfirmation = $('input#in_balance_due').val() >= 0.5;
+            var checkoutSnapshot = requiresConfirmation ? $(form).serialize() : null;
+            var confirmation = requiresConfirmation
+                ? window.confirmAction(LANG.paid_amount_is_less_than_payable) : Promise.resolve(true);
+            confirmation.then(function(cnf) {
+                checkoutConfirmationPending = false;
+                if (!cnf) return;
+                if (checkoutSnapshot !== null && checkoutSnapshot !== $(form).serialize()) {
+                    window.showToast('error', 'The sale changed while confirming. Review it and submit again.');
+                    return;
+                }
                 if ($('#is_suspend').val() != '1' && $('#is_credit_sale').val() != '1' &&
                     typeof window.posApproveMpesaChange === 'function' && !window.posApproveMpesaChange(form)) {
                     return false;
@@ -1668,7 +1698,7 @@ $(document).ready(function() {
                     },
                 });
                 });
-            }
+            });
             return false;
         },
     });
@@ -2993,6 +3023,8 @@ function posApplyLocationCustomerDefault(entry) {
 }
 
 function reset_pos_form(locationCustomerDefault){
+    if (!(window.posSaleRecovery && typeof window.posSaleRecovery.isRestoring === 'function'
+        && window.posSaleRecovery.isRestoring()) && !bcClearSaleSubmission(pos_form_obj)) return false;
     if (window.posSaleRecovery) window.posSaleRecovery.clear();
 
 	//If on edit page then redirect to Add POS page

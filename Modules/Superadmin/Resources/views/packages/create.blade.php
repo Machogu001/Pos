@@ -46,22 +46,16 @@
 				<div class="col-sm-6">
 					<div class="form-group">
 						{!! Form::label('location_count', __('superadmin::lang.location_count').':') !!}
+                        <x-help-tooltip :label="__('superadmin::lang.location_count')" :message="__('superadmin::lang.infinite_help')" />
 						{!! Form::number('location_count', null, ['class' => 'form-control', 'required', 'min' => 0]); !!}
-
-						<span class="help-block">
-							@lang('superadmin::lang.infinite_help')
-						</span>
 					</div>
 				</div>
 
 				<div class="col-sm-6">
 					<div class="form-group">
 						{!! Form::label('user_count', __('superadmin::lang.user_count').':') !!}
+                        <x-help-tooltip :label="__('superadmin::lang.user_count')" :message="__('superadmin::lang.infinite_help')" />
 						{!! Form::number('user_count', null, ['class' => 'form-control', 'required', 'min' => 0]); !!}
-
-						<span class="help-block">
-							@lang('superadmin::lang.infinite_help')
-						</span>
 					</div>
 				</div>
 				<div class="clearfix"></div>
@@ -69,22 +63,16 @@
 				<div class="col-sm-6">
 					<div class="form-group">
 						{!! Form::label('product_count', __('superadmin::lang.product_count').':') !!}
+                        <x-help-tooltip :label="__('superadmin::lang.product_count')" :message="__('superadmin::lang.infinite_help')" />
 						{!! Form::number('product_count', null, ['class' => 'form-control', 'required', 'min' => 0]); !!}
-
-						<span class="help-block">
-							@lang('superadmin::lang.infinite_help')
-						</span>
 					</div>
 				</div>
 
 				<div class="col-sm-6">
 					<div class="form-group">
 						{!! Form::label('invoice_count', __('superadmin::lang.invoice_count').':') !!}
+                        <x-help-tooltip :label="__('superadmin::lang.invoice_count')" :message="__('superadmin::lang.infinite_help')" />
 						{!! Form::number('invoice_count', null, ['class' => 'form-control', 'required', 'min' => 0]); !!}
-
-						<span class="help-block">
-							@lang('superadmin::lang.infinite_help')
-						</span>
 					</div>
 				</div>
 				<div class="clearfix"></div>

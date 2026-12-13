@@ -18,10 +18,12 @@
         @lang('lang_v1.upload_module')
     </button>
 
-    <a class="tw-dw-btn tw-dw-btn-primary tw-text-white tw-dw-btn-sm pull-right tw-mt-4" href="{{action([\App\Http\Controllers\Install\ModulesController::class, 'regenerate'])}}">
-        <i class="fas fa-tools"></i>
-        Regenerate @show_tooltip("<br/>1. Regenerate/publish modules css/js to fix not found issue. <br/> 2. Publish api module oauth files")
-    </a>
+    <span class="pull-right tw-mt-4">
+        <a class="tw-dw-btn tw-dw-btn-primary tw-text-white tw-dw-btn-sm" href="{{action([\App\Http\Controllers\Install\ModulesController::class, 'regenerate'])}}">
+            <i class="fas fa-tools"></i> Regenerate
+        </a>
+        @show_tooltip("<br/>1. Regenerate/publish modules css/js to fix not found issue. <br/> 2. Publish api module oauth files")
+    </span>
 </section>
 
 <!-- Main content -->

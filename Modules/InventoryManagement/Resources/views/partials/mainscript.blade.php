@@ -176,7 +176,7 @@ $.ajax({
         }
     },
     error:function(exception){
-        alert('Exception:'+exception);
+        window.showToast('error', 'Exception:' + exception);
     }
 });
 }
@@ -207,7 +207,7 @@ $(document).on('click','.edit_current_row',function (e){
         $('#editProductModal').modal('show');
     },
     error:function(exception){
-        alert('Exception:'+exception);
+        window.showToast('error', 'Exception:' + exception);
     }
 });
 
@@ -251,7 +251,7 @@ $(document).on('click','#save_new_inv_qty',function (e){
 
                     },
                     error:function (errs){
-                        alert(`Exception : ${errs}`);
+                        window.showToast('error', `Exception : ${errs}`);
                     }
                 })
             }

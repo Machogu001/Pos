@@ -35,7 +35,7 @@ $(document).ready(function() {
                         $(this).val(null);
                         stock_transfer_product_row(ui.item.variation_id);
                     } else {
-                        alert(LANG.out_of_stock);
+                        window.showToast('error', LANG.out_of_stock);
                     }
                 },
             })

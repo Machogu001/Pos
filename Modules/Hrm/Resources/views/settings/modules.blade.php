@@ -13,12 +13,11 @@
     <div class="box box-primary">
         <div class="box-header with-border">
             <h3 class="box-title">{{ __('ui.toggle_modules') }}</h3>
+            <x-help-tooltip :label="__('ui.toggle_modules')" :message="__('ui.select_which_modules_are_enabled_for_this_business_these_control_visibility_availability_across_menus_and_features')" />
         </div>
         <form method="POST" action="{{ route('hrm.settings.modules.update') }}">
             @csrf
             <div class="box-body">
-                <p class="help-block">{{ __('ui.select_which_modules_are_enabled_for_this_business_these_control_visibility_availability_across_menus_and_features') }}</p>
-
                 <div class="row">
                     @foreach($moduleOptions as $key => $label)
                         <div class="col-md-4">
@@ -41,9 +40,9 @@
     <div class="box box-info" style="margin-top: 20px;">
         <div class="box-header with-border">
             <h3 class="box-title">{{ __('ui.payroll_accounting_setup') }}</h3>
+            <x-help-tooltip :label="__('ui.payroll_accounting_setup')" :message="__('ui.configure_the_accounts_used_when_payroll_is_processed_and_posted_to_the_chart_of_accounts')" />
         </div>
         <div class="box-body">
-            <p class="help-block">{{ __('ui.configure_the_accounts_used_when_payroll_is_processed_and_posted_to_the_chart_of_accounts') }}</p>
             <a href="{{ route('hrm.settings.payroll.edit') }}" class="btn btn-info">{{ __('ui.open_payroll_posting_settings') }}</a>
         </div>
     </div>

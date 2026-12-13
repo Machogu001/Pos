@@ -67,7 +67,18 @@
             })
             // In case of errors
             .catch(function (error) {
-                alert(error);
+                if (window.Sweetalert2) {
+                    window.Sweetalert2.fire({
+                        toast: true, position: 'top-end', icon: 'error', titleText: String(error),
+                        showConfirmButton: false, timer: 4000, timerProgressBar: true
+                    });
+                } else {
+                    var notice = document.createElement('div');
+                    notice.className = 'mf-danger-text';
+                    notice.setAttribute('role', 'alert');
+                    notice.textContent = String(error);
+                    document.body.prepend(notice);
+                }
             });
     }
 </script>

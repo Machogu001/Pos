@@ -90,10 +90,10 @@
                             </label>
                         </div>
                         @if($key == 'payment_reminder')
-                            <p class="help-block">@lang('lang_v1.payment_reminder_help')</p>
+                            <x-help-tooltip :label="$value['name']" :message="__('lang_v1.payment_reminder_help')" />
 
                         @elseif($key == 'new_sale')
-                            <p class="help-block">@lang('lang_v1.new_sale_notification_help')</p>
+                            <x-help-tooltip :label="$value['name']" :message="__('lang_v1.new_sale_notification_help')" />
                         @endif
                     </div>
                 @endif

@@ -209,9 +209,15 @@ class SaleController extends BaseMobileController
                             'duplicate_request'
                         );
                     }
+                    $data['invoice_no'] = app(TransactionUtil::class)->reserveFinalInvoiceNumber(
+                        $user->business_id, $locationId
+                    );
                     $bcSubmission->saveRecoverySnapshot($data, 'mobile');
                 }
 
+                if ($data['status'] === 'final') {
+                    app(TransactionUtil::class)->ensureSellPaymentReferenceCount($user->business_id);
+                }
                 DB::beginTransaction();
                 // Serialize mobile check-and-save, and hold location stock until the sale commits.
                 Business::whereKey($user->business_id)->lockForUpdate()->firstOrFail();
@@ -221,7 +227,6 @@ class SaleController extends BaseMobileController
                 if ($posInput instanceof \Illuminate\Http\JsonResponse) {
                     return $posInput;
                 }
-
                 $capturedTransaction = null;
                 Event::listen(SellCreatedOrModified::class, function (SellCreatedOrModified $event) use (&$capturedTransaction, $user) {
                     if ($event->transaction->business_id == $user->business_id && $event->transaction->created_by == $user->id) {
@@ -236,6 +241,7 @@ class SaleController extends BaseMobileController
                 $posRequest->setUserResolver(fn () => $user);
                 if ($bcSubmission !== null) {
                     $posRequest->attributes->set('bc_sale_submission', $bcSubmission);
+                    $posRequest->attributes->set('bc_reserved_invoice_number', $data['invoice_no']);
                 }
 
                 $output = app(\App\Http\Controllers\SellPosController::class)->store($posRequest);

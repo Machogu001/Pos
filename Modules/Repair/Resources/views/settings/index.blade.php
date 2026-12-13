@@ -19,26 +19,26 @@
         <div class="col-md-12">
             <div class="nav-tabs-custom">
                 <ul class="nav nav-tabs">
-                    <li class="active">
+                    <li class="active help-tab">
                         <a href="#repair_status_tab" data-toggle="tab" aria-expanded="true">
                             <i class="fa fas fa-check-circle"></i>
                             @lang('sale.status')
-                            @show_tooltip(__('repair::lang.all_js_status_tooltip'))
                         </a>
+                        <span class="help-tab-trigger">@show_tooltip(__('repair::lang.all_js_status_tooltip'))</span>
                     </li>
-                    <li>
+                    <li class="help-tab">
                         <a href="#repair_device_tab" data-toggle="tab" aria-expanded="true">
                             <i class="fas fa fa-desktop"></i>
                             @lang('repair::lang.devices')
-                            @show_tooltip(__('repair::lang.device_tooltip'))
                         </a>
+                        <span class="help-tab-trigger">@show_tooltip(__('repair::lang.device_tooltip'))</span>
                     </li>
-                    <li>
+                    <li class="help-tab">
                         <a href="#repair_device_models_tab" data-toggle="tab" aria-expanded="true">
                             <i class="fas fa fa-bolt"></i>
                             @lang('repair::lang.device_models')
-                            @show_tooltip(__('repair::lang.device_models_tooltip'))
                         </a>
+                        <span class="help-tab-trigger">@show_tooltip(__('repair::lang.device_models_tooltip'))</span>
                     </li>
                     <li>
                         <a href="#repair_settings_tab" data-toggle="tab" aria-expanded="true">

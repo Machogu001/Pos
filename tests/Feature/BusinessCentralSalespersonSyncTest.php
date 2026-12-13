@@ -2493,23 +2493,23 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $audit = \Mockery::mock(\App\Services\SellPostingAuditService::class);
         $audit->shouldReceive('reconcileTransaction')->andReturn([]);
         $this->app->instance(\App\Services\SellPostingAuditService::class, $audit);
-        $input['invoice_no'] = 'BRANCH-RETRY';
+        $input['staff_note'] = 'BRANCH-RETRY';
         $this->actingAs($owner)->withSession($session)->post('http://localhost/test-bc-branch-error', $input)
             ->assertRedirect(action([\App\Http\Controllers\SellController::class, 'index']))
             ->assertSessionHas('status.integration', 'business_central')
             ->assertSessionHas('status.toast_type', 'warning')
             ->assertSessionHas('status.msg', $message)
             ->assertSessionHas('status.business_central_notice', 'Sale saved in POS. Business Central synchronization will retry automatically.');
-        $this->assertDatabaseHas('transactions', ['invoice_no' => 'BRANCH-RETRY']);
+        $this->assertDatabaseHas('transactions', ['staff_note' => 'BRANCH-RETRY']);
 
         $bcRequests = Http::recorded(fn ($request) => str_contains($request->url(), 'bc.test'))->count();
         AdminSetting::first()->update(['business_central_enabled' => false]);
-        $input['invoice_no'] = 'NO-BC-PRINT';
+        $input['staff_note'] = 'NO-BC-PRINT';
         $response = $this->actingAs($owner)->withSession($session)
             ->post('http://localhost/test-bc-branch-error', $input);
         $response->assertRedirect();
         $this->assertStringContainsString('print_on_load=true', $response->headers->get('Location'));
-        $this->assertDatabaseHas('transactions', ['invoice_no' => 'NO-BC-PRINT']);
+        $this->assertDatabaseHas('transactions', ['staff_note' => 'NO-BC-PRINT']);
         $this->assertSame($bcRequests, Http::recorded(fn ($request) => str_contains($request->url(), 'bc.test'))->count());
     }
 
@@ -3024,7 +3024,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
         ];
         $input = [
-            'status' => 'final', 'invoice_no' => 'CASH-CHECKOUT',
+            'status' => 'final', 'staff_note' => 'CASH-CHECKOUT',
             'contact_id' => $fixture->contact_id, 'location_id' => $fixture->location_id,
             'discount_type' => 'fixed', 'discount_amount' => 0, 'tax_rate_id' => null,
             'final_total' => 15, 'payment_status' => 'paid', 'change_return' => 99,
@@ -3042,18 +3042,18 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             $input['payment'][0]['cash_tendered'] = $amount;
             $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
                 ->assertOk()->assertJson(['success' => 0, 'msg' => __($message)]);
-            $this->assertDatabaseMissing('transactions', ['invoice_no' => 'CASH-CHECKOUT']);
+            $this->assertDatabaseMissing('transactions', ['staff_note' => 'CASH-CHECKOUT']);
         }
         $input['payment'][0]['amount'] = '15';
         unset($input['payment'][0]['cash_tendered']);
         $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
             ->assertOk()->assertJson(['success' => 0, 'msg' => __('payment.cash_amount_required')]);
-        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'CASH-CHECKOUT']);
+        $this->assertDatabaseMissing('transactions', ['staff_note' => 'CASH-CHECKOUT']);
         $input['payment'][0]['amount'] = '20';
         $input['payment'][0]['cash_tendered'] = '20';
         $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
             ->assertOk()->assertJson(['success' => 1]);
-        $sale = Transaction::where('invoice_no', 'CASH-CHECKOUT')->firstOrFail();
+        $sale = Transaction::where('staff_note', 'CASH-CHECKOUT')->firstOrFail();
         $this->assertEquals(20, $sale->payment_lines()->where('is_return', 0)->firstOrFail()->amount);
         $this->assertEquals(5, $sale->payment_lines()->where('is_return', 1)->firstOrFail()->amount);
         $this->assertSame('paid', $sale->payment_status);
@@ -3066,22 +3066,22 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'change_return_method' => 'card',
             'default_account_mappings' => ['change_return' => $changeAccount->id],
         ]]);
-        $input['invoice_no'] = 'CONFIGURED-CHANGE-CHECKOUT';
+        $input['staff_note'] = 'CONFIGURED-CHANGE-CHECKOUT';
         unset($input['payment']['change_return']);
         $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
             ->assertOk()->assertJson(['success' => 1]);
-        $configured = Transaction::where('invoice_no', $input['invoice_no'])->firstOrFail();
+        $configured = Transaction::where('staff_note', $input['staff_note'])->firstOrFail();
         $configuredReturn = $configured->payment_lines()->where('is_return', 1)->firstOrFail();
         $this->assertSame('cash', $configuredReturn->method);
         $this->assertEquals($changeAccount->id, $configuredReturn->account_id);
         $changeAccount->update(['is_closed' => 1]);
-        $input['invoice_no'] = 'INVALID-CHANGE-CHECKOUT';
+        $input['staff_note'] = 'INVALID-CHANGE-CHECKOUT';
         $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
             ->assertOk()->assertJson(['success' => 0, 'msg' => __('business.change_return_account_invalid')]);
-        $this->assertDatabaseMissing('transactions', ['invoice_no' => $input['invoice_no']]);
+        $this->assertDatabaseMissing('transactions', ['staff_note' => $input['staff_note']]);
         $business->update(['common_settings' => []]);
 
-        $input['invoice_no'] = 'SPLIT-CASH-CHECKOUT';
+        $input['staff_note'] = 'SPLIT-CASH-CHECKOUT';
         $input['payment'] = [
             ['amount' => '5', 'method' => 'card'],
             ['amount' => '20', 'method' => 'cash', 'cash_tendered' => '20'],
@@ -3089,18 +3089,18 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         ];
         $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
             ->assertOk()->assertJson(['success' => 1]);
-        $split = Transaction::where('invoice_no', 'SPLIT-CASH-CHECKOUT')->firstOrFail();
+        $split = Transaction::where('staff_note', 'SPLIT-CASH-CHECKOUT')->firstOrFail();
         $this->assertEquals(5, $split->payment_lines()->where('method', 'card')->firstOrFail()->amount);
         $this->assertEquals(20, $split->payment_lines()->where('method', 'cash')->where('is_return', 0)->firstOrFail()->amount);
         $this->assertEquals(10, $split->payment_lines()->where('is_return', 1)->firstOrFail()->amount);
         $this->assertSame('paid', $split->payment_status);
 
-        $input['invoice_no'] = 'CARD-ONLY-CHECKOUT';
+        $input['staff_note'] = 'CARD-ONLY-CHECKOUT';
         $input['change_return'] = 0;
         $input['payment'] = [['amount' => '15', 'method' => 'card'], 'change_return' => ['method' => 'cash']];
         $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
             ->assertOk()->assertJson(['success' => 1]);
-        $card = Transaction::where('invoice_no', 'CARD-ONLY-CHECKOUT')->firstOrFail();
+        $card = Transaction::where('staff_note', 'CARD-ONLY-CHECKOUT')->firstOrFail();
         $this->assertEquals(15, $card->payment_lines()->where('method', 'card')->firstOrFail()->amount);
 
         $receipt = \App\MpesaPayment::create([
@@ -3114,14 +3114,14 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'mpesa_receipt_number' => $receipt->mpesa_receipt_number,
             'mpesa_phone' => $receipt->phone_number, 'mpesa_status' => 'paid',
         ];
-        $input['invoice_no'] = 'MANUAL-MPESA-CHECKOUT';
+        $input['staff_note'] = 'MANUAL-MPESA-CHECKOUT';
         $input['payment'] = [$manualLine, 'change_return' => ['method' => 'cash']];
         $input['change_return'] = 5;
         $input['mpesa_change_given'] = 1;
         $input['mpesa_change_approval'] = str_repeat('x', 64);
         $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
             ->assertOk()->assertJson(['success' => 0, 'msg' => __('payment.c2b_change_approval_required')]);
-        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'MANUAL-MPESA-CHECKOUT']);
+        $this->assertDatabaseMissing('transactions', ['staff_note' => 'MANUAL-MPESA-CHECKOUT']);
         $this->assertNull($receipt->fresh()->consumed_by_transaction_id);
         $supervisor = User::factory()->create([
             'business_id' => $business->id, 'is_pos_supervisor' => true, 'status' => 'active', 'allow_login' => 1,
@@ -3138,7 +3138,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         } finally {
             DB::statement('PRAGMA ignore_check_constraints = OFF');
         }
-        $manual = Transaction::where('invoice_no', 'MANUAL-MPESA-CHECKOUT')->firstOrFail();
+        $manual = Transaction::where('staff_note', 'MANUAL-MPESA-CHECKOUT')->firstOrFail();
         $this->assertEquals($manual->id, $receipt->fresh()->consumed_by_transaction_id);
         $this->assertEquals(20, $manual->payment_lines()->where('method', 'mpesa')->firstOrFail()->amount);
         $this->assertEquals(5, $manual->payment_lines()->where('is_return', 1)->firstOrFail()->amount);
@@ -3155,7 +3155,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         ])->save();
         $manualLine['mpesa_payment_id'] = $retainedReceipt->id;
         $manualLine['mpesa_receipt_number'] = $retainedReceipt->mpesa_receipt_number;
-        $input['invoice_no'] = 'MANUAL-MPESA-RETAINED';
+        $input['staff_note'] = 'MANUAL-MPESA-RETAINED';
         $input['payment'] = [$manualLine, 'change_return' => ['method' => 'cash']];
         $input['change_return'] = 99;
         unset($input['mpesa_change_given']);
@@ -3171,7 +3171,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         } finally {
             DB::statement('PRAGMA ignore_check_constraints = OFF');
         }
-        $retained = Transaction::where('invoice_no', 'MANUAL-MPESA-RETAINED')->firstOrFail();
+        $retained = Transaction::where('staff_note', 'MANUAL-MPESA-RETAINED')->firstOrFail();
         $this->assertEquals($retained->id, $retainedReceipt->fresh()->consumed_by_transaction_id);
         $this->assertEquals(20, $retained->payment_lines()->where('method', 'mpesa')->firstOrFail()->amount);
         $this->assertFalse($retained->payment_lines()->where('is_return', 1)->exists());
@@ -3187,24 +3187,24 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertStringContainsString('5.00', $details->total_due);
 
         AdminSetting::first()->update(['business_central_enabled' => false]);
-        $input['invoice_no'] = 'POS-CREDIT-DISABLED';
+        $input['staff_note'] = 'POS-CREDIT-DISABLED';
         $input['is_credit_sale'] = 1;
         $input['payment'] = [];
         $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
             ->assertOk()->assertJson(['success' => 0, 'msg' => __('payment.pos_credit_sale_disabled')]);
-        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'POS-CREDIT-DISABLED']);
+        $this->assertDatabaseMissing('transactions', ['staff_note' => 'POS-CREDIT-DISABLED']);
         $business->update(['pos_settings' => json_encode(['disable_credit_sale_button' => 0])]);
-        $input['invoice_no'] = 'POS-CREDIT-ENABLED';
+        $input['staff_note'] = 'POS-CREDIT-ENABLED';
         $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
             ->assertOk()->assertJson(['success' => 1]);
-        $credit = Transaction::where('invoice_no', 'POS-CREDIT-ENABLED')->firstOrFail();
+        $credit = Transaction::where('staff_note', 'POS-CREDIT-ENABLED')->firstOrFail();
         $this->assertSame('due', $credit->payment_status);
         $this->assertFalse($credit->payment_lines()->exists());
         $business->update(['pos_settings' => json_encode(['disable_credit_sale_button' => 1])]);
-        $input['invoice_no'] = 'POS-CREDIT-REDISABLED';
+        $input['staff_note'] = 'POS-CREDIT-REDISABLED';
         $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
             ->assertOk()->assertJson(['success' => 0, 'msg' => __('payment.pos_credit_sale_disabled')]);
-        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'POS-CREDIT-REDISABLED']);
+        $this->assertDatabaseMissing('transactions', ['staff_note' => 'POS-CREDIT-REDISABLED']);
     }
 
     public function test_pos_credit_setting_hides_the_button_and_blocks_underpaid_payment_only_edits_by_default(): void
@@ -3298,7 +3298,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             'business.accounting_method' => 'fifo',
             'currency' => ['decimal_separator' => '.', 'thousand_separator' => ','],
         ])->post('http://localhost/test-bc-unpaid-sale', [
-            'is_direct_sale' => 1, 'status' => 'final', 'invoice_no' => 'UNPAID-ADD-SALE',
+            'is_direct_sale' => 1, 'status' => 'final', 'staff_note' => 'UNPAID-ADD-SALE',
             'contact_id' => $fixture->contact_id, 'location_id' => $fixture->location_id,
             'discount_type' => 'fixed', 'discount_amount' => 0, 'tax_rate_id' => null,
             'final_total' => 15, 'payment_status' => 'paid',
@@ -3311,7 +3311,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
                 'product_type' => 'single', 'product_unit_id' => $line->product->unit_id,
             ]],
         ])->assertRedirect()->assertSessionHas('status.success', 1);
-        $sale = Transaction::where('invoice_no', 'UNPAID-ADD-SALE')->firstOrFail();
+        $sale = Transaction::where('staff_note', 'UNPAID-ADD-SALE')->firstOrFail();
         $this->assertSame('due', $sale->payment_status);
         $this->assertSame(0, $sale->payment_lines()->count());
     }

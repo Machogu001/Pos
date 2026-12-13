@@ -23,12 +23,11 @@
     <div class="box box-primary">
         <div class="box-header with-border">
             <h3 class="box-title">{{ __('ui.payroll_posting_accounts') }}</h3>
+            <x-help-tooltip :label="__('ui.payroll_posting_accounts')" :message="__('ui.choose_the_accounts_used_when_salaries_are_processed_payroll_will_debit_the_expense_account_and_credit_the_clearing_account_automatically')" />
         </div>
         <form method="POST" action="{{ route('hrm.settings.payroll.update') }}">
             @csrf
             <div class="box-body">
-                <p class="help-block">{{ __('ui.choose_the_accounts_used_when_salaries_are_processed_payroll_will_debit_the_expense_account_and_credit_the_clearing_account_automatically') }}</p>
-
                 <div class="form-group">
                     <label for="payroll_expense_account_id">{{ __('ui.payroll_expense_account') }}</label>
                     <select name="payroll_expense_account_id" id="payroll_expense_account_id" class="form-control" required>

@@ -32,11 +32,13 @@
     $canShowActionButtons = !$hasActiveSubscription;
 @endphp
 
+<div class="subscription-page">
 <!-- Header Section (match Home dashboard styling) -->
-<div class="tw-pb-6 tw-bg-gradient-to-r tw-from-@if(!empty(session('business.theme_color'))){{session('business.theme_color')}}@else{{'primary'}}@endif-800 tw-to-@if(!empty(session('business.theme_color'))){{session('business.theme_color')}}@else{{'primary'}}@endif-900 xl:tw-pb-0">
+<div class="subscription-hero tw-pb-6 tw-bg-gradient-to-r tw-from-@if(!empty(session('business.theme_color'))){{session('business.theme_color')}}@else{{'primary'}}@endif-800 tw-to-@if(!empty(session('business.theme_color'))){{session('business.theme_color')}}@else{{'primary'}}@endif-900 xl:tw-pb-0">
     <div class="tw-px-5 tw-pt-3">
         <div class="sm:tw-flex sm:tw-items-center sm:tw-justify-between sm:tw-gap-12">
             <div class="tw-mt-2 sm:tw-w-1/2 md:tw-w-1/2">
+                <p class="subscription-eyebrow">{{ __('payment.subscription_management') }}</p>
                 <h1 class="tw-text-2xl md:tw-text-4xl tw-tracking-tight tw-text-white tw-font-semibold tw-mb-2">
                     @if($user->is_admin)
                         <i class="fas fa-tachometer-alt me-3"></i>{{ __('payment.admin_dashboard') }}
@@ -55,7 +57,7 @@
 
             <div class="tw-mt-2 sm:tw-w-1/3 md:tw-w-1/4 tw-flex sm:tw-justify-end">
                 @if(!$user->is_admin && $hasActiveSubscription)
-                    <div class="tw-inline-flex tw-flex-col tw-items-center tw-justify-center tw-rounded-xl tw-bg-white/15 tw-ring-1 tw-ring-white/20 tw-px-4 tw-py-3">
+                    <div class="subscription-active-until tw-inline-flex tw-flex-col tw-items-center tw-justify-center tw-rounded-xl tw-bg-white/15 tw-ring-1 tw-ring-white/20 tw-px-4 tw-py-3">
                         <i class="fas fa-check-circle tw-text-white/90 tw-text-2xl tw-mb-1"></i>
                         <div class="tw-text-sm tw-text-white">{{ __('payment.active_until') }}</div>
                         <div class="tw-text-white tw-font-semibold">
@@ -68,7 +70,7 @@
     </div>
 </div>
 
-<div class="tw-px-5 tw-py-4">
+<div class="subscription-content tw-px-5 tw-py-4">
 
     @if(session('error'))
         <div class="alert alert-danger alert-dismissible fade show shadow-sm border-0" role="alert">
@@ -79,7 +81,7 @@
     @endif
 
     <!-- Dashboard Stats (match Home dashboard styling) -->
-    <div class="tw-grid tw-grid-cols-1 tw-gap-4 tw-mb-6 sm:tw-grid-cols-2 xl:tw-grid-cols-4 sm:tw-gap-5">
+    <div class="subscription-stats tw-grid tw-grid-cols-1 tw-gap-4 tw-mb-6 sm:tw-grid-cols-2 xl:tw-grid-cols-4 sm:tw-gap-5">
         <div class="tw-transition-all tw-duration-200 tw-bg-white tw-shadow-sm hover:tw-shadow-md tw-rounded-xl hover:tw--translate-y-0.5 tw-ring-1 tw-ring-gray-200">
             <div class="tw-p-4 sm:tw-p-5">
                 <div class="tw-flex tw-items-center tw-gap-4">
@@ -153,14 +155,14 @@
     {{-- ═══════════════════════════════════════════════════
          REDESIGNED USER SUBSCRIPTION PAGE
     ═══════════════════════════════════════════════════ --}}
-    <div class="tw-flex tw-flex-col lg:tw-flex-row tw-gap-5">
+    <div class="subscription-layout tw-flex tw-flex-col lg:tw-flex-row tw-gap-5">
 
         {{-- ── LEFT COLUMN (subscription status + plan + payment form) ── --}}
-        <div class="tw-w-full lg:tw-w-[60%] tw-flex tw-flex-col tw-gap-5">
+        <div class="subscription-primary tw-w-full lg:tw-w-[60%] tw-flex tw-flex-col tw-gap-5">
 
             {{-- Subscription Status Card --}}
-            <div class="tw-bg-white tw-rounded-xl tw-shadow-sm tw-ring-1 tw-ring-gray-200 tw-overflow-hidden">
-                <div class="tw-flex tw-items-center tw-justify-between tw-px-5 tw-py-4 tw-border-b tw-border-gray-100">
+            <div class="subscription-card subscription-summary tw-bg-white tw-rounded-xl tw-shadow-sm tw-ring-1 tw-ring-gray-200 tw-overflow-hidden">
+                <div class="subscription-card-header tw-flex tw-items-center tw-justify-between tw-px-5 tw-py-4 tw-border-b tw-border-gray-100">
                     <div class="tw-flex tw-items-center tw-gap-2">
                         <div class="tw-w-8 tw-h-8 tw-rounded-lg tw-bg-amber-50 tw-flex tw-items-center tw-justify-center">
                             <i class="fas fa-crown tw-text-amber-500 tw-text-sm"></i>
@@ -168,7 +170,7 @@
                         <h3 class="tw-text-sm tw-font-semibold tw-text-gray-800 tw-mb-0">{{ __('payment.subscription_management') }}</h3>
                     </div>
                     @if($userSubscription)
-                        <span class="tw-inline-flex tw-items-center tw-gap-1.5 tw-rounded-full tw-px-2.5 tw-py-1 tw-text-xs tw-font-semibold
+                        <span data-status="{{ $userSubscription->status }}" class="subscription-status-badge tw-inline-flex tw-items-center tw-gap-1.5 tw-rounded-full tw-px-2.5 tw-py-1 tw-text-xs tw-font-semibold
                             @if($userSubscription->status === 'active') tw-bg-emerald-50 tw-text-emerald-700 tw-ring-1 tw-ring-emerald-200
                             @elseif($userSubscription->status === 'pending') tw-bg-amber-50 tw-text-amber-700 tw-ring-1 tw-ring-amber-200
                             @elseif($userSubscription->status === 'expired') tw-bg-red-50 tw-text-red-700 tw-ring-1 tw-ring-red-200
@@ -187,9 +189,9 @@
                 </div>
 
                 @if($userSubscription)
-                <div class="tw-px-5 tw-py-4">
+                <div class="subscription-card-body tw-px-5 tw-py-4">
                     {{-- Key info grid --}}
-                    <div class="tw-grid tw-grid-cols-2 sm:tw-grid-cols-4 tw-gap-x-4 tw-gap-y-3 tw-mb-4">
+                    <div class="subscription-details-grid tw-grid tw-grid-cols-2 sm:tw-grid-cols-4 tw-gap-x-4 tw-gap-y-3 tw-mb-4">
                         <div>
                             <p class="tw-text-xs tw-font-medium tw-text-gray-400 tw-uppercase tw-tracking-wide tw-mb-0.5">{{ __('payment.plan') }}</p>
                             <p class="tw-text-sm tw-font-semibold tw-text-gray-900 tw-mb-0">{{ $userSubscription->plan_name }}</p>
@@ -226,7 +228,7 @@
                     @endif
 
                     {{-- Action buttons + download --}}
-                    <div class="tw-flex tw-flex-wrap tw-items-center tw-gap-2 tw-pt-3 tw-border-t tw-border-gray-100">
+                    <div class="subscription-downloads tw-flex tw-flex-wrap tw-items-center tw-gap-2 tw-pt-3 tw-border-t tw-border-gray-100">
                         <a href="{{ route('subscription.invoice.download', $userSubscription->id) }}"
                            class="tw-inline-flex tw-items-center tw-gap-1.5 tw-text-xs tw-font-medium tw-text-blue-700 tw-bg-blue-50 hover:tw-bg-blue-100 tw-rounded-lg tw-px-3 tw-py-1.5 tw-transition-colors tw-ring-1 tw-ring-blue-100"
                            target="_blank">
@@ -238,8 +240,10 @@
                             $prefillEnd   = $userSubscription->end_date   ? \Carbon\Carbon::parse($userSubscription->end_date)->format('Y-m-d')   : '';
                         @endphp
                         <form method="GET" action="{{ route('subscription.statement.download', $userSubscription->id) }}" class="tw-inline-flex tw-items-center tw-gap-1.5 tw-flex-wrap">
-                            <input type="date" name="start" class="tw-text-xs tw-rounded-lg tw-border tw-border-gray-200 tw-px-2 tw-py-1.5 tw-text-gray-600 focus:tw-outline-none focus:tw-ring-1 focus:tw-ring-blue-400" value="{{ $prefillStart }}" />
-                            <input type="date" name="end"   class="tw-text-xs tw-rounded-lg tw-border tw-border-gray-200 tw-px-2 tw-py-1.5 tw-text-gray-600 focus:tw-outline-none focus:tw-ring-1 focus:tw-ring-blue-400" value="{{ $prefillEnd }}"   />
+                            <label class="sr-only" for="subscription-statement-start">{{ __('payment.start_date') }}</label>
+                            <input type="date" id="subscription-statement-start" name="start" class="tw-text-xs tw-rounded-lg tw-border tw-border-gray-200 tw-px-2 tw-py-1.5 tw-text-gray-600 focus:tw-outline-none focus:tw-ring-1 focus:tw-ring-blue-400" value="{{ $prefillStart }}" />
+                            <label class="sr-only" for="subscription-statement-end">{{ __('payment.end_date') }}</label>
+                            <input type="date" id="subscription-statement-end" name="end" class="tw-text-xs tw-rounded-lg tw-border tw-border-gray-200 tw-px-2 tw-py-1.5 tw-text-gray-600 focus:tw-outline-none focus:tw-ring-1 focus:tw-ring-blue-400" value="{{ $prefillEnd }}" />
                             <button type="submit" class="tw-inline-flex tw-items-center tw-gap-1.5 tw-text-xs tw-font-medium tw-text-gray-700 tw-bg-gray-50 hover:tw-bg-gray-100 tw-rounded-lg tw-px-3 tw-py-1.5 tw-transition-colors tw-ring-1 tw-ring-gray-200">
                                 <i class="fas fa-file-alt"></i> {{ __('payment.download_statement') }}
                             </button>
@@ -269,7 +273,7 @@
                     @endif
                 </div>
                 @else
-                <div class="tw-px-5 tw-py-8 tw-text-center">
+                <div class="subscription-summary-empty tw-px-5 tw-py-8 tw-text-center">
                     @if($hasExpiredSubscription)
                         <div class="tw-w-14 tw-h-14 tw-rounded-full tw-bg-red-50 tw-flex tw-items-center tw-justify-center tw-mx-auto tw-mb-3">
                             <i class="fas fa-exclamation-triangle tw-text-red-400 tw-text-xl"></i>
@@ -290,7 +294,7 @@
 
             {{-- Active subscription notice (no action needed) --}}
             @if($hasActiveSubscription)
-            <div class="tw-flex tw-items-start tw-gap-3 tw-rounded-xl tw-bg-emerald-50 tw-p-4 tw-ring-1 tw-ring-emerald-100">
+            <div class="subscription-active-notice tw-flex tw-items-start tw-gap-3 tw-rounded-xl tw-bg-emerald-50 tw-p-4 tw-ring-1 tw-ring-emerald-100">
                 <div class="tw-w-8 tw-h-8 tw-rounded-full tw-bg-emerald-100 tw-flex tw-items-center tw-justify-center tw-shrink-0">
                     <i class="fas fa-check tw-text-emerald-600 tw-text-sm"></i>
                 </div>
@@ -306,8 +310,8 @@
 
                 @if($canShowActionButtons)
                 {{-- Plan Cards --}}
-                <div class="tw-bg-white tw-rounded-xl tw-shadow-sm tw-ring-1 tw-ring-gray-200 tw-overflow-hidden">
-                    <div class="tw-px-5 tw-py-3.5 tw-border-b tw-border-gray-100 tw-flex tw-items-center tw-gap-2">
+                <div class="subscription-card tw-bg-white tw-rounded-xl tw-shadow-sm tw-ring-1 tw-ring-gray-200 tw-overflow-hidden">
+                    <div class="subscription-card-header tw-px-5 tw-py-3.5 tw-border-b tw-border-gray-100 tw-flex tw-items-center tw-gap-2">
                         <div class="tw-w-7 tw-h-7 tw-rounded-lg tw-bg-blue-50 tw-flex tw-items-center tw-justify-center">
                             <i class="fas fa-tags tw-text-blue-500 tw-text-xs"></i>
                         </div>
@@ -319,7 +323,7 @@
                             @endif
                         </h4>
                     </div>
-                    <div class="tw-p-4">
+                    <div class="subscription-card-body tw-p-4">
                         {{-- Hidden select kept for JS compatibility --}}
                         <select id="subscription_plan" class="tw-hidden">
                             @foreach($plans as $key => $plan)
@@ -338,21 +342,19 @@
                                 onclick="selectPlan('{{ $key }}')"
                                 data-plan-key="{{ $key }}"
                                 data-plan-price="{{ $plan['price'] }}"
+                                aria-pressed="{{ $isSelected ? 'true' : 'false' }}"
                                 class="plan-btn tw-relative tw-flex tw-flex-col tw-items-center tw-gap-1 tw-rounded-xl tw-border-2 tw-p-3 tw-text-center tw-transition-all tw-duration-150 tw-cursor-pointer
                                     {{ $isSelected
                                         ? 'tw-border-blue-500 tw-bg-blue-50 tw-shadow-md'
                                         : 'tw-border-gray-200 tw-bg-white hover:tw-border-blue-300 hover:tw-bg-blue-50/40' }}">
-                                @if($key === 'yearly')
-                                <span class="tw-absolute -tw-top-2 tw-left-1/2 -tw-translate-x-1/2 tw-bg-blue-600 tw-text-white tw-text-[10px] tw-font-bold tw-px-2 tw-py-0.5 tw-rounded-full tw-whitespace-nowrap">BEST VALUE</span>
-                                @endif
                                 <i class="fas {{ $key === 'monthly' ? 'fa-calendar-day' : ($key === 'quarterly' ? 'fa-calendar-week' : 'fa-calendar-check') }}
                                     tw-text-lg {{ $isSelected ? 'tw-text-blue-600' : 'tw-text-gray-400' }}"></i>
                                 <span class="tw-text-xs tw-font-semibold tw-text-gray-700">{{ $plan['name'] }}</span>
-                                <span class="tw-text-base tw-font-bold {{ $isSelected ? 'tw-text-blue-700' : 'tw-text-gray-800' }}">
+                                <span class="plan-price tw-text-base tw-font-bold {{ $isSelected ? 'tw-text-blue-700' : 'tw-text-gray-800' }}">
                                     {{ __('payment.ksh') }} {{ number_format($plan['price'], 0) }}
                                 </span>
                                 @if($isSelected)
-                                <span class="tw-absolute tw-top-1.5 tw-right-1.5 tw-w-4 tw-h-4 tw-rounded-full tw-bg-blue-600 tw-flex tw-items-center tw-justify-center">
+                                <span class="plan-check tw-absolute tw-top-1.5 tw-right-1.5 tw-w-4 tw-h-4 tw-rounded-full tw-bg-blue-600 tw-flex tw-items-center tw-justify-center" aria-hidden="true">
                                     <i class="fas fa-check tw-text-white" style="font-size:8px"></i>
                                 </span>
                                 @endif
@@ -363,26 +365,27 @@
                 </div>
 
                 {{-- Phone input + action buttons --}}
-                <div class="tw-bg-white tw-rounded-xl tw-shadow-sm tw-ring-1 tw-ring-gray-200 tw-overflow-hidden">
-                    <div class="tw-px-5 tw-py-3.5 tw-border-b tw-border-gray-100 tw-flex tw-items-center tw-gap-2">
+                <div class="subscription-card tw-bg-white tw-rounded-xl tw-shadow-sm tw-ring-1 tw-ring-gray-200 tw-overflow-hidden">
+                    <div class="subscription-card-header tw-px-5 tw-py-3.5 tw-border-b tw-border-gray-100 tw-flex tw-items-center tw-gap-2">
                         <div class="tw-w-7 tw-h-7 tw-rounded-lg tw-bg-green-50 tw-flex tw-items-center tw-justify-center">
                             <i class="fas fa-mobile-alt tw-text-green-500 tw-text-xs"></i>
                         </div>
                         <h4 class="tw-text-sm tw-font-semibold tw-text-gray-800 tw-mb-0">{{ __('payment.phone_number_format') }}</h4>
                     </div>
-                    <div class="tw-p-4">
-                        <div class="tw-relative tw-mb-4">
-                            <div class="tw-absolute tw-inset-y-0 tw-left-0 tw-flex tw-items-center tw-pl-3.5 tw-pointer-events-none">
+                    <div class="subscription-card-body tw-p-4">
+                        <div class="subscription-phone-field tw-relative tw-mb-4">
+                            <div class="subscription-phone-icon tw-absolute tw-inset-y-0 tw-left-0 tw-flex tw-items-center tw-pl-3.5 tw-pointer-events-none" aria-hidden="true">
                                 <i class="fas fa-phone tw-text-gray-400 tw-text-sm"></i>
                             </div>
-                            <input type="text" id="phone"
+                            <label class="sr-only" for="phone">{{ __('payment.phone_number') }}</label>
+                            <input type="tel" id="phone" aria-describedby="subscription-phone-help"
                                 class="tw-w-full tw-pl-9 tw-pr-4 tw-py-2.5 tw-text-sm tw-rounded-lg tw-border tw-border-gray-200 tw-text-gray-800 focus:tw-outline-none focus:tw-ring-2 focus:tw-ring-blue-400 focus:tw-border-transparent tw-transition-all"
                                 placeholder="254712345678 / 0712345678 / 0112345678"
                                 value="{{ $latestPayment->phone_number ?? '' }}">
-                            <p class="tw-text-xs tw-text-gray-400 tw-mt-1.5">{{ __('payment.we_will_send') }}</p>
+                            <p id="subscription-phone-help" class="tw-text-xs tw-text-gray-400 tw-mt-1.5">{{ __('payment.we_will_send') }}</p>
                         </div>
 
-                        <div class="tw-flex tw-flex-wrap tw-gap-2">
+                        <div class="subscription-actions tw-flex tw-flex-wrap tw-gap-2">
                             <button id="stkPushBtn" type="button"
                                 class="tw-inline-flex tw-items-center tw-gap-2 tw-rounded-lg tw-bg-emerald-600 hover:tw-bg-emerald-700 tw-text-white tw-text-sm tw-font-semibold tw-px-5 tw-py-2.5 tw-transition-colors tw-shadow-sm">
                                 <img src="{{ asset('img/mpesa-logo.svg') }}" alt="M-Pesa" class="tw-h-4 tw-w-auto">
@@ -436,11 +439,11 @@
         {{-- /LEFT COLUMN --}}
 
         {{-- ── RIGHT COLUMN (payment history + invoices) ── --}}
-        <div class="tw-w-full lg:tw-w-[40%] tw-flex tw-flex-col tw-gap-5">
+        <div class="subscription-secondary tw-w-full lg:tw-w-[40%] tw-flex tw-flex-col tw-gap-5">
 
             {{-- Payment History --}}
-            <div class="tw-bg-white tw-rounded-xl tw-shadow-sm tw-ring-1 tw-ring-gray-200 tw-overflow-hidden">
-                <div class="tw-px-5 tw-py-3.5 tw-border-b tw-border-gray-100 tw-flex tw-items-center tw-gap-2">
+            <div class="subscription-card subscription-history tw-bg-white tw-rounded-xl tw-shadow-sm tw-ring-1 tw-ring-gray-200 tw-overflow-hidden">
+                <div class="subscription-card-header tw-px-5 tw-py-3.5 tw-border-b tw-border-gray-100 tw-flex tw-items-center tw-gap-2">
                     <div class="tw-w-7 tw-h-7 tw-rounded-lg tw-bg-indigo-50 tw-flex tw-items-center tw-justify-center">
                         <i class="fas fa-history tw-text-indigo-500 tw-text-xs"></i>
                     </div>
@@ -481,7 +484,7 @@
                     </table>
                 </div>
                 @else
-                <div class="tw-px-5 tw-py-10 tw-text-center">
+                <div class="subscription-history-empty tw-px-5 tw-py-10 tw-text-center">
                     <i class="fas fa-receipt tw-text-3xl tw-text-gray-200 tw-mb-2"></i>
                     <p class="tw-text-sm tw-text-gray-400 tw-mb-0">{{ __('payment.no_payment_history') }}</p>
                 </div>
@@ -508,8 +511,8 @@
             @endphp
 
             @if($userInvoices->count() > 0)
-            <div class="tw-bg-white tw-rounded-xl tw-shadow-sm tw-ring-1 tw-ring-gray-200 tw-overflow-hidden">
-                <div class="tw-px-5 tw-py-3.5 tw-border-b tw-border-gray-100 tw-flex tw-items-center tw-gap-2">
+            <div class="subscription-card subscription-history tw-bg-white tw-rounded-xl tw-shadow-sm tw-ring-1 tw-ring-gray-200 tw-overflow-hidden">
+                <div class="subscription-card-header tw-px-5 tw-py-3.5 tw-border-b tw-border-gray-100 tw-flex tw-items-center tw-gap-2">
                     <div class="tw-w-7 tw-h-7 tw-rounded-lg tw-bg-purple-50 tw-flex tw-items-center tw-justify-center">
                         <i class="fas fa-file-invoice tw-text-purple-500 tw-text-xs"></i>
                     </div>
@@ -570,15 +573,15 @@
     {{-- /Main grid --}}
 
     {{-- ── HOW TO ACTIVATE (full-width steps) ── --}}
-    <div class="tw-mt-5 tw-bg-white tw-rounded-xl tw-shadow-sm tw-ring-1 tw-ring-gray-200 tw-overflow-hidden">
-        <div class="tw-px-5 tw-py-3.5 tw-border-b tw-border-gray-100 tw-flex tw-items-center tw-gap-2">
+    <div class="subscription-card subscription-guide tw-mt-5 tw-bg-white tw-rounded-xl tw-shadow-sm tw-ring-1 tw-ring-gray-200 tw-overflow-hidden">
+        <div class="subscription-card-header tw-px-5 tw-py-3.5 tw-border-b tw-border-gray-100 tw-flex tw-items-center tw-gap-2">
             <div class="tw-w-7 tw-h-7 tw-rounded-lg tw-bg-teal-50 tw-flex tw-items-center tw-justify-center">
                 <i class="fas fa-lightbulb tw-text-teal-500 tw-text-xs"></i>
             </div>
             <h4 class="tw-text-sm tw-font-semibold tw-text-gray-800 tw-mb-0">{{ __('payment.activate_subscription_guide') }}</h4>
         </div>
-        <div class="tw-p-5">
-            <div class="tw-grid tw-grid-cols-5 tw-gap-4">
+        <div class="subscription-card-body tw-p-5">
+            <div class="subscription-steps tw-grid tw-grid-cols-5 tw-gap-4">
                 @php
                 $steps = [
                     ['icon'=>'fa-tags',       'color'=>'blue',  'title'=>__('payment.select_a_plan'),       'desc'=>__('payment.choose_plan_text')],
@@ -617,6 +620,7 @@
         }
         document.querySelectorAll('.plan-btn').forEach(btn => {
             const isThis = btn.dataset.planKey === key;
+            btn.setAttribute('aria-pressed', isThis ? 'true' : 'false');
             btn.classList.toggle('tw-border-blue-500', isThis);
             btn.classList.toggle('tw-bg-blue-50', isThis);
             btn.classList.toggle('tw-shadow-md', isThis);
@@ -624,7 +628,7 @@
             btn.classList.toggle('tw-bg-white', !isThis);
             // update icon + price color
             const icon  = btn.querySelector('i.fas');
-            const price = btn.querySelector('span:last-of-type');
+            const price = btn.querySelector('.plan-price');
             if (icon)  { icon.classList.toggle('tw-text-blue-600', isThis); icon.classList.toggle('tw-text-gray-400', !isThis); }
             if (price) { price.classList.toggle('tw-text-blue-700', isThis); price.classList.toggle('tw-text-gray-800', !isThis); }
             // show/hide check badge
@@ -632,6 +636,7 @@
             if (isThis && !check) {
                 check = document.createElement('span');
                 check.className = 'plan-check tw-absolute tw-top-1.5 tw-right-1.5 tw-w-4 tw-h-4 tw-rounded-full tw-bg-blue-600 tw-flex tw-items-center tw-justify-center';
+                check.setAttribute('aria-hidden', 'true');
                 check.innerHTML = '<i class="fas fa-check tw-text-white" style="font-size:8px"></i>';
                 btn.appendChild(check);
             } else if (!isThis && check) { check.remove(); }
@@ -641,6 +646,7 @@
 
     @endif
 
+</div>
 </div>
 
 @if(!$user->is_admin)
@@ -1190,6 +1196,205 @@ document.addEventListener('DOMContentLoaded', function() {
 @endif
 
 <style>
+.subscription-page {
+    --billing-ink: #172b4d;
+    --billing-muted: #60718a;
+    --billing-blue: #1d4ed8;
+    background: #f3f6fb;
+    color: var(--billing-ink);
+    min-height: 100vh;
+}
+.subscription-hero {
+    background: linear-gradient(115deg, #102d5c 0%, #17458b 58%, #1b61a2 100%) !important;
+    padding: 30px 32px 38px;
+}
+.subscription-hero > div { max-width: 1500px; margin: 0 auto; padding: 0; }
+.subscription-hero h1 { color: #fff; font-size: clamp(26px, 2.4vw, 36px); line-height: 1.15; letter-spacing: -.025em; }
+.subscription-hero h1 i { margin-right: 12px; color: #b7dafa; font-size: .75em; }
+.subscription-hero p { color: #e0ecfc; font-size: 15px; }
+.subscription-active-until { background: rgba(255,255,255,.12); border-radius: 12px; color: #fff; display: inline-flex; flex-direction: column; padding: 12px 16px; }
+.subscription-hero .subscription-eyebrow {
+    color: #bed6f4;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .13em;
+    margin: 0 0 10px;
+    text-transform: uppercase;
+}
+.subscription-content { max-width: 1564px; margin: 0 auto; padding: 24px 32px 40px; }
+.subscription-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 24px;
+}
+.subscription-stats > div {
+    background: #fff;
+    border: 1px solid #e1e9f2;
+    border-radius: 14px;
+    box-shadow: 0 4px 16px rgba(31, 57, 91, .05);
+    min-width: 0;
+}
+.subscription-stats > div > div { padding: 19px; }
+.subscription-stats > div > div > div { display: flex; align-items: center; gap: 14px; }
+.subscription-stats > div > div > div > div:first-child {
+    align-items: center;
+    background: #eaf3ff;
+    border-radius: 12px;
+    color: #3475de;
+    display: inline-flex;
+    flex: 0 0 44px;
+    height: 44px;
+    justify-content: center;
+    width: 44px;
+}
+.subscription-stats p { margin: 0; white-space: normal; }
+.subscription-stats p:first-child { color: var(--billing-muted); font-size: 12px; font-weight: 600; }
+.subscription-stats p:nth-child(2) { color: var(--billing-ink); font-family: inherit; font-size: 23px; font-weight: 700; line-height: 1.3; margin-top: 3px; }
+.subscription-stats p:last-child { color: #7d8ba0; font-size: 12px; margin-top: 3px; }
+.subscription-layout { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 20px; align-items: start; }
+.subscription-primary, .subscription-secondary { display: flex; flex-direction: column; gap: 20px; min-width: 0; width: auto !important; }
+.subscription-card {
+    background: #fff;
+    border: 1px solid #e1e9f2;
+    border-radius: 16px;
+    box-shadow: 0 4px 18px rgba(31, 57, 91, .05);
+    min-width: 0;
+    overflow: hidden;
+}
+.subscription-card-header {
+    align-items: center;
+    border-bottom: 1px solid #eaf0f6;
+    display: flex;
+    gap: 12px;
+    min-height: 62px;
+    padding: 15px 20px;
+}
+.subscription-card-header h3, .subscription-card-header h4 { color: var(--billing-ink); font-size: 15px; font-weight: 700; line-height: 1.35; margin: 0; }
+.subscription-summary .subscription-card-header { justify-content: space-between; }
+.subscription-card-header > div, .subscription-card-header > div > div:first-child { align-items: center; display: flex; gap: 10px; }
+.subscription-status-badge { align-items: center; background: #f0f3f7; border-radius: 999px; color: #53647b; display: inline-flex; flex-shrink: 0; font-size: 12px; font-weight: 700; gap: 6px; padding: 5px 10px; }
+.subscription-status-badge[data-status="active"] { background: #e8f7ef; color: #17724c; }
+.subscription-status-badge[data-status="pending"] { background: #fff4dc; color: #855b08; }
+.subscription-status-badge[data-status="expired"] { background: #fef0ef; color: #ac3d39; }
+.subscription-card-body { padding: 20px; }
+.subscription-summary-empty { color: var(--billing-muted); padding: 28px 20px; text-align: center; }
+.subscription-summary-empty > div { color: #3475de; font-size: 22px; margin-bottom: 8px; }
+.subscription-summary-empty p { font-size: 13px; margin: 4px 0; }
+.subscription-active-notice { align-items: flex-start; background: #eaf8f1; border: 1px solid #c8ecda; border-radius: 12px; color: #17724c; display: flex; gap: 12px; padding: 16px; }
+.subscription-active-notice p { margin: 0; }
+.subscription-details-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 16px; margin-bottom: 20px; }
+.subscription-details-grid p { margin: 0; overflow-wrap: anywhere; }
+.subscription-details-grid p:first-child { color: #6b7b90; font-size: 11px; font-weight: 700; letter-spacing: .06em; margin-bottom: 5px; text-transform: uppercase; }
+.subscription-details-grid p:last-child { color: var(--billing-ink); font-size: 14px; font-weight: 600; }
+.subscription-downloads { align-items: center; border-top: 1px solid #eaf0f6; display: flex; flex-wrap: wrap; gap: 10px; padding-top: 16px; }
+.subscription-downloads form { align-items: center; display: inline-flex; flex-wrap: wrap; gap: 8px; }
+.subscription-downloads input[type="date"] {
+    background: #fff;
+    border: 1px solid #cbd6e4;
+    border-radius: 8px;
+    color: #344861;
+    min-height: 38px;
+    padding: 7px 9px;
+}
+.subscription-downloads a, .subscription-downloads button, .subscription-actions button, #renewSubscriptionBtn {
+    align-items: center;
+    border: 1px solid #cbd8e8;
+    border-radius: 9px;
+    display: inline-flex;
+    font-size: 13px;
+    font-weight: 600;
+    gap: 8px;
+    justify-content: center;
+    min-height: 40px;
+    padding: 9px 13px;
+    text-decoration: none;
+}
+.subscription-downloads a, .subscription-downloads button { background: #f8faff; color: #234b80; }
+#renewSubscriptionBtn { background: #fff7e6; border-color: #f2d89b; color: #825400; margin-top: 5px; }
+#subscriptionActionPanel:not(.d-none) { display: flex; flex-direction: column; gap: 20px; }
+#subscription_plan { display: none; }
+#planCardsGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.subscription-page .plan-btn {
+    align-items: flex-start;
+    background: #fff;
+    border: 1px solid #d5dfeb;
+    border-radius: 12px;
+    color: #425675;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-height: 112px;
+    min-width: 0;
+    padding: 16px 14px;
+    position: relative;
+    text-align: left;
+}
+.subscription-page .plan-btn:hover { background: #f8fbff; border-color: #78a5ef; }
+.subscription-page .plan-btn[aria-pressed="true"] { background: #eff6ff; border: 2px solid #3475de; padding: 15px 13px; }
+.subscription-page .plan-btn > i { color: #6d8fb9; font-size: 17px; }
+.subscription-page .plan-btn > span:not(.plan-check) { color: #536882; font-size: 13px; font-weight: 600; }
+.subscription-page .plan-btn .plan-price { color: var(--billing-ink) !important; font-size: 17px !important; overflow-wrap: anywhere; }
+.subscription-page .plan-check { align-items: center; background: #2563d2; border-radius: 50%; color: #fff; display: flex; height: 18px; justify-content: center; position: absolute; right: 10px; top: 10px; width: 18px; }
+.subscription-phone-field { position: relative; }
+.subscription-phone-icon { color: #72859c; left: 13px; pointer-events: none; position: absolute; top: 13px; }
+.subscription-page #phone {
+    background: #fff;
+    border: 1px solid #cbd6e4;
+    border-radius: 9px;
+    color: var(--billing-ink);
+    min-height: 44px;
+    padding: 10px 12px 10px 38px;
+    width: 100%;
+}
+#subscription-phone-help { color: var(--billing-muted); font-size: 12px; margin: 8px 0 16px; }
+.subscription-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.subscription-actions #stkPushBtn { background: #087c57; border-color: #087c57; color: #fff; }
+.subscription-actions #createSubscriptionBtn { background: #245cc4; border-color: #245cc4; color: #fff; }
+.subscription-actions #manualCheckStatus, .subscription-actions #checkPaymentStatus { background: #f6f9fd; color: #344d6c; }
+.subscription-actions #stkPushBtn img { height: 16px; width: auto; }
+.subscription-history > .tw-overflow-x-auto { overflow-x: auto; }
+.subscription-history table { border-collapse: collapse; min-width: 460px; width: 100%; }
+.subscription-history th, .subscription-history td { border-bottom: 1px solid #edf1f7; font-size: 12px; line-height: 1.4; padding: 12px 15px; vertical-align: middle; }
+.subscription-history th { background: #f8fafd; color: #697b91; font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.subscription-history tbody tr:last-child td { border-bottom: 0; }
+.subscription-history-empty { color: var(--billing-muted); padding: 28px 20px; text-align: center; }
+.subscription-history-empty i { color: #a4b4c7; font-size: 24px; margin-bottom: 8px; }
+.subscription-history-empty p { font-size: 13px; margin: 0; }
+.subscription-guide { margin-top: 20px; }
+.subscription-steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; }
+.subscription-steps .how-to-step { align-items: flex-start; text-align: left; }
+.subscription-steps .how-to-step > div:first-child.tw-absolute { display: none; }
+.subscription-steps .how-to-step > div:not(.tw-absolute) { align-items: center; background: #eaf3ff; border-radius: 10px; color: #3475de; display: flex; height: 36px; justify-content: center; margin-bottom: 8px; width: 36px; }
+.subscription-steps .how-to-step > span { color: #6b7b90; display: block; font-size: 11px; font-weight: 700; margin-bottom: 5px; }
+.subscription-steps .how-to-step p { line-height: 1.5; margin: 0; }
+.subscription-steps .how-to-step p:first-of-type { color: #263d5a; font-size: 13px; font-weight: 700; margin-bottom: 5px; }
+.subscription-steps .how-to-step p:last-child { color: #64758c; font-size: 12px; }
+.subscription-page button:focus-visible, .subscription-page a:focus-visible, .subscription-page input:focus-visible {
+    outline: 3px solid #76a9fa;
+    outline-offset: 2px;
+}
+@media (max-width: 1280px) {
+    .subscription-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .subscription-layout { grid-template-columns: 1fr; }
+    .subscription-secondary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 767px) {
+    .subscription-hero { padding: 24px 18px 30px; }
+    .subscription-content { padding: 18px 16px 30px; }
+    .subscription-stats { gap: 10px; }
+    .subscription-stats > div > div { padding: 14px; }
+    .subscription-stats > div > div > div { gap: 10px; }
+    .subscription-stats > div > div > div > div:first-child { flex-basis: 36px; height: 36px; width: 36px; }
+    .subscription-stats p:nth-child(2) { font-size: 19px; }
+    .subscription-secondary { display: flex; }
+    .subscription-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 420px) {
+    #planCardsGrid { grid-template-columns: 1fr; }
+    .subscription-page .plan-btn { min-height: 0; }
+    .subscription-actions button { width: 100%; }
+}
 /* ── Missing Tailwind utilities (not in compiled CSS) ── */
 .tw-grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .tw-grid-cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }

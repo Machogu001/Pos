@@ -7,8 +7,9 @@
 		</div>
 		<div class="modal-body">
 			<div class="form-group">
+				<label for="invoice_url">@lang('lang_v1.view_invoice_url')</label>
+				<x-help-tooltip :label="__('lang_v1.view_invoice_url')" :message="__('lang_v1.invoice_url_help')" />
 				<input type="text" class="form-control" value="{{$url}}" id="invoice_url">
-				<p class="help-block">@lang('lang_v1.invoice_url_help')</p>
 			</div>
 		</div>
 		<div class="modal-footer">

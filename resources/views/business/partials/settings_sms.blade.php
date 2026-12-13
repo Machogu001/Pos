@@ -11,6 +11,9 @@
         </div>
     </div>
     <div class="row sms_service_settings @if($sms_service != 'mobilesasa') hide @endif" data-service="mobilesasa">
+        <div class="col-xs-12">
+            <x-help-tooltip :label="__('lang_v1.mobilesasa')" :message="__('lang_v1.mobilesasa_settings_help')" />
+        </div>
         <div class="col-xs-4">
             <div class="form-group">
                 {!! Form::label('mobilesasa_token', __('lang_v1.mobilesasa_token') . ':') !!}
@@ -28,9 +31,6 @@
                 {!! Form::label('mobilesasa_base_url', __('lang_v1.mobilesasa_base_url') . ':') !!}
                 {!! Form::text('sms_settings[mobilesasa_base_url]', $sms_settings['mobilesasa_base_url'] ?? 'https://api.mobilesasa.com/v1', ['class' => 'form-control','placeholder' => __('lang_v1.mobilesasa_base_url'), 'id' => 'mobilesasa_base_url']); !!}
             </div>
-        </div>
-        <div class="col-xs-12">
-            <p class="help-block mb-0">@lang('lang_v1.mobilesasa_settings_help')</p>
         </div>
     </div>
     <div class="row sms_service_settings @if($sms_service != 'nexmo') hide @endif" data-service="nexmo">

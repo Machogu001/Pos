@@ -869,7 +869,10 @@ class TransactionUtil extends Util
         if (! empty($edit_ids)) {
             $deleted_transaction_payments = $transaction->payment_lines()->whereNotIn('id', $edit_ids)->get();
 
-            $transaction->payment_lines()->whereNotIn('id', $edit_ids)->delete();
+            // Avoid an empty-range delete lock for a newly created sale.
+            if (! $transaction->wasRecentlyCreated || $deleted_transaction_payments->isNotEmpty()) {
+                $transaction->payment_lines()->whereNotIn('id', $edit_ids)->delete();
+            }
 
             //Fire delete transaction payment event
             foreach ($deleted_transaction_payments as $deleted_transaction_payment) {
@@ -2637,36 +2640,40 @@ class TransactionUtil extends Util
     public function getInvoiceNumber($business_id, $status, $location_id, $invoice_scheme_id = null, $sale_type = null)
     {
         if ($status == 'final') {
-            if (empty($invoice_scheme_id)) {
-                $scheme = $this->getInvoiceScheme($business_id, $location_id);
-            } else {
+            return DB::transaction(function () use ($business_id, $location_id, $invoice_scheme_id) {
+                if (empty($invoice_scheme_id)) {
+                    $scheme = $this->getInvoiceScheme($business_id, $location_id);
+                } else {
+                    $scheme = InvoiceScheme::where('business_id', $business_id)
+                        ->findOrFail($invoice_scheme_id);
+                }
                 $scheme = InvoiceScheme::where('business_id', $business_id)
-                                        ->find($invoice_scheme_id);
-            }
+                    ->whereKey($scheme->id)->lockForUpdate()->firstOrFail();
 
-            if ($scheme->scheme_type == 'blank') {
-                $prefix = $scheme->prefix;
-            } else {
-                $prefix = $scheme->prefix.date('Y').config('constants.invoice_scheme_separator');
-            }
+                if ($scheme->scheme_type == 'blank') {
+                    $prefix = $scheme->prefix;
+                } else {
+                    $prefix = $scheme->prefix.date('Y').config('constants.invoice_scheme_separator');
+                }
 
-            //Count
-            if($scheme->number_type == 'sequential'){
-                $count = $scheme->start_number + $scheme->invoice_count;
-            } elseif($scheme->number_type == 'random'){
-                $max = (int)str_pad(1, $scheme->total_digits, '1');
-                $count = rand(1000, 9*$max);
-            }
-            $count = str_pad($count, $scheme->total_digits, '0', STR_PAD_LEFT);
+                //Count
+                if($scheme->number_type == 'sequential'){
+                    $count = $scheme->start_number + $scheme->invoice_count;
+                } elseif($scheme->number_type == 'random'){
+                    $max = (int)str_pad(1, $scheme->total_digits, '1');
+                    $count = rand(1000, 9*$max);
+                }
+                $count = str_pad($count, $scheme->total_digits, '0', STR_PAD_LEFT);
 
-            //Prefix + count
-            $invoice_no = $prefix.$count;
+                //Prefix + count
+                $invoice_no = $prefix.$count;
 
-            //Increment the invoice count
-            $scheme->invoice_count = $scheme->invoice_count + 1;
-            $scheme->save();
+                //Increment the invoice count
+                $scheme->invoice_count = $scheme->invoice_count + 1;
+                $scheme->save();
 
-            return $invoice_no;
+                return $invoice_no;
+            });
         } elseif ($status == 'draft') {
             $ref_count = $this->setAndGetReferenceCount('draft', $business_id);
             $invoice_no = $this->generateReferenceNumber('draft', $ref_count, $business_id);
@@ -2680,6 +2687,15 @@ class TransactionUtil extends Util
         } else {
             return Str::random(5);
         }
+    }
+
+    public function reserveFinalInvoiceNumber($business_id, $location_id, $invoice_scheme_id = null)
+    {
+        if (DB::transactionLevel() !== 0) {
+            throw new \RuntimeException('An invoice number must be reserved before the sale transaction begins.');
+        }
+
+        return $this->getInvoiceNumber($business_id, 'final', $location_id, $invoice_scheme_id);
     }
 
     private function getInvoiceScheme($business_id, $location_id)

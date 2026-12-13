@@ -140,13 +140,14 @@
                     </div>
                     <div class="col-md-3">
                         <div class="form-group">
-                            <label>{{ __('ui.remaining_leave_days') }}</label>
-                            <input id="remaining_leave" name="remaining_leave" type="number" min="0" step="1" class="form-control" value="{{ old('remaining_leave', config('hrm.default_annual_leave', 21)) }}" />
+                            <label for="remaining_leave">{{ __('ui.remaining_leave_days') }}</label>
+                            <x-help-tooltip :label="__('ui.remaining_leave_days')" :message="__('ui.if_remaining_leave_is_left_empty_it_will_be_initialized_to_the_total_entitlement')" />
+                            <input id="remaining_leave" name="remaining_leave" type="number" min="0" step="1" class="form-control" aria-describedby="remaining_help" value="{{ old('remaining_leave', config('hrm.default_annual_leave', 21)) }}" />
+                            <small id="remaining_help" class="form-text text-danger" role="status" aria-live="polite"></small>
                         </div>
                     </div>
                 </div>
 
-                <p id="remaining_help" class="help-block text-muted">{{ __('ui.if_remaining_leave_is_left_empty_it_will_be_initialized_to_the_total_entitlement') }}</p>
             </div>
             <div class="box-footer text-right">
                 <button type="submit" class="btn btn-primary"><i class="fa fa-save"></i> {{ __('ui.save_employee') }}</button>
@@ -198,19 +199,10 @@
             }
         }
 
-        // Helper: show brief message under remaining_help
-        function showRemainingMessage(msg, isError){
+        function showRemainingMessage(msg){
             var help = document.getElementById('remaining_help');
             if (!help) return;
             help.textContent = msg;
-            help.classList.toggle('text-danger', !!isError);
-            help.classList.toggle('text-muted', !isError);
-            setTimeout(function(){
-                // restore default help text
-                help.textContent = "{{ __('ui.if_remaining_leave_is_left_empty_it_will_be_initialized_to_the_total_entitlement') }}";
-                help.classList.remove('text-danger');
-                help.classList.add('text-muted');
-            }, 3000);
         }
 
         function enforceLeaveBounds(){
@@ -221,8 +213,9 @@
             var rem = parseInt(remEl.value, 10);
             if (isNaN(total)) total = 0;
             if (isNaN(rem)) rem = 0;
-            if (rem < 0) { remEl.value = 0; showRemainingMessage("{{ __('ui.remaining_cannot_be_negative') }}", true); }
-            if (rem > total) { remEl.value = total; showRemainingMessage("{{ __('ui.remaining_cannot_exceed_total_adjusted_to_total') }}", true); }
+            if (rem < 0) { remEl.value = 0; showRemainingMessage("{{ __('ui.remaining_cannot_be_negative') }}"); return; }
+            if (rem > total) { remEl.value = total; showRemainingMessage("{{ __('ui.remaining_cannot_exceed_total_adjusted_to_total') }}"); return; }
+            showRemainingMessage('');
         }
 
         // Attach listeners

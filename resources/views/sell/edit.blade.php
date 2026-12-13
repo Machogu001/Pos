@@ -197,6 +197,7 @@
 					</div>
 				</div>
 				@endif
+				@if($transaction->type == 'sales_order')
 				@can('edit_invoice_number')
 				<div class="col-sm-3">
 					<div class="form-group">
@@ -205,6 +206,7 @@
 					</div>
 				</div>
 				@endcan
+				@endif
 				@php
 			        $custom_field_1_label = !empty($custom_labels['sell']['custom_field_1']) ? $custom_labels['sell']['custom_field_1'] : '';
 
