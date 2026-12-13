@@ -3532,6 +3532,10 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $table = new \Yajra\DataTables\CollectionDataTable($rows);
         \Yajra\DataTables\Facades\DataTables::shouldReceive('of')->once()->andReturnUsing(function ($query) use ($table) {
             $this->assertStringContainsString('"transactions"."payment_status" != ?', $query->toSql());
+            $this->assertStringContainsString('"transactions"."status" = ?', $query->toSql());
+            $this->assertStringContainsString('"transactions"."is_suspend" = ?', $query->toSql());
+            $this->assertContains('final', $query->getBindings());
+            $this->assertContains(false, $query->getBindings());
             $this->assertContains('paid', $query->getBindings());
 
             return $table;
