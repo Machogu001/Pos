@@ -1,6 +1,95 @@
 codeunit 50610 "BreMac POS Guard Tests"
 {
     Subtype = Test;
+    EventSubscriberInstance = Manual;
+
+    var
+        RejectedPriceItem: Code[20];
+
+    [Test]
+    [TransactionModel(TransactionModel::AutoCommit)]
+    procedure PriceValidationRollsBackDraftAndReturnsTheItemWithoutAHold()
+    var
+        InvoiceLine: Record "Sales Invoice Line";
+        Invoice: Record "Sales Invoice Header";
+        Customer: Record Customer;
+        Guard: Record "BreMac POS Sale Guard";
+        Draft: Record "Sales Header";
+        Subscriber: Codeunit "BreMac POS Guard Tests";
+        Integration: Codeunit "BreMac POS Sales Integration";
+        DateCheck: Codeunit "Gen. Jnl.-Check Line";
+        Payload: JsonObject;
+        Line: JsonObject;
+        Lines: JsonArray;
+        Result: JsonObject;
+        Token: JsonToken;
+        PostingKey: Code[50];
+        ExternalNumber: Code[35];
+        SaleJson: Text;
+    begin
+        InvoiceLine.SetRange(Type, InvoiceLine.Type::Item);
+        InvoiceLine.SetFilter("No.", '<>%1', '');
+        InvoiceLine.SetFilter("Location Code", '<>%1', '');
+        InvoiceLine.SetFilter("Shortcut Dimension 1 Code", '<>%1', '');
+        if not InvoiceLine.FindFirst() then
+            Error('This sandbox test requires a posted item invoice with a location and branch dimension.');
+        Invoice.Get(InvoiceLine."Document No.");
+        Invoice.TestField("Salesperson Code");
+        Customer.Get(Invoice."Sell-to Customer No.");
+        Customer.TestField("Global Dimension 1 Code");
+        if DateCheck.DateNotAllowed(WorkDate()) then
+            Error('The sandbox test work date must be an allowed posting date.');
+        PostingKey := UniqueValue();
+        ExternalNumber := UniqueValue();
+        Line.Add('lineObjectNumber', InvoiceLine."No.");
+        Line.Add('unitOfMeasureCode', InvoiceLine."Unit of Measure Code");
+        Line.Add('quantity', 1);
+        Line.Add('unitPrice', InvoiceLine."Unit Price");
+        Lines.Add(Line);
+        Payload.Add('postingKey', PostingKey);
+        Payload.Add('externalDocumentNumber', ExternalNumber);
+        Payload.Add('customerNumber', Customer."No.");
+        Payload.Add('salespersonCode', Invoice."Salesperson Code");
+        Payload.Add('locationCode', InvoiceLine."Location Code");
+        Payload.Add('postingDate', Format(WorkDate(), 0, 9));
+        Payload.Add('usePosLocation', true);
+        Payload.Add('lines', Lines);
+        Payload.WriteTo(SaleJson);
+        Subscriber.SetRejectedPriceItem(InvoiceLine."No.");
+        BindSubscription(Subscriber);
+        Commit();
+        Result.ReadFrom(Integration.PostSaleV7(SaleJson));
+        UnbindSubscription(Subscriber);
+        Result.Get('rejectedBeforePosting', Token);
+        if not Token.AsValue().AsBoolean() then
+            Error('The price error was not confirmed before posting.');
+        Result.Get('itemNumber', Token);
+        if Token.AsValue().AsText() <> InvoiceLine."No." then
+            Error('The price error returned the wrong item.');
+        Result.Get('errorCode', Token);
+        if Token.AsValue().AsText() <> 'price_below_cost' then
+            Error('The price error returned the wrong rejection code.');
+        if Guard.Get(PostingKey) then
+            Error('The rejected price must not leave a posting guard.');
+        Draft.SetRange("External Document No.", ExternalNumber);
+        if not Draft.IsEmpty() then
+            Error('Price validation must roll back the draft.');
+        Invoice.SetRange("External Document No.", ExternalNumber);
+        if not Invoice.IsEmpty() then
+            Error('Price validation must never post an invoice.');
+    end;
+
+    procedure SetRejectedPriceItem(ItemNumber: Code[20])
+    begin
+        RejectedPriceItem := ItemNumber;
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"Sales Line", 'OnBeforeValidateEvent', 'Unit Price', false, false)]
+    local procedure RejectTestPrice(var Rec: Record "Sales Line"; var xRec: Record "Sales Line"; CurrFieldNo: Integer)
+    begin
+        if (RejectedPriceItem <> '') and (Rec."No." = RejectedPriceItem) then
+            Error('You cannot sell below the unit cost. The Last Buying Price is 19.1361.');
+    end;
 
     [Test]
     procedure DifferentPostingKeysMayShareExternalNumber()

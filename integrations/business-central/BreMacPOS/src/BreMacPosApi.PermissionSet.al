@@ -37,5 +37,6 @@ permissionset 50600 "BreMac POS API"
         page "BreMac POS Invoice Ledger" = X,
         page "BreMac POS Salespeople" = X,
         codeunit "BreMac POS Integration" = X,
+        codeunit "BreMac POS Sale Preparation" = X,
         codeunit "BreMac POS Sales Integration" = X;
 }

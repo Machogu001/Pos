@@ -22,6 +22,10 @@ codeunit 50603 "BreMac POS Sales Integration"
         tabledata "Sales Shipment Header" = R,
         tabledata "Salesperson/Purchaser" = R;
 
+    var
+        PriceValidationItemNumber: Code[20];
+        PriceValidationItemDescription: Text;
+
     procedure PostSaleV7(SaleJson: Text): Text
     var
         LegacyGuard: Record "BreMac POS Post Guard";
@@ -30,6 +34,8 @@ codeunit 50603 "BreMac POS Sales Integration"
         Invoice: Record "Sales Invoice Header";
         CryptographyManagement: Codeunit "Cryptography Management";
         GenJnlCheckLine: Codeunit "Gen. Jnl.-Check Line";
+        Preparation: Codeunit "BreMac POS Sale Preparation";
+        SalesHeader: Record "Sales Header";
         Payload: JsonObject;
         Response: JsonObject;
         HashAlgorithm: Option MD5,SHA1,SHA256,SHA384,SHA512;
@@ -42,6 +48,9 @@ codeunit 50603 "BreMac POS Sales Integration"
         PayloadHash: Text[64];
         DraftNo: Code[20];
         ResponseJson: Text;
+        PreparationError: Text;
+        PriceItemNumber: Code[20];
+        PriceItemDescription: Text;
     begin
         Payload.ReadFrom(SaleJson);
         PostingKeyText := GetRequiredText(Payload, 'postingKey');
@@ -90,7 +99,33 @@ codeunit 50603 "BreMac POS Sales Integration"
         Guard.Insert(true);
         Commit();
 
-        ExecutePostSale(SaleJson, DraftNo, ResponseJson, GetOptionalBoolean(Payload, 'usePosLocation'), true);
+        Preparation.SetSale(SaleJson);
+        if not Preparation.Run() then begin
+            PreparationError := GetLastErrorText();
+            Preparation.GetPriceItem(PriceItemNumber, PriceItemDescription);
+            if (PriceItemNumber <> '') and
+               (StrPos(LowerCase(PreparationError), 'you cannot sell below the unit cost.') = 1)
+            then begin
+                Guard.LockTable();
+                Guard.Get(PostingKey);
+                Guard.TestField(Completed, false);
+                Guard.TestField("Payload Hash", PayloadHash);
+                Guard.Delete(true);
+                Response.Add('success', true);
+                Response.Add('rejectedBeforePosting', true);
+                Response.Add('postingKey', PostingKey);
+                Response.Add('errorCode', 'price_below_cost');
+                Response.Add('itemNumber', PriceItemNumber);
+                Response.Add('itemDescription', PriceItemDescription);
+                Response.Add('message', PreparationError);
+                Response.WriteTo(ResponseJson);
+                exit(ResponseJson);
+            end;
+            Error('%1', PreparationError);
+        end;
+        DraftNo := Preparation.GetDraftNo();
+        SalesHeader.Get(SalesHeader."Document Type"::Order, DraftNo);
+        PostPreparedSale(SalesHeader, DraftNo, ResponseJson, GetOptionalBoolean(Payload, 'allocateItemTracking'), true);
         Response.ReadFrom(ResponseJson);
         FindPostedInvoiceById(GetRequiredText(Response, 'id'), Invoice);
         Invoice.TestField("External Document No.", ExternalNumber);
@@ -737,11 +772,39 @@ codeunit 50603 "BreMac POS Sales Integration"
 
     local procedure ExecutePostSale(SaleJson: Text; var DraftNo: Code[20]; var ResponseJson: Text; UsePosLocation: Boolean; GuardedSale: Boolean)
     var
+        SalesHeader: Record "Sales Header";
+        Payload: JsonObject;
+    begin
+        PrepareSale(SaleJson, DraftNo, ResponseJson, UsePosLocation, GuardedSale, SalesHeader);
+        if ResponseJson <> '' then
+            exit;
+        Payload.ReadFrom(SaleJson);
+        PostPreparedSale(SalesHeader, DraftNo, ResponseJson, GetOptionalBoolean(Payload, 'allocateItemTracking'), GuardedSale);
+    end;
+
+    [CommitBehavior(CommitBehavior::Error)]
+    procedure PrepareGuardedSale(SaleJson: Text; var DraftNo: Code[20])
+    var
+        SalesHeader: Record "Sales Header";
+        Payload: JsonObject;
+        ResponseJson: Text;
+    begin
+        Payload.ReadFrom(SaleJson);
+        PrepareSale(SaleJson, DraftNo, ResponseJson, GetOptionalBoolean(Payload, 'usePosLocation'), true, SalesHeader);
+    end;
+
+    procedure GetPriceValidationItem(var ItemNumber: Code[20]; var ItemDescription: Text)
+    begin
+        ItemNumber := PriceValidationItemNumber;
+        ItemDescription := PriceValidationItemDescription;
+    end;
+
+    local procedure PrepareSale(SaleJson: Text; var DraftNo: Code[20]; var ResponseJson: Text; UsePosLocation: Boolean; GuardedSale: Boolean; var SalesHeader: Record "Sales Header")
+    var
         Customer: Record Customer;
         Currency: Record Currency;
         Location: Record Location;
         SalesSetup: Record "Sales & Receivables Setup";
-        SalesHeader: Record "Sales Header";
         SalesInvoiceHeader: Record "Sales Invoice Header";
         Salesperson: Record "Salesperson/Purchaser";
         Lines: JsonArray;
@@ -749,7 +812,6 @@ codeunit 50603 "BreMac POS Sales Integration"
         CustomerNumber: Code[20];
         ExternalDocumentNumber: Code[35];
         LocationCode: Code[10];
-        AllocateTracking: Boolean;
         ValidateVat: Boolean;
         BranchCode: Text;
         BranchDimension: Code[20];
@@ -758,13 +820,14 @@ codeunit 50603 "BreMac POS Sales Integration"
         SalespersonCode: Code[20];
         DocumentTotal: Decimal;
     begin
+        Clear(PriceValidationItemNumber);
+        Clear(PriceValidationItemDescription);
         Payload.ReadFrom(SaleJson);
         ExternalDocumentNumber := CopyStr(GetRequiredText(Payload, 'externalDocumentNumber'), 1, MaxStrLen(ExternalDocumentNumber));
         CustomerNumber := CopyStr(GetRequiredText(Payload, 'customerNumber'), 1, MaxStrLen(CustomerNumber));
         SalespersonCode := CopyStr(GetRequiredText(Payload, 'salespersonCode'), 1, MaxStrLen(SalespersonCode));
         LocationCode := CopyStr(GetRequiredText(Payload, 'locationCode'), 1, MaxStrLen(LocationCode));
         PostingDate := GetRequiredDate(Payload, 'postingDate');
-        AllocateTracking := GetOptionalBoolean(Payload, 'allocateItemTracking');
         ValidateVat := GetOptionalBoolean(Payload, 'validateVat');
         PosUserName := GetOptionalText(Payload, 'posUserName');
         Lines := GetRequiredArray(Payload, 'lines');
@@ -846,6 +909,16 @@ codeunit 50603 "BreMac POS Sales Integration"
         SalesHeader."Location Code" := LocationCode;
         SalesHeader.Modify(false);
         SalesHeader.TestField("Location Code", LocationCode);
+    end;
+
+    local procedure PostPreparedSale(SalesHeader: Record "Sales Header"; var DraftNo: Code[20]; var ResponseJson: Text; AllocateTracking: Boolean; GuardedSale: Boolean)
+    var
+        SalesInvoiceHeader: Record "Sales Invoice Header";
+        ExternalDocumentNumber: Code[35];
+        CustomerNumber: Code[20];
+    begin
+        ExternalDocumentNumber := SalesHeader."External Document No.";
+        CustomerNumber := SalesHeader."Sell-to Customer No.";
         if AllocateTracking then
             AllocateItemTracking(SalesHeader);
         EnsurePostingNumbersAvailable(SalesHeader);
@@ -946,6 +1019,8 @@ codeunit 50603 "BreMac POS Sales Integration"
             if BranchDimension <> '' then
                 SalesLine.ValidateShortcutDimCode(1, BranchDimension);
             SalesLine.Validate(Quantity, Quantity);
+            PriceValidationItemNumber := ItemNumber;
+            PriceValidationItemDescription := Item.Description;
             SalesLine.Validate("Unit Price", UnitPrice);
             if DiscountPercent <> 0 then
                 SalesLine.Validate("Line Discount %", DiscountPercent)
@@ -958,6 +1033,8 @@ codeunit 50603 "BreMac POS Sales Integration"
                     LineRecRef.SetTable(SalesLine);
             end;
             SalesLine.Modify(true);
+            Clear(PriceValidationItemNumber);
+            Clear(PriceValidationItemDescription);
         end;
     end;
 
