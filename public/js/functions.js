@@ -422,7 +422,9 @@ function __print_bc_invoice(bc_invoice_url) {
         : null;
     var clear_progress = function() {
         if (progress_toast && typeof toastr !== 'undefined') {
-            toastr.clear(progress_toast, { force: true });
+            //The print dialog can block animations, so hide the toast before opening it.
+            progress_toast.stop(true, true).hide();
+            toastr.remove(progress_toast);
         }
     };
     $.ajax({
