@@ -668,6 +668,28 @@ function __disable_submit_button(element) {
     }
 }
 
-function __current_datetime() {
-    return moment().format(moment_date_format + ' ' + moment_time_format);
+function __current_datetime(timestamp) {
+    return moment(timestamp).format(moment_date_format + ' ' + moment_time_format);
 }
+
+$(function () {
+    var clocks = $('span.curr_datetime[data-server-timestamp]');
+    if (!clocks.length) return;
+
+    var serverTime = Number(clocks.first().attr('data-server-timestamp'));
+    if (!Number.isFinite(serverTime) || serverTime <= 0) {
+        console.error('Unable to start the POS clock: invalid server time.');
+        return;
+    }
+
+    var clientStart = Date.now();
+    function updateClock() {
+        clocks.text(__current_datetime(serverTime + Date.now() - clientStart));
+    }
+
+    updateClock();
+    setInterval(updateClock, 1000);
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) updateClock();
+    });
+});
