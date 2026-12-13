@@ -137,6 +137,104 @@ async function setupManualChangeApproval(browser, retainExcess = false) {
     return page;
 }
 
+test('POS navigation confirms recovery limitations while browser unload remains protected', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await setup(browser, {
+            inside: '<div id="pos_sale_recovery" data-key="recovery-test" data-error="Recovery failed" ' +
+                'data-leave-confirm="Items are recoverable in this tab, not a saved draft. Payment details are not restored." ' +
+                'data-leave-unsaved-confirm="Items could not be saved. Leaving may lose the sale."></div>',
+            outside: '<a id="leave-pos" href="/other">Leave</a>' +
+                '<a id="open-new-tab" href="/other" target="_blank">Open</a>' +
+                '<a id="page-anchor" href="#details">Details</a>',
+        });
+        await page.evaluate(() => {
+            LANG.sure = 'Browser warning';
+            toastr.info = () => {};
+            window.messages = [];
+            window.confirmLeave = false;
+            window.confirmAction = message => {
+                messages.push(message);
+                return Promise.resolve(confirmLeave);
+            };
+        });
+        await page.addScriptTag({ path: path.join(publicJs, 'pos-sale-recovery.js') });
+        await page.waitForFunction(() => window.posSaleRecovery);
+
+        assert.deepEqual(await page.evaluate(() => {
+            const results = [];
+            document.addEventListener('click', event => {
+                if (event.target.id === 'open-new-tab' || event.target.id === 'page-anchor') {
+                    results.push(event.defaultPrevented);
+                    event.preventDefault();
+                }
+            });
+            document.getElementById('open-new-tab').click();
+            document.getElementById('page-anchor').click();
+            return results;
+        }), [false, false]);
+        assert.equal(await page.evaluate(() => messages.length), 0);
+
+        assert.equal(await page.evaluate(() => {
+            const config = document.getElementById('pos_sale_recovery');
+            const message = config.getAttribute('data-leave-confirm');
+            config.removeAttribute('data-leave-confirm');
+            let prevented;
+            document.addEventListener('click', event => {
+                if (event.target.id === 'leave-pos') {
+                    prevented = event.defaultPrevented;
+                    event.preventDefault();
+                }
+            }, { once: true });
+            document.getElementById('leave-pos').click();
+            config.setAttribute('data-leave-confirm', message);
+            return prevented;
+        }), false);
+
+        await page.click('#leave-pos');
+        await page.waitForFunction(() => messages.length === 1);
+        assert.match(await page.evaluate(() => messages[0]), /not a saved draft/);
+        assert.equal(await page.evaluate(() => window.location.pathname), '/');
+        assert.equal(await page.evaluate(() => window.onbeforeunload()), 'Browser warning');
+        assert.ok(await page.evaluate(() => sessionStorage.getItem('recovery-test')));
+
+        await page.evaluate(() => { window.confirmLeave = true; });
+        let nativeDialogs = 0;
+        page.on('dialog', async dialog => { nativeDialogs++; await dialog.dismiss(); });
+        await Promise.all([page.waitForNavigation(), page.click('#leave-pos')]);
+        assert.equal(new URL(page.url()).pathname, '/other');
+        assert.equal(nativeDialogs, 0);
+        assert.ok(await page.evaluate(() => sessionStorage.getItem('recovery-test')));
+    } finally {
+        await browser.close();
+    }
+});
+
+test('POS navigation warns when recovery storage is unavailable', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await setup(browser, {
+            inside: '<div id="pos_sale_recovery" data-key="recovery-test" data-error="Recovery failed" ' +
+                'data-leave-confirm="Saved" data-leave-unsaved-confirm="Items could not be saved. Leaving may lose the sale."></div>',
+            outside: '<a id="leave-pos" href="/other">Leave</a>',
+        });
+        await page.addScriptTag({ path: path.join(publicJs, 'pos-sale-recovery.js') });
+        await page.waitForFunction(() => window.posSaleRecovery);
+        await page.evaluate(() => {
+            Storage.prototype.setItem = function() { throw new Error('Storage unavailable'); };
+            window.messages = [];
+            window.confirmAction = message => { messages.push(message); return Promise.resolve(false); };
+        });
+        await page.click('#leave-pos');
+        await page.waitForFunction(() => messages.length === 1);
+        assert.match(await page.evaluate(() => messages[0]), /could not be saved/);
+        assert.equal(await page.evaluate(() => window.location.pathname), '/');
+        assert.deepEqual(await page.evaluate(() => toasts), ['Recovery failed']);
+    } finally {
+        await browser.close();
+    }
+});
+
 test('location changes select location defaults and BC customer routing keeps the chosen customer', async () => {
     const defaults = {
         1: { customer: { id: 11, name: 'Branch A customer', shipping_address: 'A', pay_term_number: 3, pay_term_type: 'days', bc_location_code: 'A' }, unavailable: false },

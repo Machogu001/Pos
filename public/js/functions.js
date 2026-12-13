@@ -1,5 +1,26 @@
 //This file contains all functions used in the app.
 
+(function($) {
+    if (!$ || !$.fn.iCheck) return;
+
+    var initializeICheck = $.fn.iCheck;
+    $.fn.iCheck = function(options) {
+        var result = initializeICheck.apply(this, arguments);
+        if (typeof options === 'string') return result;
+
+        this.filter('input[type="checkbox"], input[type="radio"]')
+            .add(this.find('input[type="checkbox"], input[type="radio"]'))
+            .each(function() {
+                var input = $(this);
+                if (!input.data('iCheck')) return;
+                // iCheck cancels touchend on desktop user agents, suppressing the tap's click.
+                input.parent().children('.iCheck-helper').off('touchend.i');
+                $(this.labels).off('touchend.i');
+            });
+        return result;
+    };
+})(window.jQuery);
+
 function __calculate_amount(calculation_type, calculation_amount, amount) {
     var calculation_amount = parseFloat(calculation_amount);
     calculation_amount = isNaN(calculation_amount) ? 0 : calculation_amount;

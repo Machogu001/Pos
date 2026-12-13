@@ -53,7 +53,7 @@
 
                 @if (!Gate::check('disable_quotation') || auth()->user()->can('superadmin') || auth()->user()->can('admin'))
                     <button type="button"
-                        class="tw-font-bold tw-text-gray-700 tw-cursor-pointer tw-text-xs md:tw-text-sm tw-flex tw-flex-col tw-items-center tw-justify-center tw-gap-1 @if ($is_mobile) col-xs-6 @endif"
+                        class="tw-font-bold tw-text-gray-700 tw-cursor-pointer tw-text-xs md:tw-text-sm tw-flex tw-flex-col tw-items-center tw-justify-center tw-gap-1 @if (!empty($pos_settings['disable_quotation'])) hide @endif @if ($is_mobile) col-xs-6 @endif"
                         id="pos-quotation" @if (!empty($only_payment)) disabled @endif><i
                             class="fas fa-edit tw-text-[#E7A500]"></i> @lang('lang_v1.quotation')</button>
                 @endif

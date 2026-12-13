@@ -2280,6 +2280,10 @@ $(document).ready(function() {
 
     //Confirmation before page load.
     window.onbeforeunload = function() {
+        if (window.posSaleRecovery && typeof window.posSaleRecovery.consumeLeaveApproval === 'function'
+            && window.posSaleRecovery.consumeLeaveApproval()) {
+            return;
+        }
         if($('form#edit_pos_sell_form').length == 0){
             if($('table#pos_table tbody tr').length > 0) {
                 return LANG.sure;

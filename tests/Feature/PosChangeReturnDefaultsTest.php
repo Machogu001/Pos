@@ -158,6 +158,56 @@ class PosChangeReturnDefaultsTest extends TestCase
         }
     }
 
+    public function test_pos_quotation_setting_is_saved_and_controls_the_pos_button(): void
+    {
+        $defaults = app(\App\Utils\BusinessUtil::class)->defaultPosSettings();
+        $legacySettings = $defaults;
+        unset($legacySettings['disable_quotation']);
+        $template = strstr(file_get_contents(resource_path('views/sale_pos/partials/pos_form_actions.blade.php')), '<script>', true);
+
+        foreach ([
+            [$legacySettings, false],
+            [array_merge($defaults, ['disable_quotation' => 1]), true],
+            [array_merge($defaults, ['disable_quotation' => 0]), false],
+        ] as [$settings, $disabled]) {
+            $settingsHtml = view('business.partials.settings_pos', [
+                'pos_settings' => $settings, 'shortcuts' => [],
+            ])->render();
+            $settingsDocument = new \DOMDocument;
+            @$settingsDocument->loadHTML('<?xml encoding="UTF-8">'.$settingsHtml);
+            $settingsXPath = new \DOMXPath($settingsDocument);
+            $checkbox = $settingsXPath->query('//input[@type="checkbox" and @name="pos_settings[disable_quotation]"]')->item(0);
+            $this->assertNotNull($checkbox);
+            $this->assertSame($disabled, $checkbox->hasAttribute('checked'));
+
+            $html = \Illuminate\Support\Facades\Blade::render($template, [
+                'pos_settings' => $settings, 'payment_types' => ['cash' => 'Cash'],
+            ], true);
+            $document = new \DOMDocument;
+            @$document->loadHTML('<?xml encoding="UTF-8">'.$html);
+            $xpath = new \DOMXPath($document);
+            $button = $xpath->query('//button[@id="pos-quotation"]')->item(0);
+            $this->assertNotNull($button);
+            $this->assertSame($disabled, in_array('hide', preg_split('/\s+/', trim($button->getAttribute('class')))));
+        }
+
+        foreach ([['disable_quotation' => 1], []] as $submittedSettings) {
+            $this->from('http://localhost/business-settings')->post('http://localhost/test-change-defaults', [
+                'on_product_expiry' => 'stop_selling', 'stop_selling_before' => 0, 'fy_start_month' => 1,
+                'custom_labels' => [], 'pos_settings' => $submittedSettings,
+            ])->assertRedirect();
+            $this->assertSame(1, session('status.success'), json_encode(session('status')));
+            $saved = json_decode($this->business->fresh()->pos_settings, true);
+            $this->assertSame($submittedSettings['disable_quotation'] ?? 0, $saved['disable_quotation']);
+        }
+
+        auth()->user()->givePermissionTo(Permission::findOrCreate('disable_quotation'));
+        $html = \Illuminate\Support\Facades\Blade::render($template, [
+            'pos_settings' => $defaults, 'payment_types' => ['cash' => 'Cash'],
+        ], true);
+        $this->assertStringNotContainsString('id="pos-quotation"', $html);
+    }
+
     public function test_invalid_methods_and_closed_deleted_or_other_business_accounts_are_rejected(): void
     {
         foreach (['advance', 'invalid-method'] as $method) {
