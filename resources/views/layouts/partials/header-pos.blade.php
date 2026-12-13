@@ -188,7 +188,7 @@
                 </div>
                 <div
                     class="tw-hidden md:tw-block tw-bg-[#646EE4] hover:tw-bg-[#414aac] tw-py-1.5 tw-px-2 tw-rounded-md">
-                     &nbsp; <span
+                     &nbsp; <span data-server-timestamp="{{ (int) floor(microtime(true) * 1000) }}"
                         class="curr_datetime text-white tw-font-semibold">{{ @format_datetime('now') }}</span>
                     <x-help-popover :label="__('stocktake.keyboard_shortcuts')">@include('sale_pos.partials.keyboard_shortcuts_details')</x-help-popover>
                 </div>
