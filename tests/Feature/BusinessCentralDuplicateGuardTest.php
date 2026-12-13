@@ -1196,6 +1196,79 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         ]);
     }
 
+    public function test_confirmed_price_rejection_shows_the_item_and_allows_correction(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        AdminSetting::first()->update(['business_central_require_sale_sync' => true]);
+        $product = \App\Product::findOrFail($input['products'][0]['product_id']);
+        $attempts = [];
+        Http::fake(['*' => function ($request) use (&$attempts) {
+            $xml = new \DOMDocument();
+            $xml->loadXML($request->body());
+            $payload = json_decode($xml->getElementsByTagName('saleJson')->item(0)->textContent, true);
+            $attempts[] = $payload;
+            $result = count($attempts) === 1
+                ? ['success' => true, 'rejectedBeforePosting' => true, 'postingKey' => $payload['postingKey'],
+                    'errorCode' => 'price_below_cost', 'itemNumber' => $payload['lines'][0]['lineObjectNumber'],
+                    'message' => 'You cannot sell below the unit cost. The Last Buying Price is 19.1361.']
+                : ['success' => true, 'id' => 'posted-id', 'number' => 'BC-TEST'];
+
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<PostSaleV7_Result><return_value>'.json_encode($result).'</return_value></PostSaleV7_Result>'
+                .'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
+        }]);
+
+        $response = $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => false])
+            ->assertJsonPath('business_central_notice', 'Sale was not saved in POS.');
+        $this->assertSame('Item '.$attempts[0]['lines'][0]['lineObjectNumber'].' ('.$product->name
+            .'): You cannot sell below the unit cost. The Last Buying Price is 19.1361. Correct the selling price and try again.',
+            $response->json('msg'));
+        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'GUARD-CHECKOUT']);
+        $this->assertDatabaseCount('bc_sale_submission_guards', 0);
+
+        $input['products'][0]['unit_price'] = 20;
+        $input['products'][0]['unit_price_inc_tax'] = 20;
+        $input['final_total'] = 20;
+        $input['payment'][0]['amount'] = '20';
+        $input['payment'][0]['cash_tendered'] = '20';
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $this->assertCount(2, $attempts);
+        $this->assertSame($attempts[0]['postingKey'], $attempts[1]['postingKey']);
+        $this->assertEquals(20, $attempts[1]['lines'][0]['unitPrice']);
+    }
+
+    public function test_price_fault_without_verified_pre_post_rejection_remains_held(): void
+    {
+        $makeSale = $this->saleFactory();
+        $result = null;
+        Http::fake(['*' => function () use (&$result) {
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .$result.'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
+        }]);
+        foreach (['fault', 'unknown-item'] as $case) {
+            $sale = $makeSale('PRICE-'.$case);
+            $key = BusinessCentralSaleSubmission::existingSaleKey($sale->business_id, $sale->id);
+            $result = $case === 'fault'
+                ? '<soap:Fault><faultcode>soap:Server</faultcode><faultstring>You cannot sell below the unit cost. The Last Buying Price is 19.1361.</faultstring></soap:Fault>'
+                : '<PostSaleV7_Result><return_value>'.json_encode([
+                    'success' => true, 'rejectedBeforePosting' => true, 'postingKey' => $key,
+                    'errorCode' => 'price_below_cost', 'itemNumber' => 'UNKNOWN-ITEM',
+                    'message' => 'You cannot sell below the unit cost.',
+                ]).'</return_value></PostSaleV7_Result>';
+            try {
+                app(BusinessCentralSyncService::class)->syncSale($sale);
+                $this->fail('An unverified price failure must remain held.');
+            } catch (BusinessCentralSaleReconciliationRequired $error) {
+                $this->assertStringContainsString('reconciliation', $error->getMessage());
+            }
+            $this->assertDatabaseHas('business_central_mappings', [
+                'entity_type' => 'sale', 'local_id' => $sale->id, 'status' => 'held',
+            ]);
+        }
+    }
+
     public function test_saved_sale_can_retry_after_confirmed_pre_post_date_rejection(): void
     {
         $sale = ($this->saleFactory())('GUARD-SAVED-REJECTION');

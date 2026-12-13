@@ -782,16 +782,32 @@ class BusinessCentralSyncService
                         ? $client->verifyPostedSale($salePayload, $branchRouting)
                         : $client->postSale($salePayload, $branchRouting, $guarded);
                     if ($guarded && array_key_exists('rejectedBeforePosting', $posted)) {
+                        $priceItemIndex = null;
+                        if (($posted['errorCode'] ?? null) === 'price_below_cost' && is_string($posted['itemNumber'] ?? null)) {
+                            foreach ($linePayloads as $index => $linePayload) {
+                                if ($linePayload['lineObjectNumber'] === $posted['itemNumber']) {
+                                    $priceItemIndex = $index;
+                                    break;
+                                }
+                            }
+                        }
                         if (! $recovering
+                            && ($posted['success'] ?? null) === true
                             && $posted['rejectedBeforePosting'] === true
                             && ($posted['postingKey'] ?? null) === $postingKey
-                            && ($posted['errorCode'] ?? null) === 'posting_date_not_allowed'
+                            && (($posted['errorCode'] ?? null) === 'posting_date_not_allowed' || $priceItemIndex !== null)
                             && is_string($posted['message'] ?? null)
                             && trim($posted['message']) !== ''
                             && empty($posted['id']) && empty($posted['number'])) {
                             $remoteStarted = false;
                             BusinessCentralSaleSubmission::current()?->markRemoteRejectedBeforePosting();
-                            throw new BusinessCentralResponseException($posted['message'], 'Business Central could not post guarded POS sale');
+                            $message = $posted['message'];
+                            if ($priceItemIndex !== null) {
+                                $productName = $transaction->sell_lines->values()->get($priceItemIndex)?->product?->name;
+                                $message = 'Item '.$posted['itemNumber'].($productName ? ' ('.$productName.')' : '')
+                                    .': '.$message.' Correct the selling price and try again.';
+                            }
+                            throw new BusinessCentralResponseException($message, 'Business Central could not post guarded POS sale');
                         }
                         throw new RuntimeException('Business Central returned an invalid pre-post rejection. Reconcile this sale before retrying.');
                     }

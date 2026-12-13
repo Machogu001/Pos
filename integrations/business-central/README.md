@@ -190,6 +190,8 @@ For guard regression checks, install the extension and the `BreMacPOS.Tests` app
 
 Version 1.16.0.0 permits different posting keys to share an external document number and exposes `ReleaseUnpostedSale` for administrator-verified unposted sales. The POS resolution workflow also requires its database migration and refreshed route/view caches. Only release after independently confirming that posting stopped and no invoice, shipment or payment exists; the BC operation cannot establish that an active posting session or payment is absent. Restrict the integration credentials, since callers with access to the codeunit can invoke the release operation directly. See [sale review guidance](../../docs/BUSINESS_CENTRAL.md) for the full workflow.
 
+Version 1.17.0.0 adds a rollback-capable draft preparation codeunit. Confirmed below-unit-cost line-price errors return the affected item and permit price correction without a hold; uncertain failures remain protected. Publish the updated extension and assign its updated permission set. The price regression test needs an initialized sandbox with a posted item invoice, location, branch dimension, active salesperson and allowed work date; it injects a validation error without posting an invoice.
+
 The integration account also needs standard API permissions to:
 
 - Read companies, locations, items, customers, vendors, purchase invoices, and posted sales invoices.
