@@ -494,6 +494,8 @@ class HomeController extends Controller
                     )
                     ->where('transactions.business_id', $business_id)
                     ->where('transactions.type', 'sell')
+                    ->where('transactions.status', 'final')
+                    ->where('transactions.is_suspend', false)
                     ->where('transactions.payment_status', '!=', 'paid')
                     ->whereNotNull('transactions.pay_term_number')
                     ->whereNotNull('transactions.pay_term_type')

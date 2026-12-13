@@ -318,6 +318,8 @@ When upgrading an installation that used `BUSINESS_CENTRAL_POS_BALANCE_SYNC`, th
 
 Dashboard **Invoice due** uses the synchronized BC remaining amount for managed Add Sale and POS invoices. An Add Sale with no verified BC balance remains fully due on the dashboard; standalone sales continue to use local payments.
 
+The **Sales Payment Due** list includes only finalized, non-suspended sales. Drafts and quotations are not invoice debts and do not appear in this list.
+
 This requires extension **1.5.1.0+**, the `posCustomerInvoiceLedgers` API, its ledger read permissions, and the invoice-payment snapshot migration. Settlements update only payment status and balance snapshots: no POS cash-register receipt, local payment line, or bank-account posting is invented. Existing local payment history is retained and is not authoritative for BC invoice settlement.
 
 ### Optional POS checkout fields
