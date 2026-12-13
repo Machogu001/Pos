@@ -2610,6 +2610,22 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $business->update(['pos_default_customer_id' => null]);
         $this->actingAs($owner)->withSession($session)->get('http://localhost/test-pos-default-create')
             ->assertOk()->assertViewHas('walk_in_customer', null);
+
+        $settings = app(\App\Utils\BusinessUtil::class)->defaultPosSettings();
+        foreach ([1 => true, 0 => false] as $disabled => $expected) {
+            $settings['disable_card'] = $disabled;
+            $business->update(['pos_settings' => json_encode($settings)]);
+            $response = $this->actingAs($owner)->withSession($session)
+                ->get('http://localhost/test-pos-default-create')->assertOk()
+                ->assertViewHas('pos_card_disabled', $expected);
+            $document = new \DOMDocument;
+            @$document->loadHTML('<?xml encoding="UTF-8">'.$response->getContent());
+            $xpath = new \DOMXPath($document);
+            $button = $xpath->query('//button[@data-pay_method="card"]')->item(0);
+            $this->assertNotNull($button);
+            $this->assertSame($expected, in_array('hide', preg_split('/\s+/', trim($button->getAttribute('class')))));
+            $this->assertSame(! $expected, $xpath->query('//select[contains(@class, "payment_types_dropdown") and not(@id="change_return_method")]/option[@value="card"]')->length > 0);
+        }
     }
 
     public function test_pos_offers_to_close_a_register_at_a_revoked_location(): void

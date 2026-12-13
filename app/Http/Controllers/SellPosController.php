@@ -367,6 +367,7 @@ class SellPosController extends Controller
         //Shortcuts
         $shortcuts = json_decode($business_details->keyboard_shortcuts, true);
         $pos_settings = empty($business_details->pos_settings) ? $this->businessUtil->defaultPosSettings() : json_decode($business_details->pos_settings, true);
+        $pos_card_disabled = !empty($pos_settings['disable_card']);
 
         $commsn_agnt_setting = $business_details->sales_cmsn_agnt;
         $commission_agent = [];
@@ -1267,7 +1268,6 @@ class SellPosController extends Controller
                     //transaction_sell_lines_purchase_lines table
                     $business_details = $this->businessUtil->getDetails($business_id);
                     $pos_settings = empty($business_details->pos_settings) ? $this->businessUtil->defaultPosSettings() : json_decode($business_details->pos_settings, true);
-                    $pos_card_disabled = !empty($pos_settings['disable_card']);
 
                     $business = ['id' => $business_id,
                         'accounting_method' => $request->session()->get('business.accounting_method'),
