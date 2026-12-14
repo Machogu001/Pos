@@ -2300,32 +2300,123 @@
     </div>
 
     <div class="modal fade" id="bcPaymentSettingsModal" tabindex="-1" aria-labelledby="bcPaymentSettingsTitle" aria-hidden="true">
-        <div class="modal-dialog">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title" id="bcPaymentSettingsTitle">
-                        BC Payment Settings
-                        <button type="button" class="btn btn-link btn-sm p-0 text-info help-tooltip-trigger no-print" data-toggle="tooltip" data-placement="auto top" data-container="#bcPaymentSettingsModal"
-                                title="Map each payment mode to an existing BC Payment Method Code with a balancing bank or G/L account. Publish extension 1.9.0.0 or later, then enable Automatically post and apply POS payments in section 1, Integration mode. Missing mappings stop payment posting with an error."
-                                aria-label="Help with BC payment setup"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
-                    </h5>
-                    <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+        <div class="modal-dialog modal-xl">
+            <div class="modal-content bc-payment-modal">
+                <div class="modal-header bc-modal-header">
+                    <div>
+                        <span class="bc-brand-icon" aria-hidden="true"><i class="fas fa-credit-card"></i></span>
+                        <div>
+                            <h5 class="modal-title" id="bcPaymentSettingsTitle">
+                                BC Payment Settings
+                                <button type="button" class="btn btn-link btn-sm p-0 text-info help-tooltip-trigger no-print" data-toggle="tooltip" data-placement="auto top" data-container="#bcPaymentSettingsModal"
+                                        title="Map each payment mode to an existing BC Payment Method Code with a balancing bank or G/L account. Publish extension 1.9.0.0 or later, then enable Automatically post and apply POS payments in section 1, Integration mode. Missing mappings stop payment posting with an error."
+                                        aria-label="Help with BC payment setup"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
+                            </h5>
+                            <small class="bc-header-subtitle">Configure payment methods and branch cashbooks</small>
+                        </div>
+                    </div>
+                    <button type="button" class="close text-white" data-dismiss="modal" aria-label="Close">
                         <span aria-hidden="true">&times;</span>
                     </button>
                 </div>
-                <div class="modal-body">
+                <div class="modal-body bc-payment-body">
+                    <div class="bc-payment-layout">
+                    <section class="bc-payment-panel" aria-labelledby="bc-payment-defaults-title">
+                        <div class="bc-payment-panel-heading">
+                            <div>
+                                <h6 id="bc-payment-defaults-title">Global payment methods</h6>
+                                <p>Default BC Payment Method Codes for POS payments.</p>
+                            </div>
+                            <span class="bc-payment-icon" aria-hidden="true"><i class="fas fa-wallet"></i></span>
+                        </div>
+                        @if(\Illuminate\Support\Facades\Schema::hasColumn('admin_settings', 'business_central_show_optional_payment_codes'))
+                        <input type="hidden" form="businessCentralSettingsForm" name="business_central_show_optional_payment_codes" value="0">
+                        <div class="bc-toggle-card bc-payment-toggle">
+                            <div class="bc-toggle-copy"><label for="bc_show_optional_payment_codes">Show Other and custom payment codes</label></div>
+                            <div class="bc-toggle-control">
+                                <input class="bc-toggle-input" type="checkbox" id="bc_show_optional_payment_codes" form="businessCentralSettingsForm"
+                                       name="business_central_show_optional_payment_codes" value="1"
+                                       {{ !empty($settings?->business_central_show_optional_payment_codes) ? 'checked' : '' }} onchange="toggleBcOptionalPaymentCodes()">
+                                <label class="bc-toggle-slider" for="bc_show_optional_payment_codes"><span class="sr-only">Toggle Other and custom payment code fields</span></label>
+                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                            </div>
+                        </div>
+                        <p class="bc-payment-hint">Only the fields are hidden; saved codes and payment posting are unchanged.</p>
+                        @endif
+                        <div class="bc-payment-fields">
                     @foreach ($businessCentralPaymentTypes as $paymentType => $paymentLabel)
                         @if ($paymentType !== 'mpesa')
-                            <label class="form-label mt-3" for="bc_payment_method_{{ $paymentType }}">{{ $paymentLabel }} Payment Method Code</label>
-                            <input id="bc_payment_method_{{ $paymentType }}" form="businessCentralSettingsForm" class="form-control" maxlength="10" name="business_central_payment_methods[{{ $paymentType }}]" value="{{ $settings?->business_central_payment_methods[$paymentType] ?? '' }}">
+                            <div data-bc-payment-mode="{{ $paymentType }}" {{ ($paymentType === 'other' || str_starts_with($paymentType, 'custom_pay_')) && empty($settings?->business_central_show_optional_payment_codes) ? 'hidden' : '' }}>
+                                <label class="form-label" for="bc_payment_method_{{ $paymentType }}">{{ $paymentLabel }} Payment Method Code</label>
+                                <input id="bc_payment_method_{{ $paymentType }}" form="businessCentralSettingsForm" class="form-control" maxlength="10" name="business_central_payment_methods[{{ $paymentType }}]" value="{{ $settings?->business_central_payment_methods[$paymentType] ?? '' }}">
+                            </div>
                         @endif
                     @endforeach
-                    <label class="form-label" for="bc_mpesa_payment_method">M-Pesa Payment Method Code</label>
-                    <input id="bc_mpesa_payment_method" form="businessCentralSettingsForm" class="form-control" maxlength="10" name="business_central_mpesa_payment_method" value="{{ $settings?->business_central_mpesa_payment_method ?? '' }}" placeholder="e.g. MPESA">
-                    <h6 class="mt-4">M-Pesa change</h6>
-                    <p class="small text-muted">Choose how to handle excess from a manual M-Pesa receipt.</p>
+                            <div>
+                                <label class="form-label" for="bc_mpesa_payment_method">M-Pesa Payment Method Code</label>
+                                <input id="bc_mpesa_payment_method" form="businessCentralSettingsForm" class="form-control" maxlength="10" name="business_central_mpesa_payment_method" value="{{ $settings?->business_central_mpesa_payment_method ?? '' }}" placeholder="e.g. MPESA">
+                            </div>
+                        </div>
+                    </section>
+                    <div class="bc-payment-side">
+                    @if(\Illuminate\Support\Facades\Schema::hasColumn('business_central_mappings', 'payment_review_required'))
+                        <section class="bc-payment-panel" aria-labelledby="bc-payment-branches-title">
+                        <div class="bc-payment-panel-heading">
+                            <div>
+                                <h6 id="bc-payment-branches-title">Branch cashbooks</h6>
+                                <p>Link branch payment codes to their BC bank or G/L accounts.</p>
+                            </div>
+                            <span class="bc-payment-icon" aria-hidden="true"><i class="fas fa-code-branch"></i></span>
+                        </div>
+                        <input type="hidden" form="businessCentralSettingsForm" name="business_central_branch_payment_revision" value="{{ $branchPaymentRevision }}">
+                        <input type="hidden" form="businessCentralSettingsForm" name="business_central_branch_payments_enabled" value="0">
+                        <div class="bc-toggle-card bc-payment-toggle">
+                            <div class="bc-toggle-copy"><label for="bc_branch_payments_enabled">Use branch payment codes</label></div>
+                            <div class="bc-toggle-control">
+                                <input class="bc-toggle-input" type="checkbox" id="bc_branch_payments_enabled" form="businessCentralSettingsForm"
+                                       name="business_central_branch_payments_enabled" value="1" @checked($settings?->business_central_branch_payments_enabled)>
+                                <label class="bc-toggle-slider" for="bc_branch_payments_enabled"><span class="sr-only">Toggle branch payment codes</span></label>
+                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                            </div>
+                        </div>
+                        <label class="form-label d-block mt-3" for="bc_branch_payment_missing">When a branch code is missing</label>
+                        <select id="bc_branch_payment_missing" form="businessCentralSettingsForm" class="form-control" name="business_central_branch_payment_missing">
+                            <option value="global" @selected(($settings?->business_central_branch_payment_missing ?? 'global') === 'global')>Use the global code</option>
+                            <option value="block" @selected(($settings?->business_central_branch_payment_missing ?? 'global') === 'block')>Stop posting and show an error</option>
+                        </select>
+                        <p class="bc-payment-hint">Existing payment plans retain their original codes. Older payments without a saved plan require administrator review.</p>
+                        @forelse(($schedulerLocations ?? collect())->where('business_id', $settings?->business_central_business_id) as $branch)
+                            @php($branchMapping = ($businessCentralLocationMappings ?? collect())->get($branch->id))
+                            @if($branchMapping?->enabled)
+                                <details class="bc-payment-branch">
+                                    <summary>{{ $branch->name }} ({{ $branchMapping->bc_location_code }})</summary>
+                                    <div class="bc-payment-fields">
+                                    @foreach ($businessCentralPaymentTypes as $branchType => $branchLabel)
+                                        <div data-bc-payment-mode="{{ $branchType }}" {{ ($branchType === 'other' || str_starts_with($branchType, 'custom_pay_')) && empty($settings?->business_central_show_optional_payment_codes) ? 'hidden' : '' }}>
+                                            <label class="form-label" for="bc_branch_{{ $branch->id }}_{{ $branchType }}">{{ $branchLabel }} Payment Method Code</label>
+                                            <input id="bc_branch_{{ $branch->id }}_{{ $branchType }}" form="businessCentralSettingsForm" class="form-control form-control-sm"
+                                                   maxlength="10" name="business_central_branch_payment_methods[{{ $branch->id }}][{{ $branchType }}]"
+                                                   value="{{ $branchMapping->payment_methods[$branchType] ?? '' }}">
+                                        </div>
+                                    @endforeach
+                                    </div>
+                                </details>
+                            @endif
+                        @empty
+                            <p class="small text-muted">Map POS branches to BC locations first.</p>
+                        @endforelse
+                        </section>
+                    @endif
+                    <section class="bc-payment-panel" aria-labelledby="bc-payment-change-title">
+                    <div class="bc-payment-panel-heading">
+                        <div>
+                            <h6 id="bc-payment-change-title">M-Pesa change</h6>
+                            <p>Choose how to handle excess from a manual M-Pesa receipt.</p>
+                        </div>
+                        <span class="bc-payment-icon" aria-hidden="true"><i class="fas fa-exchange-alt"></i></span>
+                    </div>
                     <input type="hidden" form="businessCentralSettingsForm" name="business_central_change_methods[mpesa][enabled]" value="0">
-                    <div class="bc-toggle-card mb-2">
+                    <div class="bc-toggle-card bc-payment-toggle">
                         <div class="bc-toggle-copy">
                             <label for="bc_change_enabled_mpesa">Post M-Pesa change in BC</label>
                             <button type="button" class="btn btn-link btn-sm p-0 text-info help-tooltip-trigger no-print" data-toggle="tooltip" data-placement="auto top" data-container="#bcPaymentSettingsModal"
@@ -2340,14 +2431,17 @@
                             <span class="bc-toggle-state" aria-hidden="true"></span>
                         </div>
                     </div>
-                    <p class="small text-muted mt-2">
+                    <p class="bc-payment-hint">
                         Payment posting rules
                         <button type="button" class="btn btn-link btn-sm p-0 text-info help-tooltip-trigger no-print" data-toggle="tooltip" data-placement="auto top" data-container="#bcPaymentSettingsModal"
                                 title="Cash posts net of change. Other non-cash modes must match the remaining payable amount. Advance uses existing customer funds in BC; Add Sale credit invoices are excluded. Turning automatic payment posting off keeps normal invoice sync, local POS payments and saved codes. Existing retries keep their original accounting."
                                 aria-label="Help with payment posting rules"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
                     </p>
+                    </section>
+                    </div>
+                    </div>
                 </div>
-                <div class="modal-footer">
+                <div class="modal-footer bc-modal-footer">
                     <button type="button" class="btn btn-secondary" data-dismiss="modal">Close</button>
                     <button type="submit" form="businessCentralSettingsForm" class="btn btn-primary">
                         <span class="btn-text">Save settings</span>
@@ -3368,6 +3462,98 @@
             flex: 0 0 auto;
             box-shadow: 0 -8px 22px rgba(15, 23, 42, .04);
         }
+        /* BC payment settings */
+        #bcPaymentSettingsModal .modal-dialog {
+            width: calc(100% - 2rem);
+            max-width: 1200px;
+            margin: 1.75rem auto;
+        }
+        .bc-payment-modal {
+            border: 0;
+            border-radius: 16px;
+            display: flex;
+            flex-direction: column;
+            max-height: calc(100vh - 3.5rem);
+            overflow: hidden;
+            box-shadow: 0 28px 70px rgba(15, 23, 42, .28);
+        }
+        .bc-payment-body {
+            background: #f3f6fb;
+            min-height: 0;
+            overflow-y: auto;
+            padding: 20px;
+        }
+        .bc-payment-layout {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            gap: 18px;
+            align-items: start;
+        }
+        .bc-payment-side { display: grid; gap: 18px; min-width: 0; }
+        .bc-payment-panel {
+            background: #fff;
+            border: 1px solid #dce5ef;
+            border-radius: 12px;
+            min-width: 0;
+            padding: 18px;
+            box-shadow: 0 4px 14px rgba(15, 23, 42, .04);
+        }
+        .bc-payment-panel-heading {
+            align-items: flex-start;
+            display: flex;
+            gap: 12px;
+            justify-content: space-between;
+            margin-bottom: 16px;
+        }
+        .bc-payment-panel-heading h6 { color: #172b4d; font-size: 15px; font-weight: 700; margin: 0 0 5px; }
+        .bc-payment-panel-heading p, .bc-payment-hint { color: #64748b; font-size: 12px; line-height: 1.5; margin: 0; }
+        .bc-payment-hint { margin: 9px 0 14px; }
+        .bc-payment-icon {
+            align-items: center;
+            background: #edf5ff;
+            border-radius: 10px;
+            color: #2563a6;
+            display: flex;
+            flex: 0 0 36px;
+            height: 36px;
+            justify-content: center;
+        }
+        .bc-payment-toggle { padding: 11px 12px; }
+        .bc-payment-toggle label { font-size: 13px; font-weight: 600; margin-bottom: 0; }
+        .bc-payment-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+        .bc-payment-fields .form-label, .bc-payment-panel > .form-label {
+            color: #34445b;
+            font-size: 12px;
+            font-weight: 600;
+            line-height: 1.35;
+            margin-bottom: 6px;
+        }
+        .bc-payment-fields .form-control, .bc-payment-panel > .form-control { min-width: 0; width: 100%; }
+        .bc-payment-branch {
+            border: 1px solid #dce5ef;
+            border-radius: 9px;
+            margin-top: 9px;
+            padding: 10px 12px;
+        }
+        .bc-payment-branch summary { color: #17458b; cursor: pointer; font-size: 13px; font-weight: 600; }
+        .bc-payment-branch[open] .bc-payment-fields { margin-top: 14px; }
+        #bcPaymentSettingsModal button:focus-visible, #bcPaymentSettingsModal input:focus-visible,
+        #bcPaymentSettingsModal select:focus-visible, #bcPaymentSettingsModal summary:focus-visible {
+            outline: 3px solid #76a9fa;
+            outline-offset: 2px;
+        }
+        @media (max-width: 767.98px) {
+            #bcPaymentSettingsModal .modal-dialog { width: calc(100% - 1rem); margin: .5rem auto; }
+            .bc-payment-modal { max-height: calc(100vh - 1rem); }
+            .bc-payment-body { padding: 12px; }
+            .bc-payment-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+            .bc-payment-side { gap: 12px; }
+            .bc-payment-panel { padding: 14px; }
+        }
+        @media (max-width: 420px) {
+            .bc-payment-fields { grid-template-columns: minmax(0, 1fr); }
+        }
+        /* BC payment settings end */
         #businessCentralModal .bc-setup-nav a:focus-visible, #businessCentralModal button:focus-visible,
         #businessCentralModal input:focus-visible, #businessCentralModal select:focus-visible {
             outline: 3px solid #76a9fa;
@@ -4115,10 +4301,19 @@
             'bands_invalid_json' => __('payment.bands_invalid_json'),
         ]) !!};
         
-        /**
-         * Open modal using jQuery (since Bootstrap may not be loaded)
-         */
+        function toggleBcOptionalPaymentCodes() {
+            const toggle = document.getElementById('bc_show_optional_payment_codes');
+            if (!toggle) return;
+            document.querySelectorAll('#bcPaymentSettingsModal [data-bc-payment-mode]').forEach(function(field) {
+                const mode = field.dataset.bcPaymentMode;
+                if (mode === 'other' || /^custom_pay_[1-7]$/.test(mode)) {
+                    field.hidden = !toggle.checked;
+                }
+            });
+        }
+
         function openBusinessCentralPaymentSettings() {
+            toggleBcOptionalPaymentCodes();
             $('#businessCentralModal').one('hidden.bs.modal', function() {
                 $('#bcPaymentSettingsModal').one('hidden.bs.modal', function() {
                     openModal('businessCentralModal');

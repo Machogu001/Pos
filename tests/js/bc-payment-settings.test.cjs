@@ -13,6 +13,11 @@ const withoutBladeValues = text => text
                 .replace(/\{\{ \$paymentType \}\}/g, method)
                 .replace(/\{\{ \$paymentLabel \}\}/g, method))
             .join(''))
+    .replace(/@foreach \(\$businessCentralPaymentTypes as \$branchType => \$branchLabel\)([\s\S]*?)@endforeach/g, (_, fields) =>
+        ['cash', 'mpesa', 'card', 'cheque', 'bank_transfer', 'other', ...Array.from({ length: 7 }, (_, i) => `custom_pay_${i + 1}`)]
+            .map(method => fields.replace(/\{\{ \$branchType \}\}/g, method)
+                .replace(/\{\{ \$branchLabel \}\}/g, method))
+            .join(''))
     .replace(/\{\{[\s\S]*?\}\}/g, '');
 const functionSource = name => {
     const start = template.indexOf(`        function ${name}(`);
@@ -52,12 +57,14 @@ test('BC payment settings opens from either setup section and saves through the 
                     cashMethod: options.body.get('business_central_payment_methods[cash]'),
                     cardMethod: options.body.get('business_central_payment_methods[card]'),
                     customMethod: options.body.get('business_central_payment_methods[custom_pay_7]'),
+                    optionalToggle: options.body.getAll('business_central_show_optional_payment_codes').at(-1),
+                    branchCustomMethod: options.body.get('business_central_branch_payment_methods[][custom_pay_7]'),
                 };
                 return { json: async () => ({ success: true }) };
             };
         });
 
-        for (const name of ['openBusinessCentralPaymentSettings', 'openModal', 'navigateBusinessCentralSetup', 'handleModalFormSubmit']) {
+        for (const name of ['toggleBcOptionalPaymentCodes', 'openBusinessCentralPaymentSettings', 'openModal', 'navigateBusinessCentralSetup', 'handleModalFormSubmit']) {
             await page.addScriptTag({ content: functionSource(name) });
         }
         const layoutScript = fs.readFileSync(path.join(root, 'resources/views/layouts/partials/javascripts.blade.php'), 'utf8');
@@ -70,6 +77,17 @@ test('BC payment settings opens from either setup section and saves through the 
         await page.click('#businessCentralMpesaAutoPost');
         await page.click('#bc-setup-behavior button[onclick="openBusinessCentralPaymentSettings()"]');
         await page.waitForFunction(() => window.lastShownModal === 'bcPaymentSettingsModal' && !$('#businessCentralModal').is(':visible'));
+        const optionalModes = ['other', ...Array.from({ length: 7 }, (_, i) => `custom_pay_${i + 1}`)];
+        for (const mode of optionalModes) {
+            assert.deepEqual(await page.$$eval(`[data-bc-payment-mode="${mode}"]`, fields => fields.map(field => field.hidden)), [true, true]);
+        }
+        assert.deepEqual(await page.$$eval('[data-bc-payment-mode="cash"]', fields => fields.map(field => field.hidden)), [false, false]);
+        await page.click('#bc_show_optional_payment_codes');
+        await page.$eval('#bcPaymentSettingsModal details', details => { details.open = true; });
+        for (const mode of optionalModes) {
+            assert.deepEqual(await page.$$eval(`[data-bc-payment-mode="${mode}"]`, fields => fields.map(field => field.hidden)), [false, false]);
+        }
+        await page.type('#bc_branch__custom_pay_7', 'BRANCH7');
         await page.type('#bc_mpesa_payment_method', 'MPESA');
         for (const [label, expected] of [
             ['Help with BC payment setup', /balancing bank or G\/L account/],
@@ -88,6 +106,9 @@ test('BC payment settings opens from either setup section and saves through the 
         await page.type('#bc_payment_method_cash', 'CASH');
         await page.type('#bc_payment_method_card', 'CARD');
         await page.type('#bc_payment_method_custom_pay_7', 'CUSTOM7');
+        await page.click('#bc_show_optional_payment_codes');
+        assert.equal(await page.$eval('#bc_payment_method_custom_pay_7', input => input.closest('[data-bc-payment-mode]').hidden), true);
+        assert.equal(await page.$eval('#bc_branch__custom_pay_7', input => input.closest('[data-bc-payment-mode]').hidden), true);
         await page.click('#bcPaymentSettingsModal .modal-footer [data-dismiss="modal"]');
         await page.waitForFunction(() => window.lastShownModal === 'businessCentralModal' && !$('#bcPaymentSettingsModal').is(':visible'));
         assert.equal(await page.$eval('#businessCentralMpesaAutoPost', input => input.checked), true);
@@ -106,8 +127,71 @@ test('BC payment settings opens from either setup section and saves through the 
             changeFields: ['business_central_change_methods[mpesa][enabled]', 'business_central_change_methods[mpesa][enabled]'],
             mpesaChangeEnabled: '1',
             cashMethod: 'CASH', cardMethod: 'CARD', customMethod: 'CUSTOM7',
+            optionalToggle: '0', branchCustomMethod: 'BRANCH7',
         });
         assert.equal(await page.$$('.modal-backdrop').then(backdrops => backdrops.length), 1);
+    } finally {
+        await browser.close();
+    }
+});
+
+test('BC payment settings is wide on desktop and fits a mobile viewport', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await browser.newPage();
+        const start = template.indexOf('    <div class="modal fade" id="bcPaymentSettingsModal"');
+        const end = template.indexOf('    <!-- Subscription Enforcement Modal -->', start);
+        const cssStart = template.indexOf('        /* Business Central setup */');
+        const cssEnd = template.indexOf('        /* ── OTP-style switch', cssStart);
+        assert.ok(start >= 0 && end > start && cssStart >= 0 && cssEnd > cssStart);
+        const modalMarkup = withoutBladeValues(template.slice(start, end))
+            .replace(/^\s*@(?:if|endif|forelse|empty|endforelse|php)\b[^\n]*$/gm, '')
+            .replace(/@(?:checked|selected)\([^\n]*?\)(?=>)/g, '');
+        await page.setContent(`<html><body>${modalMarkup}</body></html>`);
+        await page.addStyleTag({ path: path.join(root, 'public/css/vendor.css') });
+        await page.addStyleTag({ content: template.slice(cssStart, cssEnd) });
+        await page.addScriptTag({ content: functionSource('toggleBcOptionalPaymentCodes') });
+        await page.evaluate(() => {
+            const modal = document.getElementById('bcPaymentSettingsModal');
+            modal.classList.add('show');
+            modal.style.display = 'block';
+            toggleBcOptionalPaymentCodes();
+        });
+        for (const [width, height] of [[1440, 900], [390, 844]]) {
+            await page.setViewport({ width, height });
+            const layout = await page.evaluate(() => {
+                const rect = selector => document.querySelector(selector).getBoundingClientRect();
+                const dialog = rect('#bcPaymentSettingsModal .modal-dialog');
+                const left = rect('#bc-payment-defaults-title');
+                const right = rect('#bc-payment-branches-title');
+                const footer = rect('#bcPaymentSettingsModal .modal-footer');
+                const body = document.querySelector('.bc-payment-body');
+                return {
+                    dialogWidth: dialog.width, leftX: left.left, rightX: right.left,
+                    leftY: left.top, rightY: right.top, footerBottom: footer.bottom,
+                    horizontalOverflow: body.scrollWidth > body.clientWidth,
+                    scrollable: body.scrollHeight > body.clientHeight,
+                };
+            });
+            assert.equal(layout.horizontalOverflow, false);
+            assert.ok(layout.dialogWidth <= width && layout.footerBottom <= height);
+            if (width > 1000) {
+                assert.ok(layout.dialogWidth >= 1100 && layout.rightX > layout.leftX + 300);
+                assert.ok(Math.abs(layout.rightY - layout.leftY) < 5);
+                assert.equal(await page.$eval('[data-bc-payment-mode="custom_pay_7"]', field => getComputedStyle(field).display), 'none');
+                await page.click('label[for="bc_show_optional_payment_codes"].bc-toggle-slider');
+                assert.notEqual(await page.$eval('[data-bc-payment-mode="custom_pay_7"]', field => getComputedStyle(field).display), 'none');
+                await page.click('label[for="bc_show_optional_payment_codes"].bc-toggle-slider');
+                assert.equal(await page.$eval('[data-bc-payment-mode="custom_pay_7"]', field => getComputedStyle(field).display), 'none');
+            } else {
+                assert.ok(layout.dialogWidth > 350 && Math.abs(layout.rightX - layout.leftX) < 5);
+                assert.ok(layout.rightY > layout.leftY);
+                assert.equal(layout.scrollable, true);
+                await page.$eval('.bc-payment-body', body => { body.scrollTop = body.scrollHeight; });
+                assert.ok(await page.$eval('.bc-payment-body', body => body.scrollTop) > 0);
+                assert.equal(await page.$eval('#bcPaymentSettingsModal .modal-footer', footer => footer.getBoundingClientRect().bottom), layout.footerBottom);
+            }
+        }
     } finally {
         await browser.close();
     }

@@ -36,8 +36,8 @@ class SyncSaleToBusinessCentral
                 'success' => true,
             ];
         } catch (Throwable $e) {
-            $businessCentralError = BusinessCentralResponseException::messageForUser($e);
             $held = $e instanceof BusinessCentralSaleReconciliationRequired;
+            $businessCentralError = $held ? $e->getMessage() : BusinessCentralResponseException::messageForUser($e);
             Log::warning($held
                 ? 'Business Central sale sync requires reconciliation.'
                 : 'Immediate Business Central sale sync failed; the scheduled sync will retry it.', [

@@ -220,6 +220,334 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         $this->assertSame(['PostSaleV7', 'ApplyPosPayment', 'ApplyPosPayment', 'ApplyPosPayment'], $operations);
     }
 
+    public function test_branch_payment_plan_survives_changes_and_preserves_old_codes_when_payments_are_added(): void
+    {
+        $sale = ($this->saleFactory())('BRANCH-PAYMENT-RETRY');
+        $branch = \App\BusinessCentralLocationMapping::where('pos_location_id', $sale->location_id)->firstOrFail();
+        $branch->update(['payment_methods' => ['cash' => 'TILL1']]);
+        AdminSetting::first()->update([
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_payment_methods' => ['cash' => 'GLOBAL'],
+            'business_central_branch_payments_enabled' => true,
+            'business_central_branch_payments_activated_at' => now()->subMinute(),
+            'business_central_branch_payment_missing' => 'block',
+        ]);
+        $sale->payment_lines()->create([
+            'business_id' => $sale->business_id, 'method' => 'cash', 'amount' => 5,
+            'paid_on' => now(), 'created_by' => $sale->created_by,
+        ]);
+        $payments = [];
+        Http::fake(['*' => function ($request) use (&$payments) {
+            $operation = substr(strrchr($request->header('SOAPAction')[0], ':'), 1);
+            if ($operation === 'ApplyPosPayment') {
+                $xml = simplexml_load_string($request->body());
+                $payments[] = json_decode((string) $xml->xpath('//*[local-name()="paymentJson"]')[0], true);
+            }
+            $json = $operation === 'PostSaleV7'
+                ? '{"success":true,"id":"posted-id","number":"BC-TEST"}' : '{"success":true}';
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<'.$operation.'_Result><return_value>'.$json.'</return_value></'.$operation.'_Result>'
+                .'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
+        }]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        $branch->update(['payment_methods' => ['cash' => 'TILL2']]);
+        $sale->payment_lines()->create([
+            'business_id' => $sale->business_id, 'method' => 'cash', 'amount' => 10,
+            'paid_on' => now(), 'created_by' => $sale->created_by,
+        ]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale->fresh()));
+        $this->assertSame(['TILL1', 'TILL1', 'TILL2'], array_column($payments, 'paymentMethodCode'));
+        AdminSetting::first()->update(['business_central_branch_payments_enabled' => false]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale->fresh()));
+        $this->assertSame(['TILL1', 'TILL2'], array_column(array_slice($payments, -2), 'paymentMethodCode'));
+        $sale->payment_lines()->orderBy('id')->firstOrFail()->update(['amount' => 4]);
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale->fresh());
+            $this->fail('Changing an existing payment must require reconciliation.');
+        } catch (\RuntimeException $error) {
+            $this->assertStringContainsString('payments changed', $error->getMessage());
+        }
+        $this->assertCount(5, $payments);
+    }
+
+    public function test_branch_payment_fallback_and_mpesa_cash_change_use_the_correct_codes(): void
+    {
+        $sale = ($this->saleFactory())('BRANCH-MPESA-CHANGE');
+        $branch = \App\BusinessCentralLocationMapping::where('pos_location_id', $sale->location_id)->firstOrFail();
+        $branch->update(['payment_methods' => ['cash' => 'CASH1', 'mpesa' => 'MPESA1']]);
+        AdminSetting::first()->update([
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_mpesa_payment_method' => 'GLOBALM',
+            'business_central_payment_methods' => ['cash' => 'GLOBALC'],
+            'business_central_change_methods' => ['mpesa' => ['enabled' => true]],
+            'business_central_branch_payments_enabled' => true,
+            'business_central_branch_payment_missing' => 'global',
+        ]);
+        DB::statement('PRAGMA ignore_check_constraints = ON');
+        try {
+            $sale->payment_lines()->create(['business_id' => $sale->business_id, 'method' => 'mpesa', 'amount' => 20, 'paid_on' => now(), 'created_by' => $sale->created_by]);
+        } finally {
+            DB::statement('PRAGMA ignore_check_constraints = OFF');
+        }
+        $sale->payment_lines()->create(['business_id' => $sale->business_id, 'method' => 'cash', 'amount' => 5, 'is_return' => true, 'paid_on' => now(), 'created_by' => $sale->created_by]);
+        \App\MpesaPayment::create([
+            'business_id' => $sale->business_id, 'phone_number' => '254712345678', 'amount' => 20,
+            'payment_type' => 'sell', 'transaction_status' => 'paid', 'mpesa_receipt_number' => 'BRANCHREC1',
+            'account_reference' => $sale->invoice_no, 'consumed_by_transaction_id' => $sale->id,
+        ]);
+        $payloads = new ReflectionMethod(BusinessCentralSyncService::class, 'posPaymentPayloads');
+        $payment = $payloads->invoke(app(BusinessCentralSyncService::class), $sale)[0];
+        $this->assertSame('MPESA1', $payment['paymentMethodCode']);
+        $this->assertSame('CASH1', $payment['changePaymentMethodCode']);
+        $branch->update(['payment_methods' => ['mpesa' => 'MPESA1']]);
+        $payment = $payloads->invoke(app(BusinessCentralSyncService::class), $sale)[0];
+        $this->assertSame('GLOBALC', $payment['changePaymentMethodCode']);
+        AdminSetting::first()->update(['business_central_branch_payment_missing' => 'block']);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Cash Payment Method Code');
+        $payloads->invoke(app(BusinessCentralSyncService::class), $sale);
+    }
+
+    public function test_payment_codes_follow_the_sale_branch_not_the_service_instance(): void
+    {
+        $makeSale = $this->saleFactory();
+        $first = $makeSale('BRANCH-ONE');
+        $second = $makeSale('BRANCH-TWO');
+        $original = \App\BusinessLocation::findOrFail($first->location_id);
+        $other = $original->replicate();
+        $other->name = 'Second Branch';
+        $other->save();
+        $second->update(['location_id' => $other->id]);
+        $firstBranch = \App\BusinessCentralLocationMapping::where('pos_location_id', $first->location_id)->firstOrFail();
+        $firstBranch->update(['payment_methods' => ['cash' => 'TILL1']]);
+        \App\BusinessCentralLocationMapping::create([
+            'business_id' => $second->business_id, 'pos_location_id' => $other->id, 'bc_location_code' => 'STORE',
+            'enabled' => true, 'payment_methods' => ['cash' => 'TILL2'],
+        ]);
+        foreach ([$first, $second] as $sale) {
+            $sale->payment_lines()->create([
+                'business_id' => $sale->business_id, 'method' => 'cash', 'amount' => 15,
+                'paid_on' => now(), 'created_by' => $sale->created_by,
+            ]);
+        }
+        AdminSetting::first()->update([
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_branch_payments_enabled' => true,
+            'business_central_branch_payment_missing' => 'block',
+        ]);
+        $service = app(BusinessCentralSyncService::class);
+        $payloads = new ReflectionMethod(BusinessCentralSyncService::class, 'posPaymentPayloads');
+        $this->assertSame('TILL1', $payloads->invoke($service, $first)[0]['paymentMethodCode']);
+        $this->assertSame('TILL2', $payloads->invoke($service, $second)[0]['paymentMethodCode']);
+    }
+
+    public function test_legacy_payment_review_requires_admin_and_keeps_original_codes(): void
+    {
+        $sale = ($this->saleFactory())('BRANCH-LEGACY-REVIEW');
+        $owner = \App\User::findOrFail($sale->created_by);
+        $sale->update(['created_at' => now()->subDay()]);
+        $sale->payment_lines()->create([
+            'business_id' => $sale->business_id, 'method' => 'cash', 'amount' => 15,
+            'paid_on' => now(), 'created_by' => $sale->created_by,
+        ]);
+        \App\BusinessCentralLocationMapping::where('pos_location_id', $sale->location_id)
+            ->firstOrFail()->update(['payment_methods' => ['cash' => 'NEWCASH']]);
+        $oldService = app(BusinessCentralSyncService::class);
+        AdminSetting::first()->update([
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_branch_payments_enabled' => true,
+            'business_central_branch_payments_activated_at' => now(),
+            'business_central_branch_payment_missing' => 'block',
+        ]);
+        $mapping = BusinessCentralMapping::create([
+            'business_id' => $sale->business_id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+            'status' => 'failed', 'bc_id' => 'posted-id', 'bc_number' => 'BC-OLD', 'last_synced_at' => now(),
+        ]);
+        Http::fake(['*' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><ApplyPosPayment_Result><return_value>{"success":true}</return_value></ApplyPosPayment_Result></soap:Body></soap:Envelope>',
+            200, ['Content-Type' => 'text/xml']
+        )]);
+        try {
+            $oldService->syncSale($sale);
+            $this->fail('A legacy payment without a plan must be held.');
+        } catch (\RuntimeException $error) {
+            $this->assertStringContainsString('administrator review', $error->getMessage());
+        }
+        $this->assertTrue($mapping->fresh()->payment_review_required);
+        Http::assertNothingSent();
+        AdminSetting::first()->update(['business_central_branch_payments_enabled' => false]);
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
+        $signature = app(BusinessCentralSyncService::class)->paymentPlanSignature($sale);
+        $input = ['transaction_id' => $sale->id, 'signature' => $signature, 'methods' => ['cash' => 'OLDCASH'],
+            'reason' => 'Checked the BC invoice and payment entries', 'confirmed' => 1];
+        $this->actingAs($owner)->post(route('admin.settings.business-central.payment-plan'), $input)->assertRedirect();
+        $this->assertNull($mapping->fresh()->payment_plan);
+        $owner->role = 'admin';
+        $owner->save();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('admin'));
+        $this->actingAs($owner)->post(route('admin.settings.business-central.payment-plan'), array_diff_key($input, ['confirmed' => 1]))
+            ->assertSessionHasErrors('confirmed');
+        $this->actingAs($owner)->post(route('admin.settings.business-central.payment-plan'), array_merge($input, ['signature' => str_repeat('0', 64)]))
+            ->assertSessionHasErrors('resolution');
+        $this->actingAs($owner)->post(route('admin.settings.business-central.payment-plan'), $input)
+            ->assertRedirect(route('admin.settings.business-central.sale-review'));
+        $this->assertFalse($mapping->fresh()->payment_review_required);
+        $this->assertSame('OLDCASH', $mapping->fresh()->payment_plan['payments'][0]['paymentMethodCode']);
+        $this->assertDatabaseHas('bc_payment_plan_approvals', ['mapping_id' => $mapping->id, 'admin_id' => $owner->id, 'signature' => $signature]);
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale->fresh()));
+        Http::assertSent(fn ($request) => str_contains($request->body(), 'OLDCASH') && ! str_contains($request->body(), 'NEWCASH'));
+    }
+
+    public function test_enabling_branch_payments_marks_unsnapshotted_sales_and_rejects_stale_settings(): void
+    {
+        $makeSale = $this->saleFactory();
+        $sale = $makeSale('BRANCH-SETTINGS-PENDING');
+        $held = $makeSale('BRANCH-SETTINGS-HELD');
+        foreach ([$sale, $held] as $entry) {
+            $entry->update(['created_at' => now()->subDay()]);
+            $entry->payment_lines()->create([
+                'business_id' => $entry->business_id, 'method' => 'cash', 'amount' => 15,
+                'paid_on' => now(), 'created_by' => $entry->created_by,
+            ]);
+            BusinessCentralMapping::create([
+                'business_id' => $entry->business_id, 'entity_type' => 'sale', 'local_id' => $entry->id,
+                'status' => $entry->id === $held->id ? 'held' : 'failed',
+            ]);
+        }
+        \Illuminate\Support\Facades\Gate::define('admin', fn () => true);
+        Route::middleware('web')->post('/test-branch-payment-settings', [\App\Http\Controllers\AdminController::class, 'updateSettings']);
+        $settings = AdminSetting::first();
+        $revision = (new ReflectionMethod(\App\Http\Controllers\AdminController::class, 'branchPaymentRevision'))
+            ->invoke(app(\App\Http\Controllers\AdminController::class), $settings);
+        $input = [
+            'monthly_price' => 0, 'quarterly_price' => 0, 'yearly_price' => 0, 'grace_period_days' => 0, 'recent_limit' => 1,
+            'business_central_enabled' => 1, 'business_central_business_id' => $sale->business_id,
+            'business_central_api_url' => $settings->business_central_api_url,
+            'business_central_inventory_url' => 'https://bc.test/inventory',
+            'business_central_sales_codeunit_url' => $settings->business_central_sales_codeunit_url,
+            'business_central_company_id' => $settings->business_central_company_id,
+            'business_central_auth_type' => $settings->business_central_auth_type,
+            'business_central_username' => $settings->business_central_username,
+            'business_central_location_mappings' => [$sale->location_id => ['enabled' => 1, 'bc_location_code' => 'HQ']],
+            'business_central_branch_payments_enabled' => 1,
+            'business_central_branch_payment_missing' => 'block',
+            'business_central_branch_payment_revision' => $revision,
+            'business_central_show_optional_payment_codes' => 1,
+            'business_central_payment_methods' => ['other' => 'GLOBAL', 'custom_pay_1' => 'CUSTOM1'],
+            'business_central_branch_payment_methods' => [$sale->location_id => ['cash' => 'TILL1', 'other' => 'BRANCH']],
+        ];
+        $owner = \App\User::findOrFail($sale->created_by);
+        $this->actingAs($owner)->postJson('/test-branch-payment-settings', $input)->assertOk()->assertJson(['success' => true]);
+        $this->assertTrue(AdminSetting::first()->business_central_branch_payments_enabled);
+        $this->assertTrue(AdminSetting::first()->business_central_show_optional_payment_codes);
+        $this->assertSame('TILL1', \App\BusinessCentralLocationMapping::where('pos_location_id', $sale->location_id)->firstOrFail()->payment_methods['cash']);
+        foreach ([$sale, $held] as $entry) {
+            $this->assertTrue(BusinessCentralMapping::where('entity_type', 'sale')->where('local_id', $entry->id)->firstOrFail()->payment_review_required);
+        }
+        $input['business_central_branch_payment_methods'][$sale->location_id]['cash'] = 'STALE';
+        $this->actingAs($owner)->postJson('/test-branch-payment-settings', $input)
+            ->assertUnprocessable()->assertJsonValidationErrors('business_central_branch_payment_methods');
+        $this->assertSame('TILL1', \App\BusinessCentralLocationMapping::where('pos_location_id', $sale->location_id)->firstOrFail()->payment_methods['cash']);
+        $input['business_central_branch_payment_revision'] = (new ReflectionMethod(\App\Http\Controllers\AdminController::class, 'branchPaymentRevision'))
+            ->invoke(app(\App\Http\Controllers\AdminController::class), AdminSetting::first());
+        $input['business_central_branch_payment_methods'][$sale->location_id]['cash'] = 'TILL1';
+        $input['business_central_show_optional_payment_codes'] = 0;
+        $this->actingAs($owner)->postJson('/test-branch-payment-settings', $input)->assertOk();
+        $this->assertFalse(AdminSetting::first()->business_central_show_optional_payment_codes);
+        $this->assertSame('GLOBAL', AdminSetting::first()->business_central_payment_methods['other']);
+        $this->assertSame('CUSTOM1', AdminSetting::first()->business_central_payment_methods['custom_pay_1']);
+        $this->assertSame('BRANCH', \App\BusinessCentralLocationMapping::where('pos_location_id', $sale->location_id)->firstOrFail()->payment_methods['other']);
+    }
+
+    public function test_approving_a_held_legacy_payment_does_not_release_the_sale_guard(): void
+    {
+        $makeSale = $this->saleFactory();
+        $sale = $makeSale('BRANCH-LEGACY-HELD');
+        $sale->payment_lines()->create([
+            'business_id' => $sale->business_id, 'method' => 'cash', 'amount' => 15,
+            'paid_on' => now(), 'created_by' => $sale->created_by,
+        ]);
+        AdminSetting::first()->update([
+            'business_central_mpesa_auto_post_enabled' => true,
+            'business_central_branch_payments_enabled' => true,
+            'business_central_branch_payments_activated_at' => now(),
+            'business_central_recover_held_sales' => false,
+        ]);
+        $mapping = BusinessCentralMapping::create([
+            'business_id' => $sale->business_id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+            'status' => 'held', 'payment_review_required' => true,
+        ]);
+        $owner = \App\User::findOrFail($sale->created_by);
+        $owner->role = 'admin';
+        $owner->save();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('admin'));
+        $signature = app(BusinessCentralSyncService::class)->paymentPlanSignature($sale);
+        $this->actingAs($owner)->post(route('admin.settings.business-central.payment-plan'), [
+            'transaction_id' => $sale->id, 'signature' => $signature, 'methods' => ['cash' => 'OLDCASH'],
+            'reason' => 'Checked the BC invoice and payment entries', 'confirmed' => 1,
+        ])->assertRedirect(route('admin.settings.business-central.sale-review'));
+        $this->assertSame('held', $mapping->fresh()->status);
+        $unconfirmed = $makeSale('BRANCH-LEGACY-UNKNOWN');
+        $unconfirmed->payment_lines()->create([
+            'business_id' => $sale->business_id, 'method' => 'cash', 'amount' => 15,
+            'paid_on' => now(), 'created_by' => $sale->created_by,
+        ]);
+        $unknownMapping = BusinessCentralMapping::create([
+            'business_id' => $sale->business_id, 'entity_type' => 'sale', 'local_id' => $unconfirmed->id,
+            'status' => 'failed', 'payment_review_required' => true,
+        ]);
+        $this->actingAs($owner)->post(route('admin.settings.business-central.payment-plan'), [
+            'transaction_id' => $unconfirmed->id,
+            'signature' => app(BusinessCentralSyncService::class)->paymentPlanSignature($unconfirmed),
+            'methods' => ['cash' => 'OLDCASH'], 'reason' => 'Checked the BC invoice and payment entries', 'confirmed' => 1,
+        ])->assertRedirect(route('admin.settings.business-central.sale-review'));
+        $this->assertSame('held', $unknownMapping->fresh()->status);
+        Http::fake();
+        $this->assertSame(0, app(BusinessCentralSyncService::class)->syncPendingSales());
+        Http::assertNothingSent();
+    }
+
+    public function test_payment_modal_shows_only_mapped_branches_with_saved_codes(): void
+    {
+        $sale = ($this->saleFactory())('BRANCH-MODAL');
+        $mapping = \App\BusinessCentralLocationMapping::where('pos_location_id', $sale->location_id)->firstOrFail();
+        $mapping->update(['payment_methods' => ['cash' => 'TILL1', 'mpesa' => 'MOBILE1', 'other' => 'BRANCH']]);
+        AdminSetting::first()->update(['business_central_payment_methods' => ['other' => 'GLOBAL']]);
+        $branch = \App\BusinessLocation::findOrFail($sale->location_id);
+        $unmapped = $branch->replicate();
+        $unmapped->id = 9999;
+        $unmapped->name = 'Unmapped Branch';
+        $template = file_get_contents(resource_path('views/admin/dashboard.blade.php'));
+        $start = strpos($template, '    <div class="modal fade" id="bcPaymentSettingsModal"');
+        $end = strpos($template, '    <!-- Subscription Enforcement Modal -->', $start);
+        $settings = AdminSetting::first();
+        $this->assertFalse($settings->business_central_show_optional_payment_codes);
+        $data = [
+            'settings' => $settings,
+            'schedulerLocations' => collect([$branch, $unmapped]),
+            'businessCentralLocationMappings' => collect([$mapping])->keyBy('pos_location_id'),
+            'businessCentralPaymentTypes' => (new \App\Utils\Util())->payment_types(null, false, $sale->business_id),
+            'branchPaymentRevision' => str_repeat('a', 64),
+        ];
+        $render = fn () => \Illuminate\Support\Facades\Blade::render(substr($template, $start, $end - $start), $data, true);
+        $html = $render();
+        $this->assertStringContainsString('Main Branch (HQ)', $html);
+        $this->assertStringNotContainsString('Unmapped Branch', $html);
+        $this->assertStringContainsString('business_central_branch_payment_methods['.$sale->location_id.'][cash]', $html);
+        $this->assertStringContainsString('value="TILL1"', $html);
+        $this->assertStringContainsString('value="MOBILE1"', $html);
+        foreach (array_merge(['other'], array_map(fn ($i) => 'custom_pay_'.$i, range(1, 7))) as $mode) {
+            $this->assertSame(2, substr_count($html, 'data-bc-payment-mode="'.$mode.'" hidden'));
+        }
+        $this->assertStringContainsString('value="GLOBAL"', $html);
+        $this->assertStringContainsString('value="BRANCH"', $html);
+        $settings->update(['business_central_show_optional_payment_codes' => true]);
+        $html = $render();
+        foreach (array_merge(['other'], array_map(fn ($i) => 'custom_pay_'.$i, range(1, 7))) as $mode) {
+            $this->assertStringNotContainsString('data-bc-payment-mode="'.$mode.'" hidden', $html);
+        }
+    }
+
     public function test_legacy_held_sale_with_unrecorded_payment_plan_is_not_replayed(): void
     {
         $sale = ($this->saleFactory())('GUARD-LEGACY-PAYMENT');
@@ -455,10 +783,15 @@ class BusinessCentralDuplicateGuardTest extends TestCase
 
     public function test_sale_review_requires_administrator_and_displays_only_saved_details(): void
     {
-        [$owner, $session] = $this->posCheckoutFixture();
+        [$owner, $session, $input] = $this->posCheckoutFixture();
         $key = BusinessCentralSaleSubmission::webKey(str_repeat('f', 32), $owner->business_id, $owner->id);
         $submission = BusinessCentralSaleSubmission::acquire($key, $owner->business_id, $owner->id);
-        $submission->saveRecoverySnapshot(['contact_id' => 42, 'payment' => [[
+        $input['products'][0]['quantity'] = '2.5';
+        $input['products'][0]['unit_price_inc_tax'] = '17.35';
+        $input['products'][0]['sub_unit_id'] = '';
+        $input['products'][] = ['product_id' => 999999, 'variation_id' => $input['products'][0]['variation_id'], 'quantity' => 0];
+        \App\Variation::whereKey($input['products'][0]['variation_id'])->delete();
+        $submission->saveRecoverySnapshot(['contact_id' => 42, 'products' => $input['products'], 'payment' => [[
             'method' => 'card', 'amount' => 5, 'card_security' => '987',
         ]]], 'web');
         $submission->markRemoteStarted();
@@ -481,9 +814,48 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         $this->actingAs($owner)->withSession($session)
             ->get(route('admin.settings.business-central.sale-review', ['reference' => $key]))
             ->assertOk()->assertSee('Contact id')->assertSee('42')->assertDontSee('987')
+            ->assertSee('Submitted items')->assertSee('Tracked Item')->assertSee('ITM00038')
+            ->assertSee('2.5')->assertSee('17.35')->assertSee('PCS')
+            ->assertSee('Product #999999 (not available)')
             ->assertSee('BC reports that posting is not complete')
             ->assertSee('Sale not saved in POS')
+            ->assertViewHas('submittedItems', fn ($items) => $items->count() === 2
+                && $items[0]['product']->name === 'Tracked Item'
+                && $items[0]['submitted']['quantity'] === '2.5'
+                && $items[0]['unit']->short_name === 'PCS'
+                && $items[1]['product'] === null && $items[1]['variation'] === null)
             ->assertHeader('Cache-Control', 'no-store, private');
+    }
+
+    public function test_sale_review_shows_mobile_snapshot_items_without_inventing_prices(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $owner->role = 'admin';
+        $owner->save();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('admin'));
+        $key = BusinessCentralSaleSubmission::mobileKey('mobile-review', $owner->business_id, $owner->id);
+        $submission = BusinessCentralSaleSubmission::acquire($key, $owner->business_id, $owner->id);
+        $submission->saveRecoverySnapshot(['items' => [
+            ['variation_id' => $input['products'][0]['variation_id'], 'quantity' => 3],
+            ['variation_id' => 999999, 'quantity' => 1],
+        ]], 'mobile');
+        $submission->markRemoteStarted();
+        $submission->finish();
+        Http::fake(['*' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+            .'<GetSaleGuardStatus_Result><return_value>{"success":true,"found":false}</return_value>'
+            .'</GetSaleGuardStatus_Result></soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']
+        )]);
+
+        $this->actingAs($owner)->withSession($session)
+            ->get(route('admin.settings.business-central.sale-review', ['reference' => $key]))
+            ->assertOk()->assertSee('Tracked Item')->assertSee('ITM00038')
+            ->assertSee('Item not available')->assertSee('Not recorded')
+            ->assertSee('Names and codes come from the current product catalog')
+            ->assertViewHas('submittedItems', fn ($items) => $items->count() === 2
+                && $items[0]['product']->name === 'Tracked Item'
+                && ! array_key_exists('unit_price_inc_tax', $items[0]['submitted'])
+                && $items[1]['product'] === null && $items[1]['variation'] === null);
     }
 
     public function test_sale_review_includes_saved_unsynced_sales_even_when_submission_is_completed(): void
@@ -1032,6 +1404,7 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         $first = $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
             ->assertOk()->assertJson(['success' => 0, 'integration' => 'business_central', 'bc_submission_held' => true]);
         $this->assertStringContainsString('may have posted', $first->json('business_central_notice'));
+        $this->assertStringNotContainsString('Simulated lost response', $first->json('msg'));
         $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
             ->assertOk()->assertJson(['success' => 0, 'integration' => 'business_central', 'bc_submission_held' => true]);
         $this->assertDatabaseMissing('transactions', ['invoice_no' => 'GUARD-CHECKOUT']);
@@ -1041,6 +1414,78 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
             ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => true]);
         $this->assertSame(2, $attempts);
+    }
+
+    public function test_held_pos_sale_shows_bc_fault_and_preserves_it_on_duplicate_submission(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        AdminSetting::first()->update(['business_central_require_sale_sync' => true]);
+        $bcError = 'Customer CUS038156 and location HQ do not have a default branch dimension.';
+        Http::fake(['*' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+            .'<soap:Fault><faultcode>soap:Server</faultcode><faultstring>'.$bcError.'</faultstring></soap:Fault>'
+            .'</soap:Body></soap:Envelope>', 500, ['Content-Type' => 'text/xml']
+        )]);
+
+        foreach ([1, 2] as $attempt) {
+            $response = $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+                ->assertOk()->assertJson(['success' => 0, 'integration' => 'business_central', 'bc_submission_held' => true]);
+            $this->assertStringContainsString('on hold for administrator reconciliation', $response->json('msg'));
+            $this->assertStringContainsString('Reference: P-', $response->json('msg'));
+            $this->assertStringContainsString('Business Central error: '.$bcError, $response->json('msg'));
+        }
+        $this->assertDatabaseMissing('transactions', ['invoice_no' => 'GUARD-CHECKOUT']);
+        $this->assertDatabaseHas('bc_sale_submission_guards', [
+            'status' => 'held', 'last_error' => 'Business Central error: '.$bcError,
+        ]);
+        Http::assertSentCount(1);
+    }
+
+    public function test_saved_sale_sync_failure_shows_bc_fault_without_losing_hold_reference(): void
+    {
+        $sale = ($this->saleFactory())('GUARD-FAULT');
+        $bcError = 'Customer and location do not have a default branch dimension.';
+        Http::fake(['*' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+            .'<soap:Fault><faultcode>soap:Server</faultcode><faultstring>'.$bcError.'</faultstring></soap:Fault>'
+            .'</soap:Body></soap:Envelope>', 500, ['Content-Type' => 'text/xml']
+        )]);
+
+        $result = app(\App\Listeners\SyncSaleToBusinessCentral::class)
+            ->handle(new \App\Events\SellCreatedOrModified($sale));
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('Reference: P-', $result['message']);
+        $this->assertStringContainsString('Business Central error: '.$bcError, $result['message']);
+        $this->assertStringContainsString('do not retry', $result['notice']);
+        $this->assertDatabaseHas('business_central_mappings', [
+            'entity_type' => 'sale', 'local_id' => $sale->id, 'status' => 'held',
+        ]);
+    }
+
+    public function test_finalizing_suspended_sale_shows_bc_fault_and_keeps_hold(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $sale = \App\Transaction::where('invoice_no', 'GUARD-FIXTURE')->firstOrFail();
+        $sale->update(['status' => 'draft', 'is_suspend' => true]);
+        $input['is_suspend'] = 0;
+        $input['products'][0]['transaction_sell_lines_id'] = $sale->sell_lines()->firstOrFail()->id;
+        Route::middleware('web')->put('/test-guarded-pos/{id}', [\App\Http\Controllers\SellPosController::class, 'update']);
+        AdminSetting::first()->update(['business_central_require_sale_sync' => true]);
+        $bcError = 'Customer and location do not have a default branch dimension.';
+        Http::fake(['*' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+            .'<soap:Fault><faultcode>soap:Server</faultcode><faultstring>'.$bcError.'</faultstring></soap:Fault>'
+            .'</soap:Body></soap:Envelope>', 500, ['Content-Type' => 'text/xml']
+        )]);
+
+        $response = $this->actingAs($owner)->withSession($session)->putJson('/test-guarded-pos/'.$sale->id, $input)
+            ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => true]);
+        $this->assertStringContainsString('Business Central error: '.$bcError, $response->json('msg'));
+        $this->assertStringContainsString('Reference: P-', $response->json('msg'));
+        $this->assertStringContainsString('may have posted', $response->json('business_central_notice'));
+        $this->assertSame('draft', $sale->fresh()->status);
+        $this->assertDatabaseHas('bc_sale_submission_guards', ['status' => 'held']);
+        Http::assertSentCount(1);
     }
 
     public function test_uncertain_web_sale_keeps_its_number_and_a_new_sale_gets_another(): void

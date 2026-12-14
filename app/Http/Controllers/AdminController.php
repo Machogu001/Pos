@@ -31,6 +31,20 @@ class AdminController extends Controller
         $this->middleware('auth');
     }
 
+    private function branchPaymentRevision(AdminSetting $settings): string
+    {
+        $mappings = BusinessCentralLocationMapping::where('business_id', $settings->business_central_business_id)
+            ->where('enabled', true)->orderBy('pos_location_id')->get();
+        return hash('sha256', json_encode([
+            (int) $settings->business_central_business_id,
+            (bool) $settings->business_central_branch_payments_enabled,
+            $settings->business_central_branch_payment_missing,
+            $mappings->map(fn ($mapping) => [
+                $mapping->pos_location_id, $mapping->bc_location_code, $mapping->payment_methods,
+            ])->all(),
+        ], JSON_THROW_ON_ERROR));
+    }
+
     // ============================
     // DASHBOARD
     // ============================
@@ -46,6 +60,8 @@ class AdminController extends Controller
         ? BusinessCentralLocationMapping::all()->keyBy('pos_location_id')
         : collect();
     $businessCentralBusinessId = (int) ($settings->business_central_business_id ?? 0);
+    $branchPaymentRevision = Schema::hasColumn('business_central_location_mappings', 'payment_methods')
+        ? $this->branchPaymentRevision($settings) : null;
     $businessCentralPaymentTypes = (new \App\Utils\Util())->payment_types(null, false, $businessCentralBusinessId ?: null);
     $businessCentralSalespeople = Schema::hasTable('business_central_salespeople')
         ? BusinessCentralSalesperson::where('business_id', $businessCentralBusinessId)
@@ -127,7 +143,7 @@ class AdminController extends Controller
             'activeSubscriptions', 'pendingSubscriptions', 'monthlyRevenue',
             'sellPostingAuditSummary', 'accountingBackfillStatus', 'stockCostingBackfillStatus', 'topSellingLowStockAlertStatus',
             'schedulerBusinesses', 'schedulerLocations'
-            , 'businessCentralLocationMappings', 'businessCentralSalespeople', 'businessCentralUsers', 'businessCentralPaymentTypes'
+            , 'businessCentralLocationMappings', 'businessCentralSalespeople', 'businessCentralUsers', 'businessCentralPaymentTypes', 'branchPaymentRevision'
         ));
     }
 
@@ -190,7 +206,7 @@ class AdminController extends Controller
         'activeSubscriptions', 'pendingSubscriptions', 'monthlyRevenue',
         'sellPostingAuditSummary', 'accountingBackfillStatus', 'stockCostingBackfillStatus', 'topSellingLowStockAlertStatus',
         'schedulerBusinesses', 'schedulerLocations'
-        , 'businessCentralLocationMappings', 'businessCentralSalespeople', 'businessCentralUsers', 'businessCentralPaymentTypes'
+        , 'businessCentralLocationMappings', 'businessCentralSalespeople', 'businessCentralUsers', 'businessCentralPaymentTypes', 'branchPaymentRevision'
     ));
 }
 
@@ -758,10 +774,18 @@ class AdminController extends Controller
         $mappingQuery = DB::table('business_central_mappings as m')
             ->join('transactions as t', 't.id', '=', 'm.local_id')
             ->where('m.business_id', $businessId)->where('t.business_id', $businessId)
-            ->where('m.entity_type', 'sale')->whereIn('m.status', ['pending', 'failed', 'held', 'posting'])
+            ->where('m.entity_type', 'sale')->where(function ($query) {
+                $query->whereIn('m.status', ['pending', 'failed', 'held', 'posting']);
+                if (Schema::hasColumn('business_central_mappings', 'payment_review_required')) {
+                    $query->orWhere('m.payment_review_required', true);
+                }
+            })
             ->orderByDesc('m.updated_at')
             ->select('t.id as transaction_id', 't.invoice_no', 't.bc_posting_key', 't.created_by as user_id',
                 'm.status', 'm.updated_at', 'm.last_error', 'm.bc_number');
+        if (Schema::hasColumn('business_central_mappings', 'payment_review_required')) {
+            $mappingQuery->addSelect('m.payment_review_required');
+        }
         $selectedMapping = null;
         if ($reference === '') {
             $mappingQuery->limit(100);
@@ -779,13 +803,60 @@ class AdminController extends Controller
         $bcStatus = null;
         $bcError = null;
         $selected = null;
+        $paymentReview = null;
+        $submittedItems = collect();
         if ($reference !== '') {
             $submission = DB::table('bc_sale_submission_guards')->where('business_id', $businessId)
                 ->where('posting_key', $reference)->whereIn('status', ['held', 'processing'])->first();
             abort_if($submission === null && $selectedMapping === null, 404);
             $selected = $selectedMapping ?: $submission;
+            if ($selectedMapping && ! empty($selectedMapping->payment_review_required)) {
+                $sale = \App\Transaction::where('business_id', $businessId)->findOrFail($selectedMapping->transaction_id);
+                $lines = $sale->payment_lines()->orderBy('id')->get();
+                $receipts = \App\MpesaPayment::where('business_id', $businessId)
+                    ->where('consumed_by_transaction_id', $sale->id)
+                    ->where('payment_type', 'sell')->where('transaction_status', 'paid')->orderBy('id')->get();
+                $modes = $lines->filter(fn ($line) => (float) $line->amount != 0 && ! $line->is_return && $line->method !== 'advance')
+                    ->pluck('method')->all();
+                if ($receipts->isNotEmpty()) {
+                    $modes[] = 'mpesa';
+                }
+                if ($lines->contains(fn ($line) => $line->is_return && (float) $line->amount != 0)) {
+                    $modes[] = 'cash';
+                }
+                $paymentReview = [
+                    'lines' => $lines, 'receipts' => $receipts, 'modes' => array_unique($modes),
+                    'signature' => app(BusinessCentralSyncService::class)->paymentPlanSignature($sale),
+                ];
+            }
             if ($submission && $submission->recovery_snapshot !== null) {
                 $snapshot = json_decode(Crypt::decryptString($submission->recovery_snapshot), true, 512, JSON_THROW_ON_ERROR);
+                $items = collect($snapshot['products'] ?? $snapshot['items'] ?? [])->filter(fn ($item) => is_array($item))->values();
+                $variations = DB::table('variations as v')
+                    ->join('products as p', 'p.id', '=', 'v.product_id')
+                    ->where('p.business_id', $businessId)
+                    ->whereIn('v.id', $items->pluck('variation_id')->filter()->all())
+                    ->get(['v.id', 'v.product_id', 'v.name', 'v.sub_sku'])->keyBy('id');
+                $productIds = $items->pluck('product_id')->filter()
+                    ->merge($variations->pluck('product_id'))->unique();
+                $products = DB::table('products')->where('business_id', $businessId)
+                    ->whereIn('id', $productIds->all())->get(['id', 'name', 'sku', 'type'])->keyBy('id');
+                $unitIds = $items->pluck('sub_unit_id')->merge($items->pluck('product_unit_id'))->filter()->unique();
+                $units = DB::table('units')->where('business_id', $businessId)
+                    ->whereIn('id', $unitIds->all())->get(['id', 'short_name'])->keyBy('id');
+                $submittedItems = $items->map(function ($item) use ($variations, $products, $units) {
+                    $variation = $variations->get($item['variation_id'] ?? null);
+                    $productId = $item['product_id'] ?? $variation?->product_id;
+                    if ($variation && (string) $variation->product_id !== (string) $productId) {
+                        $variation = null;
+                    }
+                    return [
+                        'submitted' => $item,
+                        'product' => $products->get($productId),
+                        'variation' => $variation,
+                        'unit' => $units->get(($item['sub_unit_id'] ?? null) ?: ($item['product_unit_id'] ?? null)),
+                    ];
+                });
             }
             try {
                 $bcStatus = (new BusinessCentralClient($settings))->saleGuardStatus($reference);
@@ -805,8 +876,66 @@ class AdminController extends Controller
             ->get(['id', 'surname', 'first_name', 'last_name', 'username'])->keyBy('id');
 
         return response()->view('admin.business_central_sale_review', compact(
-            'guards', 'selected', 'snapshot', 'bcStatus', 'bcError', 'cashiers'
+            'guards', 'selected', 'snapshot', 'bcStatus', 'bcError', 'cashiers', 'paymentReview', 'submittedItems'
         ))->header('Cache-Control', 'private, no-store');
+    }
+
+    public function approveBusinessCentralPaymentPlan(Request $request)
+    {
+        $this->authorize('admin');
+        abort_unless(Schema::hasTable('bc_payment_plan_approvals'), 503, 'The branch payment migration is required.');
+        $data = $request->validate([
+            'transaction_id' => 'required|integer|min:1',
+            'signature' => 'required|string|size:64',
+            'reason' => 'required|string|min:15|max:1000',
+            'confirmed' => 'accepted',
+            'methods' => 'required|array:cash,mpesa,card,cheque,bank_transfer,other,custom_pay_1,custom_pay_2,custom_pay_3,custom_pay_4,custom_pay_5,custom_pay_6,custom_pay_7',
+            'methods.*' => 'required|string|max:10',
+        ]);
+        $settings = AdminSetting::firstOrFail();
+        $businessId = (int) $settings->business_central_business_id;
+        try {
+            DB::transaction(function () use ($data, $businessId, $settings, $request) {
+                $lockedSettings = AdminSetting::whereKey($settings->id)->lockForUpdate()->firstOrFail();
+                if (! $lockedSettings->business_central_enabled || ! $lockedSettings->business_central_mpesa_auto_post_enabled
+                    || (int) $lockedSettings->business_central_business_id !== $businessId) {
+                    throw ValidationException::withMessages(['resolution' => 'Enable BC automatic payment posting for this business before approving a payment plan.']);
+                }
+                $mapping = \App\BusinessCentralMapping::where('business_id', $businessId)->where('entity_type', 'sale')
+                    ->where('local_id', $data['transaction_id'])->lockForUpdate()->first();
+                if (! $mapping || ! $mapping->payment_review_required || $mapping->payment_plan !== null
+                    || ! in_array($mapping->status, ['pending', 'failed', 'held', 'synced'], true)) {
+                    throw ValidationException::withMessages(['resolution' => 'This payment review is no longer available or the sale is posting. Reload the page.']);
+                }
+                $sale = \App\Transaction::where('business_id', $businessId)->where('type', 'sell')
+                    ->whereKey($data['transaction_id'])->lockForUpdate()->firstOrFail();
+                $sale->payment_lines()->lockForUpdate()->get();
+                \App\MpesaPayment::where('business_id', $businessId)->where('consumed_by_transaction_id', $sale->id)
+                    ->lockForUpdate()->get();
+                $service = app(BusinessCentralSyncService::class);
+                if (! hash_equals($service->paymentPlanSignature($sale), $data['signature'])) {
+                    throw ValidationException::withMessages(['resolution' => 'The POS payments changed. Reload and review them again.']);
+                }
+                $methods = array_map(fn ($value) => trim($value), $data['methods']);
+                $plan = $service->reviewedPaymentPlan($sale, $methods);
+                DB::table('bc_payment_plan_approvals')->insert([
+                    'mapping_id' => $mapping->id, 'business_id' => $businessId, 'admin_id' => $request->user()->id,
+                    'signature' => $plan['signature'], 'payment_methods' => json_encode($methods, JSON_THROW_ON_ERROR),
+                    'reason' => $data['reason'], 'created_at' => now(), 'updated_at' => now(),
+                ]);
+                $mapping->update([
+                    'payment_plan' => $plan,
+                    'payment_review_required' => false,
+                    'status' => empty($mapping->bc_id) || $mapping->last_synced_at === null
+                        ? 'held' : ($mapping->status === 'synced' ? 'failed' : $mapping->status),
+                ]);
+            });
+        } catch (\RuntimeException $error) {
+            throw ValidationException::withMessages(['resolution' => $error->getMessage()]);
+        }
+
+        return redirect()->route('admin.settings.business-central.sale-review')
+            ->with('bc_sale_resolution', 'Payment plan approved. Sales without a confirmed BC invoice remain held; existing reconciliation safeguards still apply.');
     }
 
     public function releaseBusinessCentralSale(Request $request)
@@ -1224,6 +1353,13 @@ class AdminController extends Controller
             'business_central_mpesa_auto_post_enabled' => 'nullable|boolean',
             'business_central_payment_methods' => 'nullable|array:cash,card,cheque,bank_transfer,other,custom_pay_1,custom_pay_2,custom_pay_3,custom_pay_4,custom_pay_5,custom_pay_6,custom_pay_7',
             'business_central_payment_methods.*' => 'nullable|string|max:10',
+            'business_central_show_optional_payment_codes' => 'nullable|boolean',
+            'business_central_branch_payments_enabled' => 'nullable|boolean',
+            'business_central_branch_payment_missing' => 'nullable|in:global,block',
+            'business_central_branch_payment_revision' => 'nullable|string|size:64',
+            'business_central_branch_payment_methods' => 'nullable|array',
+            'business_central_branch_payment_methods.*' => 'array:cash,mpesa,card,cheque,bank_transfer,other,custom_pay_1,custom_pay_2,custom_pay_3,custom_pay_4,custom_pay_5,custom_pay_6,custom_pay_7',
+            'business_central_branch_payment_methods.*.*' => 'nullable|string|max:10',
             'business_central_change_methods' => 'nullable|array:mpesa',
             'business_central_change_methods.*' => 'array:enabled',
             'business_central_change_methods.*.enabled' => 'required|boolean',
@@ -1264,6 +1400,40 @@ class AdminController extends Controller
         }
 
         $settings = AdminSetting::firstOrCreate([]);
+        $branchBusinessChanged = $request->has('business_central_business_id')
+            && (int) $request->input('business_central_business_id') !== (int) $settings->business_central_business_id;
+
+        if ($request->has('business_central_branch_payments_enabled')) {
+            if (! Schema::hasColumn('business_central_mappings', 'payment_review_required')) {
+                throw ValidationException::withMessages(['business_central_branch_payments_enabled' => 'Install the branch payment settings migration first.']);
+            }
+            if (! hash_equals($this->branchPaymentRevision($settings), (string) $request->input('business_central_branch_payment_revision'))) {
+                throw ValidationException::withMessages(['business_central_branch_payment_methods' => 'Branch payment settings changed. Reload the page before saving.']);
+            }
+            if ((int) $request->input('business_central_business_id') !== (int) $settings->business_central_business_id
+                && ($request->boolean('business_central_branch_payments_enabled') || $settings->business_central_branch_payments_enabled)) {
+                throw ValidationException::withMessages(['business_central_business_id' => 'Save the selected business separately before changing branch payment settings.']);
+            }
+            $branchIds = array_keys($request->input('business_central_branch_payment_methods', []));
+            $validIds = BusinessCentralLocationMapping::where('business_id', $settings->business_central_business_id)
+                ->where('enabled', true)->whereIn('pos_location_id', $branchIds)->pluck('pos_location_id')->map(fn ($id) => (string) $id)->all();
+            if (count($branchIds) !== count($validIds) || array_diff(array_map('strval', $branchIds), $validIds)) {
+                throw ValidationException::withMessages(['business_central_branch_payment_methods' => 'Branch mappings changed. Reload the page before saving payment settings.']);
+            }
+            if ($request->boolean('business_central_branch_payments_enabled')
+                && ! in_array($request->input('business_central_branch_payment_missing'), ['global', 'block'], true)) {
+                throw ValidationException::withMessages(['business_central_branch_payment_missing' => 'Choose how to handle missing branch payment codes.']);
+            }
+            if ($request->boolean('business_central_branch_payments_enabled')
+                && (! $request->boolean('business_central_enabled') || ! BusinessCentralSaleSubmission::available()
+                    || ! $request->filled('business_central_sales_codeunit_url'))) {
+                throw ValidationException::withMessages(['business_central_branch_payments_enabled' => 'Enable Business Central and install the sale guard and sales codeunit before using branch payment codes.']);
+            }
+        } elseif (($settings->business_central_branch_payments_enabled ?? false)
+            && $request->has('business_central_business_id')
+            && (int) $request->input('business_central_business_id') !== (int) $settings->business_central_business_id) {
+            throw ValidationException::withMessages(['business_central_business_id' => 'Disable branch payment mappings before changing the Business Central business.']);
+        }
 
         if ($request->boolean('business_central_vat_enabled')
             && ! $request->boolean('business_central_enabled')) {
@@ -1338,145 +1508,192 @@ class AdminController extends Controller
             }
         }
 
-        $settings->update($request->only([
-            'monthly_price', 'quarterly_price', 'yearly_price',
-            'registration_price',
-            'auto_renewal', 'grace_period_days', 'recent_limit',
-            'company_name', 'company_logo', 'company_contact_phone', 'company_contact_email', 'invoice_pin', 'invoice_footer', 'statement_footer',
-            // subscription sequence fields
-            'subscription_invoice_prefix', 'subscription_invoice_next', 'subscription_vat_percent', 'subscription_round_precision',
-            // eTIMS fields
-            'etims_api_url', 'etims_api_token', 'etims_branch_id', 'etims_auto_transmit', 'etims_transmit_subscriptions', 'etims_transmit_registrations',
-            'auto_close_register',
-            'auto_close_register_time',
-            'business_central_sync_schedule_enabled',
-            'business_central_sync_interval_minutes',
-            'business_central_sync_full_time',
-            'accounting_backfill_enabled',
-            'accounting_backfill_frequency',
-            'accounting_backfill_time',
-            'stock_costing_backfill_enabled',
-            'stock_costing_backfill_frequency',
-            'stock_costing_backfill_time',
-            'stock_costing_backfill_business_id',
-            'stock_costing_backfill_location_id',
-            'top_selling_low_stock_alert_enabled',
-            'top_selling_low_stock_alert_frequency',
-            'top_selling_low_stock_alert_time',
-            'top_selling_low_stock_alert_weekday_1',
-            'top_selling_low_stock_alert_weekday_2',
-            'top_selling_low_stock_alert_days',
-            'top_selling_low_stock_alert_limit',
-            'top_selling_low_stock_alert_business_id',
-            'top_selling_low_stock_alert_send_in_app',
-            'top_selling_low_stock_alert_send_email',
-            'top_selling_low_stock_alert_send_sms',
-            'top_selling_low_stock_alert_send_whatsapp',
-            'top_selling_low_stock_alert_custom_emails',
-            'top_selling_low_stock_alert_custom_phones',
-            'top_selling_low_stock_alert_whatsapp_webhook_url',
-            'top_selling_low_stock_alert_whatsapp_auth_header',
-            'top_selling_low_stock_alert_whatsapp_auth_token',
-            'top_selling_low_stock_alert_whatsapp_phone_param',
-            'top_selling_low_stock_alert_whatsapp_message_param',
-            'business_central_enabled',
-            'business_central_require_sale_sync',
-            'business_central_recover_held_sales',
-            'business_central_pos_balance_sync_enabled',
-            'business_central_item_tracking_enabled',
-            'business_central_item_barcodes_enabled',
-            'business_central_vat_enabled',
-            'business_central_vat_catalog_group',
-            'business_central_branch_routing_enabled',
-            'business_central_business_id',
-            'business_central_location_id',
-            'business_central_api_url',
-            'business_central_inventory_url',
-            'business_central_salespeople_url',
-            'business_central_sales_codeunit_url',
-            'business_central_mpesa_payment_method',
-            'business_central_mpesa_auto_post_enabled',
-            'business_central_payment_methods',
-            'business_central_change_methods',
-            'business_central_company_id',
-            'business_central_company_name',
-            'business_central_location_code',
-            'business_central_auth_type',
-            'business_central_username',
-            'business_central_token_url',
-            'business_central_client_id',
-            'business_central_scope',
-        ]));
-
-        if ($settings->wasChanged('business_central_sync_schedule_enabled')) {
-            $settings->business_central_sync_scheduled_at = null;
-            $settings->save();
-        }
-
-        if ($request->has('business_central_invoice_report_id')) {
-            //Normalize to int or null so the nullable integer column never gets ''.
-            $settings->business_central_invoice_report_id = $request->filled('business_central_invoice_report_id')
-                ? (int) $request->input('business_central_invoice_report_id')
-                : null;
-            $settings->save();
-        }
-
-        if ($request->has('business_central_unregistered_invoice_report_id')) {
-            $settings->business_central_unregistered_invoice_report_id = $request->filled('business_central_unregistered_invoice_report_id')
-                ? (int) $request->input('business_central_unregistered_invoice_report_id')
-                : null;
-            $settings->save();
-        }
-
-        if ($request->filled('business_central_secret')) {
-            $settings->business_central_secret = $request->input('business_central_secret');
-            $settings->save();
-        }
-
-        if ($request->has('business_central_enabled')
-            && ! $request->boolean('business_central_enabled')
-            && ! empty($settings->business_central_business_id)) {
-            $businessCentralSyncService = app(BusinessCentralSyncService::class);
-            if (method_exists($businessCentralSyncService, 'ensureDefaultWalkInCustomer')) {
-                $businessCentralSyncService
-                    ->ensureDefaultWalkInCustomer((int) $settings->business_central_business_id);
-            } else {
-                \Log::warning('Business Central was disabled while an older service class was cached; the scheduled sync will restore the POS walk-in customer.', [
-                    'business_id' => (int) $settings->business_central_business_id,
-                ]);
+        DB::transaction(function () use ($request, $settings, $branchBusinessChanged) {
+            $lockedSettings = AdminSetting::whereKey($settings->id)->lockForUpdate()->firstOrFail();
+            if ($request->has('business_central_branch_payments_enabled')
+                && ! hash_equals($this->branchPaymentRevision($lockedSettings), (string) $request->input('business_central_branch_payment_revision'))) {
+                throw ValidationException::withMessages(['business_central_branch_payment_methods' => 'Branch payment settings changed. Reload the page before saving.']);
             }
-        }
+            $settings = $lockedSettings;
+            $settings->update($request->only([
+                'monthly_price', 'quarterly_price', 'yearly_price',
+                'registration_price',
+                'auto_renewal', 'grace_period_days', 'recent_limit',
+                'company_name', 'company_logo', 'company_contact_phone', 'company_contact_email', 'invoice_pin', 'invoice_footer', 'statement_footer',
+                // subscription sequence fields
+                'subscription_invoice_prefix', 'subscription_invoice_next', 'subscription_vat_percent', 'subscription_round_precision',
+                // eTIMS fields
+                'etims_api_url', 'etims_api_token', 'etims_branch_id', 'etims_auto_transmit', 'etims_transmit_subscriptions', 'etims_transmit_registrations',
+                'auto_close_register',
+                'auto_close_register_time',
+                'business_central_sync_schedule_enabled',
+                'business_central_sync_interval_minutes',
+                'business_central_sync_full_time',
+                'accounting_backfill_enabled',
+                'accounting_backfill_frequency',
+                'accounting_backfill_time',
+                'stock_costing_backfill_enabled',
+                'stock_costing_backfill_frequency',
+                'stock_costing_backfill_time',
+                'stock_costing_backfill_business_id',
+                'stock_costing_backfill_location_id',
+                'top_selling_low_stock_alert_enabled',
+                'top_selling_low_stock_alert_frequency',
+                'top_selling_low_stock_alert_time',
+                'top_selling_low_stock_alert_weekday_1',
+                'top_selling_low_stock_alert_weekday_2',
+                'top_selling_low_stock_alert_days',
+                'top_selling_low_stock_alert_limit',
+                'top_selling_low_stock_alert_business_id',
+                'top_selling_low_stock_alert_send_in_app',
+                'top_selling_low_stock_alert_send_email',
+                'top_selling_low_stock_alert_send_sms',
+                'top_selling_low_stock_alert_send_whatsapp',
+                'top_selling_low_stock_alert_custom_emails',
+                'top_selling_low_stock_alert_custom_phones',
+                'top_selling_low_stock_alert_whatsapp_webhook_url',
+                'top_selling_low_stock_alert_whatsapp_auth_header',
+                'top_selling_low_stock_alert_whatsapp_auth_token',
+                'top_selling_low_stock_alert_whatsapp_phone_param',
+                'top_selling_low_stock_alert_whatsapp_message_param',
+                'business_central_enabled',
+                'business_central_require_sale_sync',
+                'business_central_recover_held_sales',
+                'business_central_pos_balance_sync_enabled',
+                'business_central_item_tracking_enabled',
+                'business_central_item_barcodes_enabled',
+                'business_central_vat_enabled',
+                'business_central_vat_catalog_group',
+                'business_central_branch_routing_enabled',
+                'business_central_business_id',
+                'business_central_location_id',
+                'business_central_api_url',
+                'business_central_inventory_url',
+                'business_central_salespeople_url',
+                'business_central_sales_codeunit_url',
+                'business_central_mpesa_payment_method',
+                'business_central_mpesa_auto_post_enabled',
+                'business_central_payment_methods',
+                'business_central_show_optional_payment_codes',
+                'business_central_change_methods',
+                'business_central_company_id',
+                'business_central_company_name',
+                'business_central_location_code',
+                'business_central_auth_type',
+                'business_central_username',
+                'business_central_token_url',
+                'business_central_client_id',
+                'business_central_scope',
+            ]));
 
-        if ($request->has('business_central_location_mappings')) {
-            $businessId = (int) $request->input('business_central_business_id');
-            $keptLocationIds = [];
-            foreach ($request->input('business_central_location_mappings', []) as $locationId => $mapping) {
-                if (empty($mapping['enabled'])) {
-                    continue;
+            if ($settings->wasChanged('business_central_sync_schedule_enabled')) {
+                $settings->business_central_sync_scheduled_at = null;
+                $settings->save();
+            }
+
+            if ($request->has('business_central_invoice_report_id')) {
+                //Normalize to int or null so the nullable integer column never gets ''.
+                $settings->business_central_invoice_report_id = $request->filled('business_central_invoice_report_id')
+                    ? (int) $request->input('business_central_invoice_report_id')
+                    : null;
+                $settings->save();
+            }
+
+            if ($request->has('business_central_unregistered_invoice_report_id')) {
+                $settings->business_central_unregistered_invoice_report_id = $request->filled('business_central_unregistered_invoice_report_id')
+                    ? (int) $request->input('business_central_unregistered_invoice_report_id')
+                    : null;
+                $settings->save();
+            }
+
+            if ($request->filled('business_central_secret')) {
+                $settings->business_central_secret = $request->input('business_central_secret');
+                $settings->save();
+            }
+
+            if ($request->has('business_central_enabled')
+                && ! $request->boolean('business_central_enabled')
+                && ! empty($settings->business_central_business_id)) {
+                $businessCentralSyncService = app(BusinessCentralSyncService::class);
+                if (method_exists($businessCentralSyncService, 'ensureDefaultWalkInCustomer')) {
+                    $businessCentralSyncService
+                        ->ensureDefaultWalkInCustomer((int) $settings->business_central_business_id);
+                } else {
+                    \Log::warning('Business Central was disabled while an older service class was cached; the scheduled sync will restore the POS walk-in customer.', [
+                        'business_id' => (int) $settings->business_central_business_id,
+                    ]);
                 }
-                $locationId = (int) $locationId;
-                $keptLocationIds[] = $locationId;
-                $locationCode = trim((string) $mapping['bc_location_code']);
-                $existingMapping = BusinessCentralLocationMapping::where('pos_location_id', $locationId)->first();
-                BusinessCentralLocationMapping::updateOrCreate(
-                    ['pos_location_id' => $locationId],
-                    [
-                        'business_id' => $businessId,
-                        'bc_location_code' => $locationCode,
-                        'bc_location_id' => $existingMapping && $existingMapping->bc_location_code === $locationCode
-                            ? $existingMapping->bc_location_id
-                            : null,
-                        'enabled' => true,
-                    ]
-                );
             }
-            BusinessCentralLocationMapping::where('business_id', $businessId)
-                ->whereIn('pos_location_id', collect(array_keys($request->input('business_central_location_mappings', [])))
-                    ->map(fn ($id) => (int) $id)
-                    ->diff($keptLocationIds)
-                    ->all())
-                ->delete();
-        }
+
+            if ($request->has('business_central_location_mappings')) {
+                $businessId = (int) $request->input('business_central_business_id');
+                $keptLocationIds = [];
+                foreach ($request->input('business_central_location_mappings', []) as $locationId => $mapping) {
+                    if (empty($mapping['enabled'])) {
+                        continue;
+                    }
+                    $locationId = (int) $locationId;
+                    $keptLocationIds[] = $locationId;
+                    $locationCode = trim((string) $mapping['bc_location_code']);
+                    $existingMapping = BusinessCentralLocationMapping::where('pos_location_id', $locationId)->first();
+                    BusinessCentralLocationMapping::updateOrCreate(
+                        ['pos_location_id' => $locationId],
+                        [
+                            'business_id' => $businessId,
+                            'bc_location_code' => $locationCode,
+                            'bc_location_id' => $existingMapping && $existingMapping->bc_location_code === $locationCode
+                                ? $existingMapping->bc_location_id
+                                : null,
+                            'enabled' => true,
+                        ]
+                    );
+                }
+                BusinessCentralLocationMapping::where('business_id', $businessId)
+                    ->whereIn('pos_location_id', collect(array_keys($request->input('business_central_location_mappings', [])))
+                        ->map(fn ($id) => (int) $id)
+                        ->diff($keptLocationIds)
+                        ->all())
+                    ->delete();
+            }
+            if ($request->has('business_central_branch_payments_enabled') && ! $branchBusinessChanged) {
+                foreach ($request->input('business_central_branch_payment_methods', []) as $locationId => $methods) {
+                    $mapping = BusinessCentralLocationMapping::where('business_id', $lockedSettings->business_central_business_id)
+                        ->where('pos_location_id', $locationId)->where('enabled', true)->lockForUpdate()->first();
+                    if ($mapping) {
+                        $mapping->payment_methods = array_map(fn ($value) => trim((string) $value), $methods);
+                        $mapping->save();
+                    }
+                }
+                if ($request->boolean('business_central_branch_payments_enabled')
+                    && ! $lockedSettings->business_central_branch_payments_enabled) {
+                    $lockedSettings->business_central_branch_payments_activated_at = now();
+                    \App\BusinessCentralMapping::where('business_id', $lockedSettings->business_central_business_id)
+                        ->where('entity_type', 'sale')->whereIn('status', ['pending', 'failed', 'held'])
+                        ->whereNull('payment_plan')
+                        ->whereIn('local_id', \App\Transaction::where('business_id', $lockedSettings->business_central_business_id)
+                            ->where('type', 'sell')
+                            ->where(function ($query) use ($lockedSettings) {
+                                $query->whereNull('created_at')
+                                    ->orWhere('created_at', '<=', $lockedSettings->business_central_branch_payments_activated_at);
+                            })
+                            ->where(function ($query) {
+                                $query->whereHas('payment_lines', fn ($payments) => $payments->where('amount', '!=', 0)
+                                    ->where('is_return', false)->where('method', '!=', 'advance'))
+                                    ->orWhereExists(function ($receipts) {
+                                        $receipts->select(DB::raw(1))->from('mpesa_payments')
+                                            ->whereColumn('mpesa_payments.consumed_by_transaction_id', 'transactions.id')
+                                            ->whereColumn('mpesa_payments.business_id', 'transactions.business_id')
+                                            ->where('payment_type', 'sell')->where('transaction_status', 'paid');
+                                    });
+                            })->select('id'))
+                        ->update(['payment_review_required' => true]);
+                }
+                $lockedSettings->business_central_branch_payments_enabled = $request->boolean('business_central_branch_payments_enabled');
+                $lockedSettings->business_central_branch_payment_missing = $request->input('business_central_branch_payment_missing', 'global');
+                $lockedSettings->save();
+            }
+        });
+        $settings->refresh();
 
         if ($request->has('business_central_salesperson_mappings')
             && Schema::hasTable('business_central_salespeople')) {
