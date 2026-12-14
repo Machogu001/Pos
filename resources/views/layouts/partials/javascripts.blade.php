@@ -290,7 +290,7 @@
                     toast: true,
                     position: 'top-end', // top-right corner
                     showConfirmButton: false,
-                    timer: 4000,
+                    timer: 3000,
                     timerProgressBar: true,
                     customClass: {
                         popup: 'swal2-toast-custom'
@@ -327,7 +327,7 @@
             toast.style.color = '#fff';
             toast.innerText = title;
             document.body.appendChild(toast);
-            setTimeout(() => { toast.remove(); }, 4000);
+            setTimeout(() => { toast.remove(); }, 3000);
         })();
     };
 </script>

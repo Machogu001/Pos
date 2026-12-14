@@ -75,3 +75,44 @@ test('the shared SweetAlert toast treats messages as plain text', async () => {
         await browser.close();
     }
 });
+
+test('success notifications disappear promptly without dismissing persistent warnings', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await browser.newPage();
+        await page.setRequestInterception(true);
+        page.on('request', request => request.respond({
+            status: 200, contentType: 'text/html',
+            body: '<html><head><meta name="csrf-token" content="test"></head><body></body></html>',
+        }));
+        await page.goto('http://pos-test.local/');
+        await page.addStyleTag({ path: path.join(root, 'public/css/vendor.css') });
+        await page.addStyleTag({ path: path.join(root, 'public/css/sweetalert2.min.css') });
+        await page.addScriptTag({ path: path.join(root, 'public/js/vendor.js') });
+        await page.addScriptTag({ path: path.join(root, 'public/js/sweetalert2.min.js') });
+        await page.evaluate(() => { window.Swal = window.Sweetalert2; });
+        const common = fs.readFileSync(path.join(root, 'public/js/common.js'), 'utf8');
+        const settingsStart = common.indexOf('    toastr.options.preventDuplicates = true;');
+        const settingsEnd = common.indexOf("\n\n    window.addEventListener('online'", settingsStart);
+        assert.ok(settingsStart >= 0 && settingsEnd > settingsStart);
+        await page.addScriptTag({ content: common.slice(settingsStart, settingsEnd) });
+        const layout = fs.readFileSync(path.join(root, 'resources/views/layouts/partials/javascripts.blade.php'), 'utf8');
+        const toast = layout.split('// Global toast helper')[1].split('</script>')[0];
+        await page.addScriptTag({ content: '// Global toast helper' + toast });
+
+        await page.mouse.move(790, 20);
+        await page.evaluate(() => {
+            toastr.warning('Reconcile this sale', '', { timeOut: 0, extendedTimeOut: 0 });
+            toastr.success('Sale added successfully');
+            showToast('success', 'Sale saved');
+        });
+        assert.notEqual(await page.$('.toast-success'), null);
+        assert.notEqual(await page.$('.swal2-popup'), null);
+        await new Promise(resolve => setTimeout(resolve, 3600));
+        assert.equal(await page.$('.toast-success'), null);
+        assert.equal(await page.$('.swal2-popup'), null);
+        assert.notEqual(await page.$('.toast-warning'), null);
+    } finally {
+        await browser.close();
+    }
+});

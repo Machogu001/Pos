@@ -12,6 +12,7 @@ $(document).ready(function () {
     toastr.options.preventDuplicates = true;
     toastr.options.timeOut = '3000';
     toastr.options.closeOnHover = false;
+    toastr.options.hideDuration = 0;
 
     window.addEventListener('online', updateOnlineStatus);
     window.addEventListener('offline', updateOnlineStatus);
