@@ -33,6 +33,35 @@ class PosCashCheckout
         }
     }
 
+    public function validateCardPayments(Transaction $transaction, array $payments, bool $unformat = true): void
+    {
+        if ($transaction->type !== 'sell' || $transaction->is_direct_sale) {
+            return;
+        }
+
+        $settings = json_decode(Business::findOrFail($transaction->business_id)->pos_settings ?? '{}', true);
+        if (empty($settings['disable_card'])) {
+            return;
+        }
+
+        $existing = $transaction->payment_lines()->where('method', 'card')->get()->keyBy('id');
+        $seen = [];
+        foreach ($payments as $payment) {
+            if (($payment['method'] ?? null) !== 'card') {
+                continue;
+            }
+            $amount = $unformat ? $this->transactionUtil->num_uf($payment['amount'] ?? 0) : (float) ($payment['amount'] ?? 0);
+            $id = $payment['payment_id'] ?? null;
+            $previous = $id ? $existing->get($id) : null;
+            if (! $previous || isset($seen[$id]) || ! is_finite($amount)
+                || round($amount - (float) $previous->amount, 8) !== 0.0
+                || (bool) ($payment['is_return'] ?? false) !== (bool) $previous->is_return) {
+                throw ValidationException::withMessages(['payment' => __('payment.pos_card_disabled')]);
+            }
+            $seen[$id] = true;
+        }
+    }
+
     public function change(array $payments, float $total, string $changeMethod, bool $retainMpesaExcess = false): ?string
     {
         $cashRows = array_filter($payments, fn ($payment) => ($payment['method'] ?? null) === 'cash');

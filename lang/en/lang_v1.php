@@ -95,6 +95,8 @@ return [
     'pos_recovery_resume_confirm' => 'Have you checked the sales list and confirmed this sale was not saved? Only continue if it is safe to submit.',
     'pos_recovery_clear_confirm' => 'Have you confirmed the sale was saved? This will clear the recovered items from this tab.',
     'pos_recovery_discard_confirm' => 'Discard the browser copy? Its unsaved changes cannot be recovered.',
+    'pos_recovery_leave_confirm' => 'This sale may not be completed. Items can be recovered in this tab, but are not a saved draft. Payment details and attachments are not restored. Closing this tab can lose the items. Leave POS?',
+    'pos_recovery_leave_unsaved_confirm' => 'The items could not be saved for recovery. Leaving may lose this sale. Leave POS?',
     'pos_supervisor_settings_help' => 'Supervisors must have an active login and access to the sale location. Configure supervisors on the user edit page or grant the supervisor role permission.',
     'pos_supervisor_user' => 'POS supervisor',
     'pos_supervisor_user_help' => 'A role with supervisor permission also grants access, even if this switch is off.',

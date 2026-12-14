@@ -125,6 +125,33 @@
                 <div class="checkbox">
                 <br>
                   <label>
+                    {!! Form::checkbox('pos_settings[disable_quotation]', 1,
+                        !empty($pos_settings['disable_quotation']),
+                    [ 'class' => 'input-icheck']); !!} {{ __( 'lang_v1.disable_quotation' ) }}
+                  </label>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-sm-4">
+            <div class="form-group">
+                <div class="checkbox">
+                <br>
+                  <label>
+                    {!! Form::checkbox('pos_settings[disable_card]', 1,
+                        !empty($pos_settings['disable_card']),
+                    [ 'class' => 'input-icheck']); !!} {{ __( 'lang_v1.disable_card' ) }}
+                  </label>
+                  <x-help-tooltip :label="__('lang_v1.disable_card')" :message="__('payment.pos_card_disabled_help')" />
+                </div>
+            </div>
+        </div>
+
+        <div class="col-sm-4">
+            <div class="form-group">
+                <div class="checkbox">
+                <br>
+                  <label>
                     {!! Form::checkbox('pos_settings[disable_express_checkout]', 1,  
                         $pos_settings['disable_express_checkout'] , 
                     [ 'class' => 'input-icheck']); !!} {{ __( 'lang_v1.disable_express_checkout' ) }}

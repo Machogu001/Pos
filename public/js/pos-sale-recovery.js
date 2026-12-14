@@ -10,6 +10,8 @@
         var restoring = false;
         var pending = false;
         var unavailable = false;
+        var leaveApproved = false;
+        var leaveConfirmationOpen = false;
         var verifiedCustomer = null;
         var fields = [
             'location_id', 'bc_routing_location_code', 'price_group', 'hidden_price_group',
@@ -338,6 +340,11 @@
             interrupted: function() { pending = true; showPending(false); },
             isPending: function() { return pending; },
             isRestoring: function() { return restoring; },
+            consumeLeaveApproval: function() {
+                var approved = leaveApproved;
+                leaveApproved = false;
+                return approved;
+            },
         };
         try {
             var saved = sessionStorage.getItem(key);
@@ -366,6 +373,31 @@
                 event.stopImmediatePropagation();
             }
         }, true);
+        document.addEventListener('click', function(event) {
+            var link = event.target.closest('a[href]');
+            if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey
+                || event.shiftKey || event.altKey || link.hasAttribute('download')
+                || (link.target && link.target.toLowerCase() !== '_self')
+                || link.hasAttribute('data-toggle') || link.classList.contains('btn-modal')
+                || !config.attr('data-leave-confirm') || !config.attr('data-leave-unsaved-confirm')
+                || !form.is('#add_pos_sell_form') || !form.find('#pos_table tr.product_row').length) return;
+
+            var destination = new URL(link.href, window.location.href);
+            if (destination.origin !== window.location.origin
+                || (destination.pathname === window.location.pathname && destination.search === window.location.search
+                    && destination.hash)) return;
+
+            event.preventDefault();
+            if (leaveConfirmationOpen) return;
+            leaveConfirmationOpen = true;
+            var saved = capture() && !unavailable;
+            window.confirmAction(config.data(saved ? 'leave-confirm' : 'leave-unsaved-confirm')).then(function(confirmed) {
+                leaveConfirmationOpen = false;
+                if (!confirmed || (saved && !capture())) return;
+                leaveApproved = true;
+                window.location.assign(destination.href);
+            });
+        });
         form.on('submit', function(event) {
             if (pending) {
                 event.preventDefault();

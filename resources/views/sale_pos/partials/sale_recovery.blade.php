@@ -11,4 +11,6 @@
      data-discard="{{ __('lang_v1.pos_recovery_discard') }}"
      data-resume-confirm="{{ __('lang_v1.pos_recovery_resume_confirm') }}"
      data-clear-confirm="{{ __('lang_v1.pos_recovery_clear_confirm') }}"
-     data-discard-confirm="{{ __('lang_v1.pos_recovery_discard_confirm') }}"></div>
+     data-discard-confirm="{{ __('lang_v1.pos_recovery_discard_confirm') }}"
+     data-leave-confirm="{{ __('lang_v1.pos_recovery_leave_confirm') }}"
+     data-leave-unsaved-confirm="{{ __('lang_v1.pos_recovery_leave_unsaved_confirm') }}"></div>

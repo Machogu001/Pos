@@ -99,6 +99,12 @@
                                                         $_payment_method = empty($change_return['method']) && array_key_exists('cash', $payment_types) ? 'cash' : $change_return['method'];
 
                                                         $_payment_types = (new \App\Utils\Util)->payment_types(null, false, session('user.business_id'));
+                                                        if (!empty($pos_card_disabled) && (empty($change_return['id']) || $change_return['method'] !== 'card')) {
+                                                            unset($_payment_types['card']);
+                                                            if ($_payment_method === 'card') {
+                                                                $_payment_method = 'cash';
+                                                            }
+                                                        }
                                                     @endphp
                                                     {!! Form::select('payment[change_return][method]', $_payment_types, $_payment_method, [
                                                         'class' => 'form-control col-md-12 payment_types_dropdown',

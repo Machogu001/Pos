@@ -1970,7 +1970,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             imagepng($image, $page);
             imagedestroy($image);
 
-            $html = $render->invoke($controller, [$page]);
+            $html = $render->invoke($controller, [$page], 150);
             $this->assertStringContainsString('@page { size: auto; margin: 0; }', $html);
             $this->assertStringNotContainsString('@page bc-thermal-receipt', $html);
             preg_match_all('/data:image\\/png;base64,([^"]+)/', $html, $matches);
@@ -1994,7 +1994,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             imagedestroy($image);
             $this->expectException(\DomainException::class);
             $this->expectExceptionMessage('content outside 80 mm');
-            $render->invoke($controller, [$page]);
+            $render->invoke($controller, [$page], 150);
         } finally {
             unlink($page);
         }
@@ -2035,6 +2035,68 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('invalid invoice report ID');
         $client->salesInvoiceReportPdf('invoice-id', $selected);
+    }
+
+    public function test_bc_thermal_pdf_conversion_preserves_contrast_at_high_resolution(): void
+    {
+        $document = new \Dompdf\Dompdf();
+        $document->setPaper('A4');
+        $document->loadHtml('<style>@page { margin: 0; } body { margin: 0; }</style>'
+            .'<div style="width: 20mm; height: 6mm; background: #000"></div>'
+            .'<div style="width: 20mm; height: 6mm; background: #808080"></div>');
+        $document->render();
+        $render = new \ReflectionMethod(\App\Http\Controllers\SellPosController::class, 'businessCentralPdfToPrintableHtml');
+        $html = $render->invoke(app(\App\Http\Controllers\SellPosController::class), $document->output(), true);
+
+        preg_match_all('/data:image\\/png;base64,([^"]+)" style="display:block;width:([0-9.]+)mm/', $html, $matches, PREG_SET_ORDER);
+        $this->assertNotEmpty($matches);
+        $colors = ['black' => 0, 'gray' => 0, 'white' => 0];
+        $height = 0;
+        foreach ($matches as $match) {
+            $strip = imagecreatefromstring(base64_decode($match[1], true));
+            $this->assertNotFalse($strip);
+            $this->assertGreaterThanOrEqual(290, imagesx($strip) / (float) $match[2] * 25.4);
+            $this->assertLessThanOrEqual(80, (float) $match[2]);
+            $height += imagesy($strip);
+            for ($y = 0; $y < imagesy($strip); $y++) {
+                for ($x = 0; $x < imagesx($strip); $x++) {
+                    $pixel = imagecolorat($strip, $x, $y) & 0xFFFFFF;
+                    if ($pixel === 0x000000) {
+                        $colors['black']++;
+                    } elseif ($pixel === 0x808080) {
+                        $colors['gray']++;
+                    } elseif ($pixel === 0xFFFFFF) {
+                        $colors['white']++;
+                    }
+                }
+            }
+            imagedestroy($strip);
+        }
+        $this->assertGreaterThan(500, $colors['black']);
+        $this->assertGreaterThan(500, $colors['gray']);
+        $this->assertGreaterThan(500, $colors['white']);
+        $this->assertGreaterThan(12, $height * 25.4 / 300);
+        $this->assertLessThan(15, $height * 25.4 / 300);
+    }
+
+    public function test_high_resolution_bc_receipt_rejects_content_outside_the_roll(): void
+    {
+        $page = tempnam(sys_get_temp_dir(), 'bc-receipt-test');
+        try {
+            $image = imagecreatetruecolor(1000, 100);
+            imagefill($image, 0, 0, imagecolorallocate($image, 255, 255, 255));
+            imagesetpixel($image, 943, 50, imagecolorallocate($image, 0, 0, 0));
+            imagepng($image, $page);
+            imagedestroy($image);
+
+            $controller = app(\App\Http\Controllers\SellPosController::class);
+            $render = new \ReflectionMethod($controller, 'businessCentralThermalReceiptHtml');
+            $this->expectException(\DomainException::class);
+            $this->expectExceptionMessage('content outside 80 mm');
+            $render->invoke($controller, [$page], 300);
+        } finally {
+            unlink($page);
+        }
     }
 
     public function test_bc_print_applies_receipt_sizing_only_to_report_50163(): void
@@ -2610,6 +2672,22 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $business->update(['pos_default_customer_id' => null]);
         $this->actingAs($owner)->withSession($session)->get('http://localhost/test-pos-default-create')
             ->assertOk()->assertViewHas('walk_in_customer', null);
+
+        $settings = app(\App\Utils\BusinessUtil::class)->defaultPosSettings();
+        foreach ([1 => true, 0 => false] as $disabled => $expected) {
+            $settings['disable_card'] = $disabled;
+            $business->update(['pos_settings' => json_encode($settings)]);
+            $response = $this->actingAs($owner)->withSession($session)
+                ->get('http://localhost/test-pos-default-create')->assertOk()
+                ->assertViewHas('pos_card_disabled', $expected);
+            $document = new \DOMDocument;
+            @$document->loadHTML('<?xml encoding="UTF-8">'.$response->getContent());
+            $xpath = new \DOMXPath($document);
+            $button = $xpath->query('//button[@data-pay_method="card"]')->item(0);
+            $this->assertNotNull($button);
+            $this->assertSame($expected, in_array('hide', preg_split('/\s+/', trim($button->getAttribute('class')))));
+            $this->assertSame(! $expected, $xpath->query('//select[contains(@class, "payment_types_dropdown") and not(@id="change_return_method")]/option[@value="card"]')->length > 0);
+        }
     }
 
     public function test_pos_offers_to_close_a_register_at_a_revoked_location(): void
@@ -3057,6 +3135,28 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertEquals(20, $sale->payment_lines()->where('is_return', 0)->firstOrFail()->amount);
         $this->assertEquals(5, $sale->payment_lines()->where('is_return', 1)->firstOrFail()->amount);
         $this->assertSame('paid', $sale->payment_status);
+
+        $originalPosSettings = $business->pos_settings;
+        $business->update(['pos_settings' => json_encode(['disable_card' => 1])]);
+        $input['staff_note'] = 'CARD-DISABLED-CHECKOUT';
+        $input['change_return'] = 0;
+        foreach ([
+            [['amount' => 15, 'method' => 'card']],
+            [['amount' => 10, 'cash_tendered' => 10, 'method' => 'cash'], ['amount' => 5, 'method' => 'card']],
+        ] as $payments) {
+            $input['payment'] = $payments + ['change_return' => ['method' => 'cash']];
+            $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+                ->assertOk()->assertJson(['success' => 0, 'msg' => __('payment.pos_card_disabled')]);
+            $this->assertDatabaseMissing('transactions', ['staff_note' => 'CARD-DISABLED-CHECKOUT']);
+        }
+        $business->update(['pos_settings' => $originalPosSettings]);
+        $input['staff_note'] = 'CARD-ENABLED-CHECKOUT';
+        $input['payment'] = [['amount' => 15, 'method' => 'card'], 'change_return' => ['method' => 'cash']];
+        $this->actingAs($owner)->withSession($session)->postJson('http://localhost/test-pos-cash-checkout', $input)
+            ->assertOk()->assertJson(['success' => 1]);
+        $this->assertSame('card', Transaction::where('staff_note', 'CARD-ENABLED-CHECKOUT')->firstOrFail()
+            ->payment_lines()->where('is_return', 0)->firstOrFail()->method);
+        $input['payment'] = [['amount' => '20', 'cash_tendered' => '20', 'method' => 'cash'], 'change_return' => ['method' => 'cash']];
 
         $changeAccount = \App\Account::create([
             'name' => 'Change payouts', 'business_id' => $business->id,

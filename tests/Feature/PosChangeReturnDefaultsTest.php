@@ -66,6 +66,7 @@ class PosChangeReturnDefaultsTest extends TestCase
             'default_payment_accounts' => json_encode(['cash' => ['is_enabled' => 1, 'account' => $this->cash->id]]),
         ]);
         Route::middleware(['web', 'auth'])->post('/test-change-defaults', [BusinessController::class, 'postBusinessSettings']);
+        Route::middleware(['web', 'auth'])->post('/test-pos-payment-row', [SellPosController::class, 'getPaymentRow']);
         $this->actingAs($user)->withSession([
             'user.business_id' => $this->business->id, 'user.id' => $user->id,
             'business.pos_settings' => json_encode(['enable_cash_denomination_on' => 'disabled']),
@@ -156,6 +157,166 @@ class PosChangeReturnDefaultsTest extends TestCase
             $this->assertNotEmpty($help->getAttribute('title'));
             $this->assertSame('hover focus', $help->getAttribute('data-trigger'));
         }
+    }
+
+    public function test_pos_quotation_setting_is_saved_and_controls_the_pos_button(): void
+    {
+        $defaults = app(\App\Utils\BusinessUtil::class)->defaultPosSettings();
+        $legacySettings = $defaults;
+        unset($legacySettings['disable_quotation']);
+        $template = strstr(file_get_contents(resource_path('views/sale_pos/partials/pos_form_actions.blade.php')), '<script>', true);
+
+        foreach ([
+            [$legacySettings, false],
+            [array_merge($defaults, ['disable_quotation' => 1]), true],
+            [array_merge($defaults, ['disable_quotation' => 0]), false],
+        ] as [$settings, $disabled]) {
+            $settingsHtml = view('business.partials.settings_pos', [
+                'pos_settings' => $settings, 'shortcuts' => [],
+            ])->render();
+            $settingsDocument = new \DOMDocument;
+            @$settingsDocument->loadHTML('<?xml encoding="UTF-8">'.$settingsHtml);
+            $settingsXPath = new \DOMXPath($settingsDocument);
+            $checkbox = $settingsXPath->query('//input[@type="checkbox" and @name="pos_settings[disable_quotation]"]')->item(0);
+            $this->assertNotNull($checkbox);
+            $this->assertSame($disabled, $checkbox->hasAttribute('checked'));
+
+            $html = \Illuminate\Support\Facades\Blade::render($template, [
+                'pos_settings' => $settings, 'payment_types' => ['cash' => 'Cash'],
+            ], true);
+            $document = new \DOMDocument;
+            @$document->loadHTML('<?xml encoding="UTF-8">'.$html);
+            $xpath = new \DOMXPath($document);
+            $button = $xpath->query('//button[@id="pos-quotation"]')->item(0);
+            $this->assertNotNull($button);
+            $this->assertSame($disabled, in_array('hide', preg_split('/\s+/', trim($button->getAttribute('class')))));
+        }
+
+        foreach ([['disable_quotation' => 1], []] as $submittedSettings) {
+            $this->from('http://localhost/business-settings')->post('http://localhost/test-change-defaults', [
+                'on_product_expiry' => 'stop_selling', 'stop_selling_before' => 0, 'fy_start_month' => 1,
+                'custom_labels' => [], 'pos_settings' => $submittedSettings,
+            ])->assertRedirect();
+            $this->assertSame(1, session('status.success'), json_encode(session('status')));
+            $saved = json_decode($this->business->fresh()->pos_settings, true);
+            $this->assertSame($submittedSettings['disable_quotation'] ?? 0, $saved['disable_quotation']);
+        }
+
+        auth()->user()->givePermissionTo(Permission::findOrCreate('disable_quotation'));
+        $html = \Illuminate\Support\Facades\Blade::render($template, [
+            'pos_settings' => $defaults, 'payment_types' => ['cash' => 'Cash'],
+        ], true);
+        $this->assertStringNotContainsString('id="pos-quotation"', $html);
+    }
+
+    public function test_pos_card_setting_is_saved_and_controls_checkout_options(): void
+    {
+        $defaults = app(\App\Utils\BusinessUtil::class)->defaultPosSettings();
+        $legacy = $defaults;
+        unset($legacy['disable_card']);
+        $template = strstr(file_get_contents(resource_path('views/sale_pos/partials/pos_form_actions.blade.php')), '<script>', true);
+        foreach ([[$legacy, false], [array_merge($defaults, ['disable_card' => 1]), true], [$defaults, false]] as [$settings, $disabled]) {
+            $settingsHtml = view('business.partials.settings_pos', ['pos_settings' => $settings, 'shortcuts' => []])->render();
+            $document = new \DOMDocument;
+            @$document->loadHTML('<?xml encoding="UTF-8">'.$settingsHtml);
+            $checkbox = (new \DOMXPath($document))->query('//input[@type="checkbox" and @name="pos_settings[disable_card]"]')->item(0);
+            $this->assertNotNull($checkbox);
+            $this->assertSame($disabled, $checkbox->hasAttribute('checked'));
+
+            $html = \Illuminate\Support\Facades\Blade::render($template, [
+                'pos_settings' => $settings, 'pos_card_disabled' => $disabled, 'payment_types' => ['cash' => 'Cash', 'card' => 'Card'],
+            ], true);
+            @$document->loadHTML('<?xml encoding="UTF-8">'.$html);
+            $button = (new \DOMXPath($document))->query('//button[@data-pay_method="card"]')->item(0);
+            $this->assertNotNull($button);
+            $this->assertSame($disabled, in_array('hide', preg_split('/\s+/', trim($button->getAttribute('class')))));
+        }
+
+        foreach ([['disable_card' => 1], []] as $submittedSettings) {
+            $this->from('http://localhost/business-settings')->post('http://localhost/test-change-defaults', [
+                'on_product_expiry' => 'stop_selling', 'stop_selling_before' => 0, 'fy_start_month' => 1,
+                'custom_labels' => [], 'pos_settings' => $submittedSettings,
+            ])->assertRedirect();
+            $this->assertSame(1, session('status.success'), json_encode(session('status')));
+            $saved = json_decode($this->business->fresh()->pos_settings, true);
+            $this->assertSame($submittedSettings['disable_card'] ?? 0, $saved['disable_card']);
+        }
+
+        $payment = array_fill_keys(['card_transaction_number', 'card_number', 'card_type', 'card_holder_name',
+            'card_month', 'card_year', 'card_security', 'cheque_number', 'bank_account_number', 'transaction_no', 'note'], '');
+        $payment += ['method' => 'cash', 'amount' => 10];
+        foreach ([[true, false, false], [true, true, true], [false, false, true]] as [$disabled, $historical, $cardAvailable]) {
+            $line = $historical ? array_merge($payment, ['id' => 1, 'method' => 'card']) : $payment;
+            $html = view('sale_pos.partials.payment_row', [
+                'payment_types' => ['cash' => 'Cash', 'card' => 'Card'], 'payment_line' => $line,
+                'row_index' => 0, 'removable' => false, 'accounts' => [], 'pos_card_disabled' => $disabled,
+            ])->render();
+            @$document->loadHTML('<?xml encoding="UTF-8">'.$html);
+            $option = (new \DOMXPath($document))->query('//select[@id="method_0"]/option[@value="card"]')->item(0);
+            $this->assertSame($cardAvailable, $option !== null);
+            if ($historical) $this->assertTrue($option->hasAttribute('selected'));
+        }
+
+        $this->business->update(['pos_settings' => json_encode(['disable_card' => 1])]);
+        $this->location->update(['default_payment_accounts' => json_encode([
+            'cash' => ['is_enabled' => 1], 'card' => ['is_enabled' => 1],
+        ])]);
+        foreach ([1 => false, 0 => true] as $isPos => $cardAvailable) {
+            $html = $this->post('http://localhost/test-pos-payment-row', [
+                'location_id' => $this->location->id, 'row_index' => 1, 'is_pos_checkout' => $isPos,
+            ])->assertOk()->getContent();
+            @$document->loadHTML('<?xml encoding="UTF-8">'.$html);
+            $option = (new \DOMXPath($document))->query('//select[@id="method_1"]/option[@value="card"]')->item(0);
+            $this->assertSame($cardAvailable, $option !== null);
+        }
+    }
+
+    public function test_disabled_pos_card_payments_reject_new_or_changed_cards_but_preserve_existing_payments(): void
+    {
+        $this->business->update(['pos_settings' => json_encode(['disable_card' => 1, 'disable_credit_sale_button' => 0])]);
+        $sale = Transaction::create([
+            'business_id' => $this->business->id, 'location_id' => $this->location->id,
+            'type' => 'sell', 'status' => 'final', 'payment_status' => 'paid', 'transaction_date' => now(),
+            'total_before_tax' => 25, 'final_total' => 25, 'created_by' => $this->business->owner_id,
+        ]);
+        $existing = $sale->payment_lines()->create([
+            'business_id' => $this->business->id, 'method' => 'card', 'amount' => 25,
+            'paid_on' => now(), 'created_by' => $this->business->owner_id,
+        ]);
+        $checkout = app(\App\Services\PosCashCheckout::class);
+        $checkout->validateCardPayments($sale, [['method' => 'card', 'amount' => '25.00', 'payment_id' => $existing->id]]);
+        $checkout->validateCardPayments($sale, [['method' => 'cash', 'amount' => '25.00']]);
+        foreach ([
+            [['method' => 'card', 'amount' => '25.00']],
+            [['method' => 'cash', 'amount' => '10.00'], ['method' => 'card', 'amount' => '15.00']],
+            [['method' => 'card', 'amount' => '26.00', 'payment_id' => $existing->id]],
+            [['method' => 'card', 'amount' => '25.00', 'payment_id' => $existing->id, 'is_return' => 1]],
+            [['method' => 'card', 'amount' => '25.00', 'payment_id' => $existing->id],
+             ['method' => 'card', 'amount' => '25.00', 'payment_id' => $existing->id]],
+        ] as $payments) {
+            try {
+                app(\App\Utils\TransactionUtil::class)->createOrUpdatePaymentLines($sale, $payments);
+                $this->fail('Disabled POS card payments must be rejected.');
+            } catch (ValidationException $exception) {
+                $this->assertSame(__('payment.pos_card_disabled'), $exception->errors()['payment'][0]);
+            }
+            try {
+                $onlyUpdate = new \ReflectionMethod(SellPosController::class, 'onlyUpdatePayment');
+                $onlyUpdate->invoke(app(SellPosController::class), $sale, [
+                    'status' => 'final', 'payment' => [['method' => 'card', 'amount' => 25]],
+                ]);
+                $this->fail('Payment-only edits must reject new card payments.');
+            } catch (ValidationException $exception) {
+                $this->assertSame(__('payment.pos_card_disabled'), $exception->errors()['payment'][0]);
+            }
+        }
+        $direct = clone $sale;
+        $direct->is_direct_sale = 1;
+        $checkout->validateCardPayments($direct, [['method' => 'card', 'amount' => 25]]);
+        $this->business->update(['pos_settings' => '{}']);
+        $checkout->validateCardPayments($sale, [['method' => 'card', 'amount' => 25]]);
+        $this->assertSame('card', $existing->fresh()->method);
+        $this->assertEquals(25, $existing->fresh()->amount);
     }
 
     public function test_invalid_methods_and_closed_deleted_or_other_business_accounts_are_rejected(): void
