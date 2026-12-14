@@ -151,6 +151,12 @@ customer LOCAL and item VAT16 select the LOCAL/VAT16 posting setup.
 **Gen. Bus. Posting Group** is not the customer's VAT business group;
 a blank VAT business group uses the explicit blank-group posting setup.
 
+Customer VAT and currency lookup uses the synchronized BC customer mapping,
+falling back to the contact's legacy BC number only when no mapped number
+is available. Customer synchronization refreshes that legacy number after
+a BC customer renumbering. Missing-customer, unmapped-customer and missing
+VAT-import errors identify the affected customer and number separately.
+
 BC **Unit Price is treated as net**, as agreed for this integration:
 
 | BC net unit price | Applicable VAT | POS VAT-inclusive unit price | Unit price sent to BC |

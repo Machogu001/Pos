@@ -1891,6 +1891,7 @@ class BusinessCentralSyncService
                 'type' => $contact->type === 'supplier' ? 'both' : ($contact->type ?: 'customer'),
                 'name' => $customer['displayName'] ?: $number,
                 'contact_id' => $number,
+                'custom_field1' => $number,
                 'tax_number' => $customer['taxRegistrationNumber'] ?? null,
                 'address_line_1' => $customer['addressLine1'] ?? null,
                 'address_line_2' => $customer['addressLine2'] ?? null,
