@@ -926,6 +926,30 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_customer_sync_updates_the_legacy_number_after_a_bc_customer_rename(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('CUSTOMER-RENUMBER');
+        Http::fake([
+            '*customers*' => Http::response(['value' => [[
+                'id' => 'bc-customer-id', 'number' => 'RN', 'displayName' => 'Rongai Cash Sale',
+                'phoneNumber' => '-', 'blocked' => '_x0020_',
+            ]]]),
+            '*posCustomerLocations*' => Http::response(['value' => []]),
+            '*paymentTerms*' => Http::response(['value' => []]),
+        ]);
+        $this->assertSame(1, app(BusinessCentralSyncService::class)->syncCustomers());
+        $this->assertDatabaseHas('contacts', [
+            'id' => $sale->contact_id, 'contact_id' => 'RN', 'custom_field1' => 'RN',
+            'name' => 'Rongai Cash Sale',
+        ]);
+        $this->assertDatabaseHas('business_central_mappings', [
+            'business_id' => $business->id, 'entity_type' => 'customer',
+            'local_id' => $sale->contact_id, 'bc_number' => 'RN', 'status' => 'synced',
+        ]);
+        $this->assertSame(1, Contact::where('business_id', $business->id)->count());
+    }
+
     public function test_customer_sync_never_overwrites_the_default_walk_in_customer(): void
     {
         $business = $this->configureIntegration();
@@ -5332,6 +5356,52 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertFalse(\App\Services\BusinessCentralVatService::forCurrentSettings()->enabledFor($business->id));
     }
 
+    public function test_bc_vat_uses_the_current_customer_mapping_instead_of_a_stale_legacy_number(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('VAT-RENUMBER');
+        $this->importVatFixture($business);
+        $sale->contact->update(['name' => 'Rongai Cash Sale', 'custom_field1' => 'EXPORT']);
+        BusinessCentralMapping::where('business_id', $business->id)->where('entity_type', 'customer')
+            ->where('local_id', $sale->contact_id)->update(['bc_number' => 'RN']);
+        $settings = AdminSetting::first();
+        $configuration = $settings->business_central_vat_configuration;
+        $configuration['customers'][0]['number'] = 'RN';
+        $configuration['customers'][0]['currencyCode'] = 'KSH';
+        $settings->update(['business_central_vat_configuration' => $configuration]);
+        $vat = new \App\Services\BusinessCentralVatService($settings);
+        $this->assertEquals(16, $vat->taxFor('ITM00038', $sale->contact_id)['rate']);
+        $this->assertSame('LOCAL', $vat->taxFor('ITM00038', $sale->contact_id)['businessGroup']);
+        $this->assertSame('KSH', $vat->rounding($sale->contact_id)->settings['currencyCode']);
+    }
+
+    public function test_bc_vat_customer_errors_identify_the_missing_customer_number_or_vat_import(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('VAT-CUSTOMER-ERROR');
+        $this->importVatFixture($business);
+        $sale->contact->update(['name' => 'Rongai Cash Sale', 'custom_field1' => null]);
+        $mapping = BusinessCentralMapping::where('business_id', $business->id)->where('entity_type', 'customer')
+            ->where('local_id', $sale->contact_id)->firstOrFail();
+        $mapping->update(['bc_number' => 'RN']);
+        $vat = \App\Services\BusinessCentralVatService::forCurrentSettings();
+        try {
+            $vat->rounding($sale->contact_id);
+            $this->fail('A missing VAT customer must be reported.');
+        } catch (\App\Exceptions\BusinessCentralConfigurationException $error) {
+            $this->assertSame('Customer Rongai Cash Sale (BC RN) has no imported BC VAT business group. Synchronize BC VAT configuration before selling to this customer.', $error->getMessage());
+        }
+        $mapping->delete();
+        try {
+            $vat->rounding($sale->contact_id);
+            $this->fail('An unmapped customer must be reported.');
+        } catch (\App\Exceptions\BusinessCentralConfigurationException $error) {
+            $this->assertSame('Customer Rongai Cash Sale (POS ID '.$sale->contact_id.') has no BC customer number. Synchronize BC customers and select a mapped customer.', $error->getMessage());
+        }
+        $sale->contact->update(['custom_field1' => 'EXPORT']);
+        $this->assertEquals(0, $vat->taxFor('ITM00038', $sale->contact_id)['rate']);
+    }
+
     public function test_bc_vat_missing_changed_or_unsupported_configuration_fails_explicitly(): void
     {
         $business = $this->configureIntegration();
@@ -5410,7 +5480,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         }
         $response = $this->getJson('http://localhost/test-vat-row/'.$line->variation_id.'/'.$sale->location_id.'?product_row=0&customer_id=99999')
             ->assertOk()->assertJson(['success' => false]);
-        $this->assertStringContainsString('no imported BC VAT business group', $response->json('msg'));
+        $this->assertSame('Selected customer ID 99999 was not found in this business. Select an active customer before selling.', $response->json('msg'));
     }
 
     public function test_bc_vat_sale_rows_preserve_fractional_prices_with_zero_currency_precision(): void

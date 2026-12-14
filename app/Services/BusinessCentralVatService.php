@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\AdminSetting;
+use App\BusinessCentralMapping;
 use App\Contact;
 use App\Exceptions\BusinessCentralConfigurationException;
 use App\Product;
@@ -148,10 +149,19 @@ class BusinessCentralVatService
             throw new BusinessCentralConfigurationException('Synchronize BC VAT Posting Setup before adding or posting sale items.');
         }
         $contact = Contact::where('business_id', $configuration['businessId'])->find($customerId);
-        $number = trim((string) ($contact->custom_field1 ?? ''));
+        if (! $contact) {
+            throw new BusinessCentralConfigurationException('Selected customer ID '.$customerId.' was not found in this business. Select an active customer before selling.');
+        }
+        $mappedNumber = BusinessCentralMapping::where('business_id', $configuration['businessId'])
+            ->where('entity_type', 'customer')->where('local_id', $contact->id)
+            ->where('status', 'synced')->value('bc_number');
+        $number = trim((string) ($mappedNumber ?: $contact->custom_field1));
+        if ($number === '') {
+            throw new BusinessCentralConfigurationException('Customer '.$contact->name.' (POS ID '.$contact->id.') has no BC customer number. Synchronize BC customers and select a mapped customer.');
+        }
         $customer = collect($configuration['customers'])->firstWhere('number', $number);
-        if (! $contact || ! $customer) {
-            throw new BusinessCentralConfigurationException('The selected customer has no imported BC VAT business group. Synchronize BC customers and select a mapped customer.');
+        if (! $customer) {
+            throw new BusinessCentralConfigurationException('Customer '.$contact->name.' (BC '.$number.') has no imported BC VAT business group. Synchronize BC VAT configuration before selling to this customer.');
         }
 
         return $customer;
