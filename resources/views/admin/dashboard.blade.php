@@ -913,6 +913,7 @@
             (bool) ($settings?->accounting_backfill_enabled ?? false),
             (bool) ($settings?->stock_costing_backfill_enabled ?? false),
             (bool) ($settings?->top_selling_low_stock_alert_enabled ?? false),
+            (bool) ($settings?->business_central_sync_schedule_enabled ?? true),
         ])->filter()->count();
     @endphp
     <div class="modal fade" id="systemModal" tabindex="-1" aria-labelledby="systemModalLabel" aria-hidden="true">
@@ -946,7 +947,7 @@
                             <div class="sys-overview-stats">
                                 <span class="sys-overview-pill">
                                     <i class="fas fa-clock"></i>
-                                    {{ $systemSchedulesEnabled }} of 4 schedules enabled
+                                    {{ $systemSchedulesEnabled }} of 5 schedules enabled
                                 </span>
                                 <span class="sys-overview-pill {{ ($settings?->auto_renewal ?? false) ? 'is-success' : '' }}">
                                     <i class="fas fa-sync-alt"></i>
@@ -982,6 +983,11 @@
                                        onclick="navigateSystemSetup(this, 'sys-setup-low-stock'); return false;">
                                         <span class="sys-nav-icon"><i class="fas fa-bell"></i></span>
                                         <span><strong>Low-stock alerts</strong><small>Recipients and frequency</small></span>
+                                    </a>
+                                    <a href="#sys-setup-bc-sync" class="list-group-item list-group-item-action"
+                                       onclick="navigateSystemSetup(this, 'sys-setup-bc-sync'); return false;">
+                                        <span class="sys-nav-icon"><i class="fas fa-sync-alt"></i></span>
+                                        <span><strong>Business Central sync</strong><small>Automatic synchronization</small></span>
                                     </a>
                                 </div>
                             </div>
@@ -1029,6 +1035,43 @@
                                 <i class="fas fa-clock me-1"></i>{{ __('lang_v1.scheduled_tasks') ?? 'Scheduled Tasks' }}
                             </div>
                             <div class="row g-3">
+
+                                <div class="col-12 sys-tab-pane" id="sys-setup-bc-sync">
+                                    <input type="hidden" name="business_central_sync_schedule_enabled" value="0">
+                                    <div class="sched-card h-100">
+                                        <div class="sched-card__head">
+                                            <div class="sched-card__icon" style="background:#e0f2fe;color:#0369a1;"><i class="fas fa-sync-alt"></i></div>
+                                            <div class="sched-card__title">Business Central automatic sync</div>
+                                            <div class="bc-toggle-control ms-auto flex-shrink-0">
+                                                <input class="bc-toggle-input" type="checkbox" name="business_central_sync_schedule_enabled"
+                                                       id="businessCentralSyncScheduleEnabled" value="1"
+                                                       {{ ($settings?->business_central_sync_schedule_enabled ?? true) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralSyncScheduleEnabled">
+                                                    <span class="sr-only">Enable Business Central automatic sync</span>
+                                                </label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
+                                        <div class="sched-card__hint">Automatically sync BC data and retry eligible pending sales.</div>
+                                        <div class="sched-card__note">Turning this off also stops the nightly full reconciliation; manual sync and normal sale posting remain available. A sync already running continues. Business Central integration must be enabled and the server scheduler must run every minute.</div>
+                                        <div class="sched-card__row mt-2">
+                                            <label class="sched-card__lbl" for="businessCentralSyncInterval">Every</label>
+                                            <input type="number" class="form-control form-control-sm sched-card__time"
+                                                   name="business_central_sync_interval_minutes" id="businessCentralSyncInterval"
+                                                   min="1" max="2147483647" step="1" required
+                                                   value="{{ $settings?->business_central_sync_interval_minutes ?? 1 }}">
+                                            <span class="sched-card__lbl">minute(s): changes sync</span>
+                                        </div>
+                                        <div class="sched-card__row mt-1">
+                                            <label class="sched-card__lbl" for="businessCentralFullSyncTime">Daily at</label>
+                                            <input type="time" class="form-control form-control-sm sched-card__time"
+                                                   name="business_central_sync_full_time" id="businessCentralFullSyncTime"
+                                                   required value="{{ $settings?->business_central_sync_full_time ?? '03:15' }}">
+                                            <span class="sched-card__lbl">EAT: full sync</span>
+                                        </div>
+                                        <div class="sched-card__note">Overlapping sync runs are prevented. A scheduled run is skipped if another sync is still running.</div>
+                                    </div>
+                                </div>
 
                                 {{-- Card 1: Auto-close Register --}}
                                 <div class="col-12 sys-tab-pane" id="sys-setup-register">
@@ -3622,6 +3665,19 @@
             }
             .sched-card__sel  { max-width: 100%; }
             .sched-card__time { max-width: 105px; }
+            #systemModal #businessCentralSyncInterval {
+                flex: 0 0 85px;
+                width: 85px;
+                max-width: 100%;
+            }
+            #systemModal #businessCentralFullSyncTime {
+                flex: 0 0 96px;
+                width: 96px;
+                min-width: 0;
+                max-width: 100%;
+                padding: .2rem .25rem;
+                font-size: .75rem;
+            }
             @media (max-width: 991.98px) {
                 .sys-setup-nav {
                     display: grid;

@@ -29,11 +29,196 @@ class BusinessCentralSalespersonSyncTest extends TestCase
 {
     use RefreshDatabase;
 
+    private ?string $bcSyncTestStorage = null;
+    private ?string $originalStorage = null;
+
     protected function setUp(): void
     {
         parent::setUp();
         // This suite also covers installations that have not applied the posting-guard migration.
         \Illuminate\Support\Facades\Schema::dropIfExists('bc_sale_submission_guards');
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->bcSyncTestStorage !== null) {
+            $this->app->useStoragePath($this->originalStorage);
+            $lock = $this->bcSyncTestStorage.'/framework/cache/business-central-sync.lock';
+            if (is_file($lock)) {
+                unlink($lock);
+            }
+            rmdir($this->bcSyncTestStorage.'/framework/cache');
+            rmdir($this->bcSyncTestStorage.'/framework');
+            rmdir($this->bcSyncTestStorage);
+        }
+        parent::tearDown();
+    }
+
+    private function isolateBusinessCentralSyncLock(): void
+    {
+        $this->originalStorage = $this->app->storagePath();
+        $this->bcSyncTestStorage = sys_get_temp_dir().'/bc-sync-test-'.bin2hex(random_bytes(8));
+        mkdir($this->bcSyncTestStorage.'/framework/cache', 0770, true);
+        $this->app->useStoragePath($this->bcSyncTestStorage);
+    }
+
+    public function test_bc_automatic_sync_respects_minutes_and_manual_sync_remains_available(): void
+    {
+        $this->isolateBusinessCentralSyncLock();
+        $this->configureIntegration();
+        $settings = AdminSetting::first();
+        $settings->update([
+            'business_central_sync_schedule_enabled' => true,
+            'business_central_sync_interval_minutes' => 7,
+            'business_central_sync_scheduled_at' => null,
+        ]);
+        $result = array_fill_keys([
+            'items', 'customers', 'vendors', 'purchases', 'salespeople',
+            'inventory', 'sales', 'invoice_payments', 'invoice_payments_unresolved',
+        ], 0) + ['enabled' => true];
+        $service = \Mockery::mock(BusinessCentralSyncService::class);
+        $service->shouldReceive('syncAll')->twice()->with(false)->andReturn($result);
+        $service->shouldReceive('syncAll')->twice()->with(true)->andReturn($result);
+        $this->app->instance(BusinessCentralSyncService::class, $service);
+        $this->travelTo(now()->setTime(10, 58, 0));
+
+        $this->artisan('business-central:sync', ['--scheduled' => true])->assertExitCode(0);
+        $this->travel(6)->minutes();
+        $this->artisan('business-central:sync', ['--scheduled' => true])->assertExitCode(0);
+        $this->travel(1)->minute();
+        $this->artisan('business-central:sync', ['--scheduled' => true])->assertExitCode(0);
+
+        $settings->update(['business_central_sync_schedule_enabled' => false]);
+        $this->travel(7)->minutes();
+        $this->artisan('business-central:sync', ['--scheduled' => true])->assertExitCode(0);
+        $this->artisan('business-central:sync', ['--scheduled' => true, '--full' => true])->assertExitCode(0);
+        $this->artisan('business-central:sync', ['--full' => true])->assertExitCode(0);
+        $settings->update(['business_central_sync_schedule_enabled' => true]);
+        $this->artisan('business-central:sync', ['--scheduled' => true, '--full' => true])->assertExitCode(0);
+    }
+
+    public function test_bc_schedule_registers_automatic_delta_and_full_commands(): void
+    {
+        AdminSetting::first()->update(['business_central_sync_full_time' => '09:42']);
+        $schedule = new \Illuminate\Console\Scheduling\Schedule();
+        $kernel = $this->app->make(\Illuminate\Contracts\Console\Kernel::class);
+        $method = new \ReflectionMethod($kernel, 'schedule');
+        $method->invoke($kernel, $schedule);
+        $events = collect($schedule->events())
+            ->filter(fn ($event) => str_contains($event->command ?? '', 'business-central:sync'))
+            ->values();
+
+        $this->assertCount(2, $events);
+        $this->assertStringContainsString('business-central:sync --scheduled', $events[0]->command);
+        $this->assertSame('* * * * *', $events[0]->expression);
+        $this->assertStringContainsString('business-central:sync --full --scheduled', $events[1]->command);
+        $this->assertSame('42 9 * * *', $events[1]->expression);
+        $this->travelTo(\Carbon\Carbon::parse('2026-01-03 06:42:00', 'UTC'));
+        $this->assertTrue($events[1]->isDue($this->app));
+        $this->travelTo(\Carbon\Carbon::parse('2026-01-03 09:42:00', 'UTC'));
+        $this->assertFalse($events[1]->isDue($this->app));
+    }
+
+    public function test_admin_can_save_and_validate_bc_sync_schedule(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update(['business_central_sync_scheduled_at' => now()]);
+        \Illuminate\Support\Facades\Gate::before(fn () => true);
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-bc-schedule-settings',
+            [\App\Http\Controllers\AdminController::class, 'updateSettings']
+        );
+        $data = [
+            'monthly_price' => 0, 'quarterly_price' => 0, 'yearly_price' => 0,
+            'grace_period_days' => 7, 'recent_limit' => 5,
+            'business_central_sync_schedule_enabled' => 0,
+            'business_central_sync_interval_minutes' => 7,
+            'business_central_sync_full_time' => '18:45',
+        ];
+        $this->actingAs(User::findOrFail($business->owner_id))
+            ->postJson('http://localhost/test-bc-schedule-settings', $data)
+            ->assertOk();
+        $this->assertDatabaseHas('admin_settings', [
+            'business_central_sync_schedule_enabled' => false,
+            'business_central_sync_interval_minutes' => 7,
+            'business_central_sync_full_time' => '18:45',
+            'business_central_sync_scheduled_at' => null,
+        ]);
+        $data['business_central_sync_schedule_enabled'] = 1;
+        $this->postJson('http://localhost/test-bc-schedule-settings', $data)->assertOk();
+        $this->assertDatabaseHas('admin_settings', [
+            'business_central_sync_schedule_enabled' => true,
+            'business_central_sync_interval_minutes' => 7,
+        ]);
+        $data['business_central_sync_interval_minutes'] = 0;
+        $this->postJson('http://localhost/test-bc-schedule-settings', $data)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('business_central_sync_interval_minutes');
+        $data['business_central_sync_interval_minutes'] = 7;
+        $data['business_central_sync_full_time'] = '25:90';
+        $this->postJson('http://localhost/test-bc-schedule-settings', $data)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('business_central_sync_full_time');
+    }
+
+    public function test_bc_scheduled_sync_retries_after_the_configured_interval_when_a_run_fails(): void
+    {
+        $this->isolateBusinessCentralSyncLock();
+        $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sync_schedule_enabled' => true,
+            'business_central_sync_interval_minutes' => 3,
+            'business_central_sync_scheduled_at' => null,
+        ]);
+        $service = \Mockery::mock(BusinessCentralSyncService::class);
+        $service->shouldReceive('syncAll')->twice()->with(false)
+            ->andThrow(new \RuntimeException('BC unavailable'));
+        $this->app->instance(BusinessCentralSyncService::class, $service);
+        $this->travelTo(now()->startOfMinute());
+
+        $this->artisan('business-central:sync', ['--scheduled' => true])->assertExitCode(1);
+        $this->travel(2)->minutes();
+        $this->artisan('business-central:sync', ['--scheduled' => true])->assertExitCode(0);
+        $this->travel(1)->minute();
+        $this->artisan('business-central:sync', ['--scheduled' => true])->assertExitCode(1);
+    }
+
+    public function test_bc_sync_does_not_run_when_another_process_holds_the_lock(): void
+    {
+        $this->isolateBusinessCentralSyncLock();
+        $this->configureIntegration();
+        $service = \Mockery::mock(BusinessCentralSyncService::class);
+        $service->shouldNotReceive('syncAll');
+        $this->app->instance(BusinessCentralSyncService::class, $service);
+        $file = fopen(storage_path('framework/cache/business-central-sync.lock'), 'c');
+        $this->assertTrue(flock($file, LOCK_EX | LOCK_NB));
+        try {
+            $this->artisan('business-central:sync', ['--scheduled' => true])->assertExitCode(0);
+            $this->artisan('business-central:sync', ['--full' => true])->assertExitCode(0);
+        } finally {
+            flock($file, LOCK_UN);
+            fclose($file);
+        }
+    }
+
+    public function test_bc_sync_fails_safely_when_the_cache_lock_is_unavailable(): void
+    {
+        $this->isolateBusinessCentralSyncLock();
+        $this->configureIntegration();
+        $service = \Mockery::mock(BusinessCentralSyncService::class);
+        $service->shouldNotReceive('syncAll');
+        $this->app->instance(BusinessCentralSyncService::class, $service);
+        \Illuminate\Support\Facades\Cache::shouldReceive('lock')
+            ->once()->andThrow(new \RuntimeException('Cache unavailable'));
+
+        $this->artisan('business-central:sync')->assertExitCode(1);
+        $file = fopen(storage_path('framework/cache/business-central-sync.lock'), 'c');
+        try {
+            $this->assertTrue(flock($file, LOCK_EX | LOCK_NB));
+        } finally {
+            flock($file, LOCK_UN);
+            fclose($file);
+        }
     }
 
     public function test_it_imports_salespeople_without_creating_pos_users(): void
@@ -2085,7 +2270,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         try {
             $image = imagecreatetruecolor(1000, 100);
             imagefill($image, 0, 0, imagecolorallocate($image, 255, 255, 255));
-            imagesetpixel($image, 943, 50, imagecolorallocate($image, 0, 0, 0));
+            imagesetpixel($image, 943, 50, imagecolorallocate($image, 255, 255, 254));
             imagepng($image, $page);
             imagedestroy($image);
 
@@ -2093,6 +2278,40 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             $render = new \ReflectionMethod($controller, 'businessCentralThermalReceiptHtml');
             $this->expectException(\DomainException::class);
             $this->expectExceptionMessage('content outside 80 mm');
+            $render->invoke($controller, [$page], 300);
+        } finally {
+            unlink($page);
+        }
+    }
+
+    public function test_bc_receipt_bounds_preserve_corner_and_near_white_ink(): void
+    {
+        $page = tempnam(sys_get_temp_dir(), 'bc-receipt-test');
+        try {
+            $image = imagecreatetruecolor(1000, 100);
+            imagefill($image, 0, 0, imagecolorallocate($image, 255, 255, 255));
+            imagesetpixel($image, 0, 0, imagecolorallocate($image, 0, 0, 0));
+            imagesetpixel($image, 942, 50, imagecolorallocate($image, 255, 255, 254));
+            imagepng($image, $page);
+            imagedestroy($image);
+
+            $controller = app(\App\Http\Controllers\SellPosController::class);
+            $render = new \ReflectionMethod($controller, 'businessCentralThermalReceiptHtml');
+            $html = $render->invoke($controller, [$page], 300);
+            preg_match('/data:image\\/png;base64,([^"]+)/', $html, $match);
+            $strip = imagecreatefromstring(base64_decode($match[1], true));
+            $this->assertSame(943, imagesx($strip));
+            $this->assertSame(75, imagesy($strip));
+            $this->assertSame(0x000000, imagecolorat($strip, 0, 0) & 0xFFFFFF);
+            $this->assertSame(0xFFFFFE, imagecolorat($strip, 942, 50) & 0xFFFFFF);
+            imagedestroy($strip);
+
+            $blank = imagecreatetruecolor(1000, 100);
+            imagefill($blank, 0, 0, imagecolorallocate($blank, 255, 255, 255));
+            imagepng($blank, $page);
+            imagedestroy($blank);
+            $this->expectException(\DomainException::class);
+            $this->expectExceptionMessage('receipt is blank');
             $render->invoke($controller, [$page], 300);
         } finally {
             unlink($page);
