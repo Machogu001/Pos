@@ -570,13 +570,28 @@ The toggle requires the BreMac POS sales codeunit web service (extension version
 
 ## Synchronization frequency
 
-The integration command runs every minute through Laravel's scheduler:
+In **System settings → Business Central sync**, set the automatic sync interval
+in minutes (minimum 1), set the daily full-sync time in East Africa Time (EAT),
+and enable the switch. New and existing installations default to enabled every
+minute with a full sync at 03:15 EAT. Laravel's scheduler must still be configured
+to run every minute on the server; see the [scheduler setup](../integrations/business-central/README.md#scheduler).
+Apply migrations `2026_12_14_000001_add_business_central_sync_schedule_settings`
+and `2026_12_14_000002_add_business_central_full_sync_time` before saving the
+new settings.
+The interval is measured from the start of the last scheduled delta run. If a
+run is missed, it starts on the next scheduler tick. Switching automatic sync
+off also stops the nightly full reconciliation and retries of eligible pending
+sales; manual sync and normal sale posting remain available, and a run already
+in progress continues. Overlapping manual and scheduled syncs are prevented;
+multi-server installations must share the sync lock filesystem and cache.
+
+To run a manual delta sync regardless of the switch:
 
 ```bash
 php artisan business-central:sync
 ```
 
-Every run after the first synchronizes **changes only**: items, customers, vendors, and purchase invoices are fetched with a `lastModifiedDateTime` filter based on the last successful sync (with a 30-minute overlap for clock differences), so unchanged records are neither downloaded nor reprocessed. Salespeople, inventory, and pending sales are always processed in full because they are small or require complete state. A nightly `business-central:sync --full` run (03:15) reconciles anything a delta pass cannot see, such as records deleted in BC, and a full item pass also runs automatically after branch mappings change.
+Every run after the first synchronizes **changes only**: items, customers, vendors, and purchase invoices are fetched with a `lastModifiedDateTime` filter based on the last successful sync (with a 30-minute overlap for clock differences), so unchanged records are neither downloaded nor reprocessed. Salespeople, inventory, and pending sales are always processed in full because they are small or require complete state. While automatic sync is enabled, a daily full run at the configured EAT time reconciles anything a delta pass cannot see, such as records deleted in BC, and a full item pass also runs automatically after branch mappings change.
 
 Inventory reconciliation retries database deadlocks up to three times. When
 there are multiple locations, a failure is recorded for the affected location

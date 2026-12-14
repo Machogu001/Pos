@@ -11,7 +11,7 @@ The integration uses:
 - Business Central standard API v2.0 for items, customers, vendors, locations, purchase invoices, and posted sales invoices.
 - The included BreMac custom API pages for location-filtered open Item Ledger Entries, item units of measure, customer location codes, and salespeople. API pages register automatically with the extension, so they survive environment rebuilds that drop manually published OData web services.
 - The `BreMac POS Sales Integration` SOAP codeunit for atomic, location-aware sale posting and posted-invoice report rendering.
-- Laravel's scheduler for continuous synchronization: every minute a delta sync fetches only records changed since the last successful run, and a nightly full sync (03:15) reconciles everything else.
+- Laravel's scheduler for continuous synchronization: a configurable delta sync fetches records changed since the last successful run, and a daily full sync reconciles everything else.
 - Persistent POS-to-BC entity and location mappings for idempotency and branch-safe stock synchronization.
 
 BC remains the system of record for product master data, customers, vendors, salespeople, and physical inventory. POS remains the point where cashiers finalize sales.
@@ -237,7 +237,9 @@ The scheduler must run every minute:
 * * * * * cd /path/to/pos && php artisan schedule:run >> /dev/null 2>&1
 ```
 
-It triggers a delta synchronization every minute and a full synchronization nightly at 03:15. A cache lock ensures a manual run and the scheduler never synchronize concurrently; whichever starts second skips with a notice.
+In **System settings → Business Central sync**, enable automatic sync, set an interval in minutes (minimum 1), and choose the daily full-sync time in East Africa Time. Existing and new installations default to enabled, every minute, with a full reconciliation at 03:15 EAT. The interval is measured from the start of the previous scheduled delta run; a missed run starts on the next scheduler tick. Disabling the switch stops both scheduled runs, including automatic retries of eligible pending sales, but does not stop a run already in progress, manual synchronization, or normal sale posting. The BC integration must also be enabled. The switch does not install or start the server cron job above. A process-held file lock and a cache lock prevent overlapping manual and scheduled runs. The scheduler and web worker must be able to access the same lock file; multi-server installations must share both the lock filesystem and cache.
+
+If another sync is still running when the daily full run attempts to start, it is skipped; run a manual full sync or wait for the next daily run.
 
 Manual synchronization:
 

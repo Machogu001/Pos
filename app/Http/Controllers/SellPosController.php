@@ -3657,22 +3657,26 @@ class SellPosController extends Controller
             try {
                 $width = imagesx($image);
                 $height = imagesy($image);
-                $lastInkRow = -1;
-                for ($y = 0; $y < $height; $y++) {
-                    for ($x = 0; $x < $width; $x++) {
-                        if ((imagecolorat($image, $x, $y) & 0xFFFFFF) !== 0xFFFFFF) {
-                            if ($x >= $rollWidthPixels) {
-                                throw new \DomainException('The BC receipt contains content outside 80 mm. Adjust report 50163 in Business Central before printing.');
-                            }
-                            $lastInkRow = $y;
-                        }
-                    }
+                //Pin the top-left corner so GD's native crop gives the ink's right and bottom bounds.
+                $firstPixel = imagecolorat($image, 0, 0);
+                imagesetpixel($image, 0, 0, imagecolorallocate($image, 0, 0, 0));
+                $bounds = imagecropauto($image, IMG_CROP_WHITE);
+                imagesetpixel($image, 0, 0, $firstPixel);
+                if ($bounds === false) {
+                    throw new \RuntimeException('Unable to detect Business Central receipt page bounds.');
                 }
-                if ($lastInkRow < 0) {
+                $inkWidth = imagesx($bounds);
+                $inkHeight = imagesy($bounds);
+                imagedestroy($bounds);
+
+                if ($inkWidth > $rollWidthPixels) {
+                    throw new \DomainException('The BC receipt contains content outside 80 mm. Adjust report 50163 in Business Central before printing.');
+                }
+                if ($inkWidth === 1 && $inkHeight === 1 && ($firstPixel & 0xFFFFFF) === 0xFFFFFF) {
                     continue;
                 }
                 $cropWidth = min($width, $rollWidthPixels);
-                $cropHeight = min($height, $lastInkRow + 1 + $bottomMarginPixels);
+                $cropHeight = min($height, $inkHeight + $bottomMarginPixels);
                 for ($top = 0; $top < $cropHeight; $top += $stripHeightPixels) {
                     $strip = imagecrop($image, [
                         'x' => 0,

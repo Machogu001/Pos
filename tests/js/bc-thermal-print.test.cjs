@@ -50,15 +50,30 @@ test('invoice and sale notifications expire even while hovered, without stopping
         await page.evaluate(() => {
             __print_bc_invoice('/test-invoice');
             window.printRequest.success({ success: 1, html: '<div>Invoice</div>' });
+            window.progressAfterSuccess = !!document.querySelector('.toast-info');
         });
+        assert.equal(await page.evaluate(() => window.progressAfterSuccess), false);
         await page.waitForFunction(() => window.printCalled === true, { timeout: 3000 });
         await page.waitForFunction(() => !document.querySelector('.toast-info'), { timeout: 3000 });
         assert.equal(await page.$eval('#receipt_section', el => el.textContent), 'Invoice');
 
         await page.evaluate(() => {
+            toastr.success('Another notification');
+            window.__print_bc_thermal_receipt = () => {
+                window.progressAtThermalPrint = !!document.querySelector('.toast-info');
+            };
+            __print_bc_invoice('/test-invoice');
+            window.printRequest.success({ success: 1, html: '<div>Receipt</div>', thermal_receipt: true });
+        });
+        assert.equal(await page.evaluate(() => window.progressAtThermalPrint), false);
+        assert.ok(await page.$('.toast-success'));
+
+        await page.evaluate(() => {
             __print_bc_invoice('/test-invoice');
             window.printRequest.error();
+            window.progressAfterError = !!document.querySelector('.toast-info');
         });
+        assert.equal(await page.evaluate(() => window.progressAfterError), false);
         await page.waitForFunction(() => !document.querySelector('.toast-info'), { timeout: 3000 });
         assert.ok(await page.$('.toast-error'));
         await page.waitForFunction(() => !document.querySelector('#toast-container .toast'), { timeout: 6000 });

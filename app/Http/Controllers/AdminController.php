@@ -1157,6 +1157,9 @@ class AdminController extends Controller
             'etims_transmit_registrations' => 'nullable|boolean',
             'auto_close_register' => 'nullable|boolean',
             'auto_close_register_time' => 'nullable|date_format:H:i',
+            'business_central_sync_schedule_enabled' => 'nullable|boolean',
+            'business_central_sync_interval_minutes' => 'sometimes|required|integer|min:1|max:2147483647',
+            'business_central_sync_full_time' => 'sometimes|required|date_format:H:i',
             'accounting_backfill_enabled' => 'nullable|boolean',
             'accounting_backfill_frequency' => 'nullable|in:every_fifteen_minutes,every_thirty_minutes,hourly,daily',
             'accounting_backfill_time' => 'nullable|date_format:H:i',
@@ -1346,6 +1349,9 @@ class AdminController extends Controller
             'etims_api_url', 'etims_api_token', 'etims_branch_id', 'etims_auto_transmit', 'etims_transmit_subscriptions', 'etims_transmit_registrations',
             'auto_close_register',
             'auto_close_register_time',
+            'business_central_sync_schedule_enabled',
+            'business_central_sync_interval_minutes',
+            'business_central_sync_full_time',
             'accounting_backfill_enabled',
             'accounting_backfill_frequency',
             'accounting_backfill_time',
@@ -1401,6 +1407,11 @@ class AdminController extends Controller
             'business_central_client_id',
             'business_central_scope',
         ]));
+
+        if ($settings->wasChanged('business_central_sync_schedule_enabled')) {
+            $settings->business_central_sync_scheduled_at = null;
+            $settings->save();
+        }
 
         if ($request->has('business_central_invoice_report_id')) {
             //Normalize to int or null so the nullable integer column never gets ''.

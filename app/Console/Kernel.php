@@ -45,10 +45,23 @@ class Kernel extends ConsoleKernel
         $env = config('app.env');
         $email = config('mail.username');
 
-        $schedule->command('business-central:sync')->everyMinute()->withoutOverlapping(10);
+        $schedule->command('business-central:sync --scheduled')->everyMinute()->withoutOverlapping(10);
         // Delta runs skip BC records deleted or missed between syncs; one
         // nightly full pass reconciles everything.
-        $schedule->command('business-central:sync --full')->dailyAt('03:15')->withoutOverlapping(60);
+        $fullSyncTime = '03:15';
+        try {
+            $configuredTime = \App\AdminSetting::first()?->business_central_sync_full_time;
+            if ($configuredTime !== null) {
+                if (! preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $configuredTime)) {
+                    throw new \RuntimeException('Invalid Business Central full sync time.');
+                }
+                $fullSyncTime = $configuredTime;
+            }
+        } catch (\Throwable $e) {
+            \Log::warning('Could not load Business Central full sync time; using 03:15 EAT.', ['error' => $e->getMessage()]);
+        }
+        $schedule->command('business-central:sync --full --scheduled')
+            ->dailyAt($fullSyncTime)->timezone('Africa/Nairobi')->withoutOverlapping(60);
 
         if ($env === 'live') {
             //Scheduling backup, specify the time when the backup will get cleaned & time when it will run.
