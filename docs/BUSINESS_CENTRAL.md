@@ -345,6 +345,37 @@ Each BC method must have the correct balancing bank or G/L account and posting
 permissions. An unmapped used mode fails explicitly before a new invoice posts;
 unused modes may remain blank.
 
+**Show Other and custom payment codes** is off by default. Turn it on to show
+those fields in both global and branch settings. Hiding them does not delete
+their saved codes or disable payment posting.
+
+#### Branch cashbooks
+
+After applying `2026_12_14_000003_add_bc_branch_payment_settings.php`, map
+each POS branch to a BC location, then open **BC Payment Settings** and expand
+the branch to enter its BC Payment Method Codes. In BC, each method must
+already balance to the correct branch bank or G/L account. Turn on **Use branch
+payment codes** and choose whether each missing code uses the global code or
+stops posting. M-Pesa cash change uses the same branch's cash code. The feature
+is off by default; no AL extension change is required.
+
+Before deploying, drain in-flight sale submissions and synchronization jobs and
+restart all PHP and queue/scheduler workers onto the new code before enabling
+the feature. Do not mix old and new workers during activation. Use the normal
+approved deployment procedure for the migration and any web-server reload.
+
+Existing saved payment plans retain their original codes. When enabled, older
+unfinished sales with payments but no saved plan require an administrator's
+review; an older completed sale also requires review if it is later retried
+without a plan. The review remains required if branch codes are turned off.
+In **Business Central sale review**, independently check the BC invoice, every
+payment and any refund, enter the original codes, explain the checks and approve
+the plan. Approval is audited and eligible waiting or failed sales with a
+recorded BC invoice may then retry automatically. Sales without a confirmed
+BC invoice remain held for reconciliation. Approval does not verify BC or release a held sale: the existing
+sale-guard reconciliation rules still apply. If the POS payments change during
+review, reload and review them again.
+
 The existing toggle is now labelled **Automatically post and apply POS payments**.
 Its saved on/off state and existing M-Pesa/Cash Change codes are preserved.
 When enabled alongside BC, persisted counter-sale payment lines post and apply
@@ -529,7 +560,7 @@ For each sale:
 
 Before the duplicate-posting guard migration, an unconfigured sales codeunit falls back to the standard API, except for routed sales. Once the guard migration is active, BC sales require the updated codeunit exposing `PostSaleV7`; they do not fall back to an unguarded API.
 
-While a sale is finalizing, the POS page shows a live status pill ("Business Central is allocating lot numbers and posting — N lines … 7s") so cashiers see progress instead of a silent spinner. With the guard active, an uncertain BC response holds the sale for reconciliation instead of blindly posting again. Keep the displayed reference and do not submit the sale again. Administrators can use **Review unsynced and held sales** in the BC settings to find pending, failed, held, or in-progress saved POS sales and held submissions that rolled back. The page shows the saved POS invoice when available, submitted recovery details when retained, and the read-only BC guard status (extension 1.14.1.0 or later). Card details are excluded. Submitted details are not necessarily the final calculated sale, and payment status must be checked separately.
+While a sale is finalizing, the POS page shows a live status pill ("Business Central is allocating lot numbers and posting — N lines … 7s") so cashiers see progress instead of a silent spinner. With the guard active, an uncertain BC response holds the sale for reconciliation instead of blindly posting again. If BC returned an error, POS displays its message alongside the hold and reference; correcting that error does not establish whether the sale posted. Keep the displayed reference and do not submit the sale again. Administrators can use **Review unsynced and held sales** in the BC settings to find pending, failed, held, or in-progress saved POS sales and held submissions that rolled back. The page shows the saved POS invoice when available, submitted recovery details when retained, and the read-only BC guard status (extension 1.14.1.0 or later). Submitted item quantities and prices are shown alongside names and codes from the current catalog, which may have changed. Card details are excluded. Submitted details are not necessarily the final calculated sale, and payment status must be checked separately.
 
 With extension **1.16.0.0** or later, guarded posting identifies a sale by its posting key rather than rejecting a different key that shares an invoice number. BC still checks both old and new guards for the same key; an uncertain sale remains held. Different sales can therefore share a BC external document number, so use the posting key and posted BC invoice identity when reconciling, not the external number alone. Guarded posting never deletes another sale's draft based on its external number.
 

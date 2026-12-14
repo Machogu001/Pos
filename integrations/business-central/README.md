@@ -278,6 +278,13 @@ On the Units page, administrators can configure separate default units for new A
 
 One configured BC company can contain multiple BC locations. Each enabled POS branch maps to exactly one BC location code.
 
+Optional branch cashbooks are configured in **BC Payment Settings** using BC
+Payment Method Codes whose balancing accounts belong to the branch. The
+administrator selects global fallback or blocking for missing codes; existing
+payment plans retain their codes. Older unsnapshotted payments require the
+audited sale-review workflow. See `docs/BUSINESS_CENTRAL.md` for deployment,
+worker-draining and reconciliation requirements.
+
 During the first sync, POS resolves the BC location code through the standard `locations` API and stores its GUID. If the administrator changes the location code, the stored GUID is cleared and resolved again.
 
 For standard API posting, every invoice line includes the resolved BC `locationId`. Codeunit posting sends the mapped location code; the selected operation determines how it is applied.

@@ -10,6 +10,7 @@ class BusinessCentralLocationMapping extends Model
 
     protected $casts = [
         'enabled' => 'boolean',
+        'payment_methods' => 'array',
         'last_inventory_sync_at' => 'datetime',
     ];
 

@@ -16,6 +16,8 @@ class BusinessCentralSaleSubmission
 
     private bool $remoteStarted = false;
 
+    private ?string $bcError = null;
+
     private function __construct(
         public readonly string $postingKey,
         private readonly int $businessId,
@@ -59,6 +61,16 @@ class BusinessCentralSaleSubmission
     public static function displayReference(string $postingKey): string
     {
         return 'P-'.implode('-', str_split(substr($postingKey, 1), 4));
+    }
+
+    public static function reconciliationMessage(string $postingKey, ?string $bcError = null): string
+    {
+        $message = 'Business Central could not confirm this sale. It is on hold for administrator reconciliation.'
+            .' Reference: '.self::displayReference($postingKey);
+
+        return $bcError !== null && trim($bcError) !== ''
+            ? $message."\nBusiness Central error: ".$bcError
+            : $message;
     }
 
     private static function key(string $value): string
@@ -179,6 +191,11 @@ class BusinessCentralSaleSubmission
         $this->remoteStarted = false;
     }
 
+    public function recordBcError(string $message): void
+    {
+        $this->bcError = mb_strcut($message, 0, 65000, 'UTF-8');
+    }
+
     public function belongsTo(int $businessId, int $userId): bool
     {
         return $this->businessId === $businessId && $this->userId === $userId;
@@ -207,7 +224,9 @@ class BusinessCentralSaleSubmission
             } elseif ($this->remoteStarted) {
                 $changed = $guard->update([
                     'status' => 'held',
-                    'last_error' => 'Business Central may have processed this sale. Reconcile it before retrying.',
+                    'last_error' => $this->bcError !== null
+                        ? 'Business Central error: '.$this->bcError
+                        : 'Business Central may have processed this sale. Reconcile it before retrying.',
                     'updated_at' => now(),
                 ]);
             } else {
@@ -246,13 +265,18 @@ class BusinessCentralSaleSubmission
             ];
         }
 
+        $held = $guard !== null && $guard->status === 'held';
+        $prefix = 'Business Central error: ';
+        $bcError = $held && is_string($guard->last_error) && str_starts_with($guard->last_error, $prefix)
+            ? substr($guard->last_error, strlen($prefix))
+            : null;
+
         return [
             'completed' => false,
-            'held' => $guard !== null && $guard->status === 'held',
-            'message' => ($guard !== null && $guard->status === 'held'
-                ? 'Business Central could not confirm this sale. It is on hold for administrator reconciliation.'
-                : 'This sale is still being processed. Do not submit it again.')
-                .' Reference: '.self::displayReference($postingKey),
+            'held' => $held,
+            'message' => $held
+                ? self::reconciliationMessage($postingKey, $bcError)
+                : 'This sale is still being processed. Do not submit it again. Reference: '.self::displayReference($postingKey),
         ];
     }
 }

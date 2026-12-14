@@ -138,6 +138,37 @@
                     @endif
                 </div>
 
+                @if($paymentReview)
+                    <div class="bc-review-guidance">
+                        <h3>Review original payment codes</h3>
+                        <p>This sale has no saved BC payment plan. Check the original invoice, every receipt and any cash refund in BC. Enter the original BC Payment Method Codes, not the current branch defaults. This approval does not verify BC or release an existing sale hold. Sales without a confirmed BC invoice remain held.</p>
+                        <ul>
+                            @foreach($paymentReview['lines'] as $line)
+                                <li>POS {{ $line->is_return ? 'change' : $line->method }}: {{ $line->amount }} (payment #{{ $line->id }})</li>
+                            @endforeach
+                            @foreach($paymentReview['receipts'] as $receipt)
+                                <li>M-Pesa receipt {{ $receipt->mpesa_receipt_number }}: {{ $receipt->amount }}</li>
+                            @endforeach
+                        </ul>
+                        <form method="post" action="{{ route('admin.settings.business-central.payment-plan') }}">
+                            @csrf
+                            <input type="hidden" name="transaction_id" value="{{ $selected->transaction_id }}">
+                            <input type="hidden" name="signature" value="{{ $paymentReview['signature'] }}">
+                            @foreach($paymentReview['modes'] as $mode)
+                                <label for="review-code-{{ $mode }}">Original {{ $mode }} BC Payment Method Code</label>
+                                <input id="review-code-{{ $mode }}" class="form-control" name="methods[{{ $mode }}]" maxlength="10" required>
+                            @endforeach
+                            <label for="bc-payment-review-reason" class="mt-2">How were the invoice and payments checked?</label>
+                            <textarea id="bc-payment-review-reason" name="reason" class="form-control" rows="2" minlength="15" maxlength="1000" required></textarea>
+                            <label style="display:block; margin-top:10px;">
+                                <input type="checkbox" name="confirmed" value="1" required>
+                                I checked the BC invoice, every payment and any refund, and confirmed these are the original codes. Eligible waiting or failed sales may retry automatically after approval.
+                            </label>
+                            <button type="submit" class="btn btn-warning">Approve original payment plan</button>
+                        </form>
+                    </div>
+                @endif
+
                 @if($selected->status === 'held' && \Illuminate\Support\Facades\Schema::hasTable('bc_sale_guard_resolutions'))
                     <div class="bc-review-guidance">
                         <h3>Release a verified unposted sale</h3>
@@ -174,6 +205,33 @@
                     <details>
                         <summary>Submitted sale details for investigation</summary>
                         <p class="bc-review-muted">These submitted values are not proof of final POS or BC entries. Card details are excluded; check payments separately.</p>
+                        <h3>Submitted items</h3>
+                        @if($submittedItems->isEmpty())
+                            <p class="bc-review-muted">No item details were retained for this submission.</p>
+                        @else
+                            <p class="bc-review-muted">Names and codes come from the current product catalog and may have changed since submission. Quantities and prices are submitted values.</p>
+                            <div class="table-responsive">
+                                <table class="table bc-review-table">
+                                    <thead><tr><th>Item</th><th>Code</th><th>Quantity</th><th>Unit</th><th>Unit price incl. tax</th></tr></thead>
+                                    <tbody>
+                                    @foreach($submittedItems as $item)
+                                        <tr>
+                                            <td>
+                                                {{ $item['product']->name ?? (isset($item['submitted']['product_id']) ? 'Product #'.$item['submitted']['product_id'].' (not available)' : 'Item not available') }}
+                                                @if(($item['product']->type ?? null) === 'variable' && $item['variation'])
+                                                    — {{ $item['variation']->name }}
+                                                @endif
+                                            </td>
+                                            <td>{{ $item['variation']->sub_sku ?? $item['product']->sku ?? 'Not available' }}</td>
+                                            <td>{{ $item['submitted']['quantity'] ?? 'Not recorded' }}</td>
+                                            <td>{{ $item['unit']->short_name ?? 'Not recorded' }}</td>
+                                            <td>{{ $item['submitted']['unit_price_inc_tax'] ?? 'Not recorded' }}</td>
+                                        </tr>
+                                    @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
+                        @endif
                         @foreach($snapshot as $name => $value)
                             @if(is_array($value))
                                 <h3>{{ ucfirst(str_replace('_', ' ', $name)) }}</h3>
@@ -224,7 +282,7 @@
                                 @endif
                             </td>
                             <td>{{ $cashierName($guard->user_id) }}</td>
-                            <td><span class="bc-review-badge {{ $guard->status === 'failed' ? 'is-failed' : (in_array($guard->status, ['pending', 'posting', 'processing'], true) ? 'is-pending' : '') }}">{{ $statusLabels[$guard->status] ?? 'Needs review' }}</span></td>
+                            <td><span class="bc-review-badge {{ $guard->status === 'failed' ? 'is-failed' : (in_array($guard->status, ['pending', 'posting', 'processing'], true) ? 'is-pending' : '') }}">{{ !empty($guard->payment_review_required) ? 'Payment review required' : ($statusLabels[$guard->status] ?? 'Needs review') }}</span></td>
                             <td>{{ \Carbon\Carbon::parse($guard->updated_at)->format('d M Y, H:i') }}</td>
                             <td><a class="btn btn-default btn-sm" href="{{ route('admin.settings.business-central.sale-review', ['reference' => $guard->posting_key]) }}#sale-details">{{ $selected && $selected->posting_key === $guard->posting_key ? 'Viewing details above' : 'Review' }} <span class="sr-only">{{ $guard->invoice_no ?? $displayReference($guard->posting_key) }}</span></a></td>
                         </tr>

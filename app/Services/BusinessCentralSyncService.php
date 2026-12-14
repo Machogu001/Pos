@@ -26,6 +26,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
 use Throwable;
@@ -582,6 +583,9 @@ class BusinessCentralSyncService
             if ($guarded && ! $this->client()->hasSalesCodeunit()) {
                 throw new RuntimeException('Safe Business Central sale posting requires the updated BreMac POS sales codeunit.');
             }
+            $this->prepareBranchPaymentPlan($transaction, $mapping, $previousStatus);
+            $paymentPlan = $mapping->payment_plan;
+            $settlementReconciled = is_array($paymentPlan) && ($paymentPlan['bc_settled'] ?? false) === true;
             if ($recovering && $mapping->payment_plan === null
                 && ($transaction->payment_lines()->where('amount', '!=', 0)->exists()
                     || \App\MpesaPayment::where('business_id', $transaction->business_id)
@@ -603,6 +607,11 @@ class BusinessCentralSyncService
             $usePlan = $mapping->payment_plan !== null
                 && $this->settings->business_central_mpesa_auto_post_enabled
                 && ! $transaction->is_direct_sale;
+            if ($usePlan && $previousStatus === 'synced' && ! empty($mapping->payment_plan['retain'])
+                && $mapping->payment_plan['signature'] !== $this->paymentPlanSignature($transaction)
+                && $mapping->payment_plan['signature'] !== $this->paymentPlanSignature($transaction, true)) {
+                $this->extendSyncedPaymentPlan($transaction, $mapping);
+            }
             if ($usePlan
                 && $mapping->payment_plan['signature'] !== $this->paymentPlanSignature($transaction)
                 && $mapping->payment_plan['signature'] !== $this->paymentPlanSignature($transaction, true)) {
@@ -636,7 +645,8 @@ class BusinessCentralSyncService
                 $this->applyPosPayments($payments, $mapping);
                 if ($mapping->status !== 'synced') {
                     $updates = ['status' => 'synced', 'last_error' => null];
-                    if ($mapping->payment_plan !== null && ! $this->hasPaymentChange($mapping->payment_plan['payments'])) {
+                    if ($mapping->payment_plan !== null && empty($mapping->payment_plan['retain'])
+                        && ! $this->hasPaymentChange($mapping->payment_plan['payments'])) {
                         $updates['payment_plan'] = null;
                     }
                     $mapping->update($updates);
@@ -845,7 +855,8 @@ class BusinessCentralSyncService
                 $this->applyPosPayments($payments, $mapping);
                 if ($guarded) {
                     $updates = ['status' => 'synced', 'last_error' => null];
-                    if ($mapping->payment_plan !== null && ! $this->hasPaymentChange($mapping->payment_plan['payments'])) {
+                    if ($mapping->payment_plan !== null && empty($mapping->payment_plan['retain'])
+                        && ! $this->hasPaymentChange($mapping->payment_plan['payments'])) {
                         $updates['payment_plan'] = null;
                     }
                     $mapping->update($updates);
@@ -956,8 +967,13 @@ class BusinessCentralSyncService
                 'step' => $e->getMessage(),
             ]);
             if ($settlementReconciled || ($guarded && ($remoteStarted || $recovering))) {
+                $bcError = $e instanceof BusinessCentralResponseException && trim($e->bcMessage) !== ''
+                    ? $e->bcMessage : null;
+                if ($bcError !== null) {
+                    BusinessCentralSaleSubmission::current()?->recordBcError($bcError);
+                }
                 throw new BusinessCentralSaleReconciliationRequired(
-                    'Business Central could not confirm this sale. It is on hold for administrator reconciliation. Reference: '.BusinessCentralSaleSubmission::displayReference($postingKey),
+                    BusinessCentralSaleSubmission::reconciliationMessage($postingKey, $bcError),
                     0,
                     $e
                 );
@@ -1087,7 +1103,168 @@ class BusinessCentralSyncService
         });
     }
 
-    protected function posPaymentPayloads(Transaction $transaction): array
+    /**
+     * Serialize activation with the creation of every payment snapshot. A sale
+     * already in flight either has its original plan or is held for review.
+     */
+    protected function prepareBranchPaymentPlan(Transaction $transaction, BusinessCentralMapping $mapping, ?string $previousStatus): void
+    {
+        if (! Schema::hasColumn('business_central_mappings', 'payment_review_required')) {
+            return;
+        }
+
+        $needsReview = DB::transaction(function () use ($transaction, $mapping, $previousStatus) {
+            $settings = AdminSetting::whereKey($this->settings->id)->lockForUpdate()->firstOrFail();
+            $locked = BusinessCentralMapping::whereKey($mapping->id)->lockForUpdate()->firstOrFail();
+            $this->settings = $settings;
+            if ($locked->payment_review_required) {
+                return true;
+            }
+            if ($settings->business_central_branch_payments_enabled && ! BusinessCentralSaleSubmission::available()) {
+                throw new RuntimeException('Branch payment posting requires the Business Central sale guard.');
+            }
+            if ($locked->payment_plan !== null && $settings->business_central_branch_payments_activated_at
+                && empty($locked->payment_plan['bc_settled']) && empty($locked->payment_plan['retain'])) {
+                $plan = $locked->payment_plan;
+                $plan['retain'] = true;
+                $locked->update(['payment_plan' => $plan]);
+            }
+            if ($previousStatus === 'held' && ! $settings->business_central_branch_payments_enabled
+                && $locked->payment_plan === null) {
+                return false;
+            }
+            if ($locked->payment_plan !== null || ! $settings->business_central_mpesa_auto_post_enabled
+                || $transaction->is_direct_sale) {
+                return false;
+            }
+
+            $this->lockSalePayments($transaction);
+            $hasPayments = $transaction->payment_lines()->where('amount', '!=', 0)
+                ->where('is_return', false)->where('method', '!=', 'advance')->exists()
+                || \App\MpesaPayment::where('business_id', $transaction->business_id)
+                    ->where('consumed_by_transaction_id', $transaction->id)
+                    ->where('payment_type', 'sell')->where('transaction_status', 'paid')->exists();
+            if (! $hasPayments) {
+                return false;
+            }
+            if ($settings->business_central_branch_payments_enabled
+                && $settings->business_central_branch_payments_activated_at
+                && (! $transaction->created_at
+                    || $transaction->created_at->lte($settings->business_central_branch_payments_activated_at))) {
+                $locked->update(['payment_review_required' => true]);
+                return true;
+            }
+
+            $payments = $this->posPaymentPayloads($transaction);
+            if ($payments !== []) {
+                $locked->update(['payment_plan' => [
+                    'signature' => $this->paymentPlanSignature($transaction),
+                    'payments' => $payments,
+                    'retain' => (bool) $settings->business_central_branch_payments_enabled,
+                ]]);
+            }
+            return false;
+        });
+        $mapping->refresh();
+        if ($needsReview) {
+            throw new RuntimeException('The original BC payment codes require administrator review before this sale can be retried.');
+        }
+    }
+
+    protected function paymentMethodCode(Transaction $transaction, string $mode, ?array $approvedMethods = null, ?string $label = null): string
+    {
+        $global = $mode === 'mpesa'
+            ? $this->settings->business_central_mpesa_payment_method
+            : ($this->settings->business_central_payment_methods[$mode] ?? '');
+        if ($approvedMethods !== null) {
+            $code = trim((string) ($approvedMethods[$mode] ?? ''));
+        } elseif ($this->settings->business_central_branch_payments_enabled ?? false) {
+            $mapping = BusinessCentralLocationMapping::where('business_id', $transaction->business_id)
+                ->where('pos_location_id', $transaction->location_id)->where('enabled', true)
+                ->whereHas('posLocation', fn ($query) => $query->where('business_id', $transaction->business_id))
+                ->first();
+            if (! $mapping) {
+                throw new RuntimeException('The POS sale branch is not mapped to a Business Central location.');
+            }
+            $code = trim((string) ($mapping->payment_methods[$mode] ?? ''));
+            if ($code === '' && $this->settings->business_central_branch_payment_missing === 'global') {
+                $code = trim((string) $global);
+            }
+        } else {
+            $code = trim((string) $global);
+        }
+        if ($code === '' || strlen($code) > 10) {
+            throw new RuntimeException('Configure the '.($label ?? ($mode === 'mpesa' ? 'M-Pesa' : $mode)).' Payment Method Code in BC Payment Settings for this sale branch.');
+        }
+
+        return $code;
+    }
+
+    public function reviewedPaymentPlan(Transaction $transaction, array $methods): array
+    {
+        $payments = $this->posPaymentPayloads($transaction, $methods);
+        if ($payments === []) {
+            throw new RuntimeException('There are no automatic BC payments to approve.');
+        }
+
+        return ['signature' => $this->paymentPlanSignature($transaction), 'payments' => $payments, 'retain' => true];
+    }
+
+    protected function lockSalePayments(Transaction $transaction): void
+    {
+        $current = Transaction::where('business_id', $transaction->business_id)->whereKey($transaction->id)
+            ->lockForUpdate()->firstOrFail();
+        if ((float) $current->final_total !== (float) $transaction->final_total) {
+            throw new RuntimeException('The POS sale total changed. Reload and retry after checking its payments.');
+        }
+        $transaction->payment_lines()->lockForUpdate()->get();
+        \App\MpesaPayment::where('business_id', $transaction->business_id)
+            ->where('consumed_by_transaction_id', $transaction->id)->lockForUpdate()->get();
+    }
+
+    protected function extendSyncedPaymentPlan(Transaction $transaction, BusinessCentralMapping $mapping): void
+    {
+        DB::transaction(function () use ($transaction, $mapping) {
+            $this->settings = AdminSetting::whereKey($this->settings->id)->lockForUpdate()->firstOrFail();
+            $locked = BusinessCentralMapping::whereKey($mapping->id)->lockForUpdate()->firstOrFail();
+            $this->lockSalePayments($transaction);
+            $plan = $locked->payment_plan;
+            $newPayments = $this->posPaymentPayloads($transaction);
+            $oldPayments = collect($plan['payments'])->keyBy('receiptNumber');
+            if ($oldPayments->count() !== count($plan['payments']) || count($newPayments) <= $oldPayments->count()
+                || count(array_unique(array_column($newPayments, 'receiptNumber'))) !== count($newPayments)) {
+                throw new RuntimeException('POS payments changed after BC posting began. Reconcile this sale in Business Central before retrying.');
+            }
+            foreach ($newPayments as &$payment) {
+                $old = $oldPayments->pull($payment['receiptNumber']);
+                if ($old === null) {
+                    continue;
+                }
+                $comparison = $payment;
+                foreach (['paymentMethodCode', 'changePaymentMethodCode'] as $key) {
+                    unset($comparison[$key], $old[$key]);
+                }
+                if ($comparison !== $old) {
+                    throw new RuntimeException('POS payments changed after BC posting began. Reconcile this sale in Business Central before retrying.');
+                }
+                $original = collect($plan['payments'])->firstWhere('receiptNumber', $payment['receiptNumber']);
+                $payment['paymentMethodCode'] = $original['paymentMethodCode'];
+                if (isset($original['changePaymentMethodCode'])) {
+                    $payment['changePaymentMethodCode'] = $original['changePaymentMethodCode'];
+                }
+            }
+            unset($payment);
+            if ($oldPayments->isNotEmpty()) {
+                throw new RuntimeException('POS payments changed after BC posting began. Reconcile this sale in Business Central before retrying.');
+            }
+            $plan['payments'] = $newPayments;
+            $plan['signature'] = $this->paymentPlanSignature($transaction);
+            $locked->update(['payment_plan' => $plan]);
+        });
+        $mapping->refresh();
+    }
+
+    protected function posPaymentPayloads(Transaction $transaction, ?array $approvedMethods = null): array
     {
         if (! $this->settings->business_central_mpesa_auto_post_enabled || $transaction->is_direct_sale) {
             return [];
@@ -1104,7 +1281,6 @@ class BusinessCentralSyncService
         $change = 0;
         $mpesaTotal = 0;
         $advanceTotal = 0;
-        $methods = $this->settings->business_central_payment_methods ?? [];
         $labels = (new \App\Utils\Util())->payment_types();
         foreach ($lines as $line) {
             $amount = (int) round((float) $line->amount * 100);
@@ -1129,10 +1305,10 @@ class BusinessCentralSyncService
                 $mpesaTotal += $amount;
                 continue;
             }
-            $method = trim((string) ($methods[$line->method] ?? ''));
-            if (! isset($labels[$line->method]) || $method === '' || strlen($method) > 10) {
+            if (! isset($labels[$line->method])) {
                 throw new RuntimeException('Configure the '.$line->method.' Payment Method Code in BC Payment Settings.');
             }
+            $method = $this->paymentMethodCode($transaction, $line->method, $approvedMethods);
             // Base-36 unsigned IDs fit BC Code[20] without truncation and remain stable on retry.
             $reference = 'POS-'.strtoupper(base_convert((string) $transaction->business_id, 10, 36))
                 .'-'.strtoupper(base_convert((string) $line->id, 10, 36));
@@ -1150,10 +1326,7 @@ class BusinessCentralSyncService
         $confirmedTotal = 0;
         foreach ($receipts as $receipt) {
             $amount = (int) round((float) $receipt->amount * 100);
-            $method = trim((string) $this->settings->business_central_mpesa_payment_method);
-            if ($method === '' || strlen($method) > 10) {
-                throw new RuntimeException('Configure the M-Pesa Payment Method Code in BC Payment Settings.');
-            }
+            $method = $this->paymentMethodCode($transaction, 'mpesa', $approvedMethods);
             if (empty($receipt->mpesa_receipt_number) || strlen($receipt->mpesa_receipt_number) > 20 || $amount <= 0) {
                 throw new RuntimeException('Confirmed M-Pesa payment is missing its receipt number or valid amount.');
             }
@@ -1203,10 +1376,7 @@ class BusinessCentralSyncService
                     $payment['amount'] = ((int) round($payment['amount'] * 100) - $paymentChange) / 100;
                     $payment['netCashChange'] = $paymentChange / 100;
                 } elseif ($mode === 'mpesa' && ! empty($changeMethods['mpesa']['enabled'])) {
-                    $changeMethod = trim((string) ($methods['cash'] ?? ''));
-                    if ($changeMethod === '' || strlen($changeMethod) > 10) {
-                        throw new RuntimeException('Configure the Cash Payment Method Code in BC Payment Settings before posting M-Pesa change.');
-                    }
+                    $changeMethod = $this->paymentMethodCode($transaction, 'cash', $approvedMethods, 'Cash');
                     $payment['changeAmount'] = $paymentChange / 100;
                     $payment['changePaymentMethodCode'] = $changeMethod;
                 } else {
@@ -1296,10 +1466,11 @@ class BusinessCentralSyncService
                 ]);
             }
             if ($allocated > 0 && $payment['mode'] === 'mpesa' && ! $retainExcess) {
-                $cashMethod = trim((string) ($this->settings->business_central_payment_methods['cash'] ?? ''));
-                if ($cashMethod === '' || strlen($cashMethod) > 10) {
+                try {
+                    $this->paymentMethodCode($transaction, 'cash', null, 'Cash');
+                } catch (RuntimeException $error) {
                     throw ValidationException::withMessages([
-                        'payment' => 'Configure the Cash Payment Method Code in BC Payment Settings before posting M-Pesa change.',
+                        'payment' => $error->getMessage(),
                     ]);
                 }
             }
@@ -1321,7 +1492,7 @@ class BusinessCentralSyncService
         return false;
     }
 
-    protected function paymentPlanSignature(Transaction $transaction, bool $legacy = false): string
+    public function paymentPlanSignature(Transaction $transaction, bool $legacy = false): string
     {
         $lines = $transaction->payment_lines()->orderBy('id')
             ->get(['id', 'method', 'amount', 'is_return', 'paid_on'])->toArray();
@@ -1364,6 +1535,8 @@ class BusinessCentralSyncService
         $retryableIds = BusinessCentralMapping::where('business_id', $businessId)
             ->where('entity_type', 'sale')
             ->whereIn('status', $statuses)
+            ->when(Schema::hasColumn('business_central_mappings', 'payment_review_required'),
+                fn ($query) => $query->where('payment_review_required', false))
             ->pluck('local_id');
 
         $count = 0;
