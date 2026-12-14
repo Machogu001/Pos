@@ -353,7 +353,7 @@
                                 toast: true,
                                 position: 'top-end',
                                 showConfirmButton: false,
-                                timer: 4000,
+                                timer: 3000,
                                 timerProgressBar: true
                             });
                             Toast.fire({ icon: type, title: msg });
