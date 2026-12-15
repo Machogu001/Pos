@@ -99,12 +99,27 @@ class BusinessCentralVatService
                     if ($collection === 'customers' && (! isset($row['currencyCode']) || ! is_string($row['currencyCode']))) {
                         throw new BusinessCentralConfigurationException('BC returned an invalid customer document currency. Publish extension 1.12.0.0 or later.');
                     }
+                    if ($collection === 'items' && array_key_exists('lastDirectCost', $row)
+                        && (! is_numeric($row['lastDirectCost']) || ! is_finite((float) $row['lastDirectCost']))) {
+                        throw new BusinessCentralConfigurationException('BC returned an invalid last purchase cost for item '.$row['number'].'.');
+                    }
                     $seen[$row['number']] = true;
                 }
             }
             $this->settings->business_central_vat_configuration = $configuration;
             $this->settings->save();
         });
+    }
+
+    public function lastPurchaseCostFor(string $itemNumber, int $businessId): ?float
+    {
+        $configuration = $this->settings->business_central_vat_configuration;
+        if (! $this->enabledFor($businessId) || ! $this->matchesCompany($configuration)) {
+            return null;
+        }
+        $item = collect($configuration['items'])->firstWhere('number', $itemNumber);
+
+        return isset($item['lastDirectCost']) ? (float) $item['lastDirectCost'] : null;
     }
 
     public function taxFor(string $itemNumber, ?int $customerId = null): array

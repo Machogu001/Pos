@@ -103,6 +103,149 @@ test('independent tabs use different identities; a copied tab and refresh retain
     }
 });
 
+test('POS and Add Sale warn as a below-cost item is added, with net prices and selected units', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        for (const direct of [false, true]) {
+            const page = await preparePage(browser);
+            await page.addScriptTag({ content: 'function posUpdatePurchaseCostWarnings' +
+                posSource.split('function posUpdatePurchaseCostWarnings')[1].split('function pos_total_row')[0] });
+            await page.addScriptTag({ content: 'function calculate_discounted_unit_price' +
+                posSource.split('function calculate_discounted_unit_price')[1].split('function get_unit_price_from_discounted_unit_price')[0] });
+            await page.addScriptTag({ content: 'function pos_total_row' +
+                posSource.split('function pos_total_row')[1].split('function get_subtotal')[0] });
+            await page.evaluate(direct => {
+                $('#sale').append('<input id="product_row_count" value="0"><input id="location_id" value="1">' +
+                    '<input name="is_direct_sale" value="' + (direct ? '1' : '0') + '">' +
+                    '<table id="pos_table"><tbody></tbody></table><div class="pos_product_div"></div>');
+                $.ajax = options => options.success({
+                    success: true, enable_sr_no: '0',
+                    html_content: `<tr class="product_row" data-purchase-cost="19.1361"><td>
+                        <div class="pos-purchase-cost-warning" hidden data-message="Below purchase cost :cost"></div>
+                        <input class="pos_unit_price" value="19.13"><input class="pos_unit_price_inc_tax" value="22.19">
+                        <input class="pos_line_total" value="22.19"><input class="pos_quantity" value="1">
+                        <input class="row_discount_amount" value="0">
+                        <select class="row_discount_type"><option value="percentage">%</option><option value="fixed">Fixed</option></select>
+                        <select class="sub_unit"><option data-multiplier="1" value="each">Each</option>
+                        <option data-multiplier="10" value="pack">Pack</option></select>
+                        </td></tr>`,
+                });
+                window.pos_each_row = () => {};
+                window.posSupervisorRememberQuantity = () => {};
+                window.__read_number = input => Number(input.val()) || 0;
+                window.__getUnitMultiplier = row => Number(row.find('.sub_unit :selected').data('multiplier'));
+                window.__currency_trans_from_en = value => String(value);
+                window.__number_f = value => String(value);
+                window.__substract_percent = (value, percent) => value * (1 - percent / 100);
+                window.bcRecalculateVatRows = () => false;
+                window.get_subtotal = () => 0;
+                window.calculate_billing_details = () => {};
+                window.round_row_to_iraqi_dinnar = () => {};
+                window.__currency_convert_recursively = () => {};
+            }, direct);
+            await page.addScriptTag({ content: productRowSource });
+            await page.evaluate(() => pos_product_row(42));
+            const states = await page.evaluate(() => {
+                const row = $('#pos_table tbody tr');
+                const warning = row.find('.pos-purchase-cost-warning');
+                const states = [!warning.prop('hidden')];
+                row.find('.pos_unit_price').val('19.1361');
+                pos_total_row();
+                states.push(!warning.prop('hidden'));
+                row.find('.sub_unit').val('pack');
+                row.find('.pos_unit_price').val('191.361');
+                pos_total_row();
+                states.push(!warning.prop('hidden'));
+                row.find('.row_discount_amount').val('1');
+                pos_total_row();
+                states.push(!warning.prop('hidden'));
+                states.push(warning.text());
+                row.find('.row_discount_type').val('fixed');
+                row.find('.row_discount_amount').val('0');
+                pos_total_row();
+                states.push(!warning.prop('hidden'));
+                return states;
+            });
+            assert.deepEqual(states.slice(0, 4), [true, false, false, true]);
+            assert.match(states[4], /191\.361/);
+            assert.equal(states[5], false);
+            await page.close();
+        }
+    } finally {
+        await browser.close();
+    }
+});
+
+test('Add Sale preserves editable lines and its reference after rejection and can retry after removal', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await preparePage(browser);
+        await page.evaluate(async () => {
+            window.toastr.error = () => {};
+            $('#sale .bc-submission-token').attr('name', 'bc_submission_token');
+            $('#sale').attr('action', '/post-sale').append(`
+                <input name="contact_id" value="6">
+                <table id="pos_table"><tbody>
+                <tr id="bad"><td><input name="products[0][product_id]" value="BAD"></td></tr>
+                <tr><td><input name="products[1][product_id]" value="GOOD"></td></tr>
+                </tbody></table><button id="submit-sell">Post</button><button id="save-and-print">Print</button>`);
+            await bcPrepareSaleSubmission($('#sale'));
+            $.ajax = options => {
+                const attempts = JSON.parse(sessionStorage.getItem('attempts') || '[]');
+                attempts.push(Array.from(options.data.entries()));
+                sessionStorage.setItem('attempts', JSON.stringify(attempts));
+                options.success(attempts.length === 1
+                    ? { success: 0, integration: 'business_central', bc_submission_held: false, msg: 'Item BAD: price below cost.' }
+                    : { redirect_url: '/sale-saved' });
+            };
+            bcSubmitDirectSale($('#sale'));
+        });
+        assert.equal(await page.$eval('#direct-sale-error', el => el.textContent), 'Item BAD: price below cost.');
+        assert.equal(await page.$eval('#submit-sell', el => el.disabled), false);
+        assert.equal(await page.$eval('[name="contact_id"]', el => el.value), '6');
+        assert.equal(await page.$$('#pos_table tr').then(rows => rows.length), 2);
+        await Promise.all([
+            page.waitForNavigation(),
+            page.evaluate(() => {
+                $('#bad').remove();
+                bcSubmitDirectSale($('#sale'));
+            }),
+        ]);
+        assert.ok(page.url().endsWith('/sale-saved'));
+        const attempts = await page.evaluate(() => JSON.parse(sessionStorage.getItem('attempts')));
+        const first = Object.fromEntries(attempts[0]);
+        const second = Object.fromEntries(attempts[1]);
+        assert.equal(first.bc_submission_token, second.bc_submission_token);
+        assert.equal(second['products[0][product_id]'], undefined);
+        assert.equal(second['products[1][product_id]'], 'GOOD');
+    } finally {
+        await browser.close();
+    }
+});
+
+test('Add Sale cannot resubmit a held or unconfirmed posting outcome', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        for (const outcome of ['held', 'lost-response']) {
+            const page = await preparePage(browser);
+            await page.evaluate(outcome => {
+                window.toastr.error = () => {};
+                $('#sale').append('<input name="product" value="UNCHANGED"><button id="submit-sell">Post</button>');
+                $.ajax = options => outcome === 'held'
+                    ? options.success({ success: 0, bc_submission_held: true, msg: 'This reference needs review.' })
+                    : options.error({ status: 0 });
+                bcSubmitDirectSale($('#sale'));
+            }, outcome);
+            assert.equal(await page.$eval('#submit-sell', el => el.disabled), true);
+            assert.equal(await page.evaluate(() => $('#sale').data('bc-submitting')), true);
+            assert.equal(await page.$eval('[name="product"]', el => el.value), 'UNCHANGED');
+            await page.close();
+        }
+    } finally {
+        await browser.close();
+    }
+});
+
 test('adding the first item reserves the identity later used for posting', async () => {
     const browser = await puppeteer.launch({ headless: true });
     try {
@@ -113,7 +256,6 @@ test('adding the first item reserves the identity later used for posting', async
             $.ajax = options => options.success({
                 success: true, html_content: '<tr class="product_row"><td></td></tr>', enable_sr_no: '0',
             });
-
             window.pos_each_row = () => {};
             window.posSupervisorRememberQuantity = () => {};
             window.pos_total_row = () => {};

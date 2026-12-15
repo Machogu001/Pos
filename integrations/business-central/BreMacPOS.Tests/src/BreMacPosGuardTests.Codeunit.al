@@ -5,10 +5,23 @@ codeunit 50610 "BreMac POS Guard Tests"
 
     var
         RejectedPriceItem: Code[20];
+        GenericValidationError: Boolean;
 
     [Test]
     [TransactionModel(TransactionModel::AutoCommit)]
     procedure PriceValidationRollsBackDraftAndReturnsTheItemWithoutAHold()
+    begin
+        AssertValidationRollsBack(false, 'price_below_cost');
+    end;
+
+    [Test]
+    [TransactionModel(TransactionModel::AutoCommit)]
+    procedure OtherLineValidationRollsBackDraftAndReturnsTheItemWithoutAHold()
+    begin
+        AssertValidationRollsBack(true, 'sale_validation_failed');
+    end;
+
+    local procedure AssertValidationRollsBack(GenericError: Boolean; ExpectedErrorCode: Text)
     var
         InvoiceLine: Record "Sales Invoice Line";
         Invoice: Record "Sales Invoice Header";
@@ -56,6 +69,7 @@ codeunit 50610 "BreMac POS Guard Tests"
         Payload.Add('lines', Lines);
         Payload.WriteTo(SaleJson);
         Subscriber.SetRejectedPriceItem(InvoiceLine."No.");
+        Subscriber.SetGenericValidationError(GenericError);
         BindSubscription(Subscriber);
         Commit();
         Result.ReadFrom(Integration.PostSaleV7(SaleJson));
@@ -67,7 +81,7 @@ codeunit 50610 "BreMac POS Guard Tests"
         if Token.AsValue().AsText() <> InvoiceLine."No." then
             Error('The price error returned the wrong item.');
         Result.Get('errorCode', Token);
-        if Token.AsValue().AsText() <> 'price_below_cost' then
+        if Token.AsValue().AsText() <> ExpectedErrorCode then
             Error('The price error returned the wrong rejection code.');
         if Guard.Get(PostingKey) then
             Error('The rejected price must not leave a posting guard.');
@@ -84,11 +98,19 @@ codeunit 50610 "BreMac POS Guard Tests"
         RejectedPriceItem := ItemNumber;
     end;
 
+    procedure SetGenericValidationError(Value: Boolean)
+    begin
+        GenericValidationError := Value;
+    end;
+
     [EventSubscriber(ObjectType::Table, Database::"Sales Line", 'OnBeforeValidateEvent', 'Unit Price', false, false)]
     local procedure RejectTestPrice(var Rec: Record "Sales Line"; var xRec: Record "Sales Line"; CurrFieldNo: Integer)
     begin
-        if (RejectedPriceItem <> '') and (Rec."No." = RejectedPriceItem) then
+        if (RejectedPriceItem <> '') and (Rec."No." = RejectedPriceItem) then begin
+            if GenericValidationError then
+                Error('The selected item is blocked by a test sales validation.');
             Error('You cannot sell below the unit cost. The Last Buying Price is 19.1361.');
+        end;
     end;
 
     [Test]
