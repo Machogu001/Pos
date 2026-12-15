@@ -420,6 +420,8 @@ codeunit 50603 "BreMac POS Sales Integration"
             PaymentMethod.TestField("Bal. Account No.");
             SourceCodeSetup.Get();
             JournalLine.Init();
+            JournalLine."Journal Template Name" := 'POSPAYMENT';
+            JournalLine."Journal Batch Name" := 'POSPAYMENT';
             JournalLine.Validate("Posting Date", GetRequiredDate(Payload, 'postingDate'));
             JournalLine.Validate("Document Type", JournalLine."Document Type"::Payment);
             JournalLine."Document No." := Receipt;
