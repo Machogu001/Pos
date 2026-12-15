@@ -488,7 +488,7 @@ class SellPosController extends Controller
             if ($recoveryReference !== '') {
                 return $this->submissionFailure($request, 'A recovered sale must be finalized with Business Central enabled.');
             }
-            return $this->storeSale($request);
+            return $this->directSaleResult($request, $this->storeSale($request));
         }
 
         if (! $this->userHasAnyPermission(auth()->user(), ['sell.create', 'direct_sell.access', 'so.create'])) {
@@ -613,6 +613,16 @@ class SellPosController extends Controller
             }
         }
 
+        return $this->directSaleResult($request, $result);
+    }
+
+    private function directSaleResult(Request $request, $result)
+    {
+        if ($request->boolean('is_direct_sale') && $request->expectsJson()
+            && $result instanceof \Illuminate\Http\RedirectResponse) {
+            return response()->json(['redirect_url' => $result->getTargetUrl()]);
+        }
+
         return $result;
     }
 
@@ -630,7 +640,7 @@ class SellPosController extends Controller
             'bc_submission_held' => $held,
         ];
 
-        if (! ($direct ?? $request->boolean('is_direct_sale'))) {
+        if ($request->expectsJson() || ! ($direct ?? $request->boolean('is_direct_sale'))) {
             return $output;
         }
         $result = redirect()->back()->with('status', $output);
@@ -1460,10 +1470,8 @@ class SellPosController extends Controller
             if (get_class($e) == \App\Exceptions\AdvanceBalanceNotAvailable::class) {
                 $msg = $e->getMessage();
             }
-            if ($e instanceof \Illuminate\Validation\ValidationException
-                && (isset($e->errors()['payment']) || isset($e->errors()['products'])
-                    || isset($e->errors()['payment.change_return.method']) || isset($e->errors()['payment.change_return.account_id']))) {
-                $msg = $e->getMessage();
+            if ($e instanceof \Illuminate\Validation\ValidationException) {
+                $msg = implode("\n", \Illuminate\Support\Arr::flatten($e->errors()));
             }
             if ($e instanceof BusinessCentralSaleSyncFailed) {
                 $msg = $e->getPrevious() instanceof BusinessCentralSaleReconciliationRequired
@@ -1486,7 +1494,7 @@ class SellPosController extends Controller
             \Log::info('SellPosController::store returning (exception)', ['output' => $output, 'exception_message' => $e->getMessage(), 'user_id' => $user_id ?? null]);
         }
 
-        if (!$is_direct_sale) {
+        if (!$is_direct_sale || ($request->expectsJson() && empty($output['success']))) {
             return $output;
         } else {
             if ($input['status'] == 'draft') {
@@ -2040,7 +2048,7 @@ class SellPosController extends Controller
             && ! $request->boolean('is_suspend')
             && $request->input('status') === 'final';
         if (! $guarded) {
-            return $this->updateSale($request, $id);
+            return $this->directSaleResult($request, $this->updateSale($request, $id));
         }
         if (! auth()->user()->canAccessSuspendedSale($original)) {
             abort(403, 'Unauthorized action.');
@@ -2066,7 +2074,7 @@ class SellPosController extends Controller
             ], [
                 'invoice_no' => $original->invoice_no,
             ]), 'suspended_sale');
-            return $this->updateSale($request, $id);
+            return $this->directSaleResult($request, $this->updateSale($request, $id));
         } finally {
             $submission->finish();
         }
@@ -2817,9 +2825,11 @@ class SellPosController extends Controller
                         : BusinessCentralResponseException::messageForUser($e))
                     : __('messages.something_went_wrong'),
             ];
-            if ($e instanceof \Illuminate\Validation\ValidationException
-                && (isset($e->errors()['payment']) || isset($e->errors()['products'])
-                    || isset($e->errors()['payment.change_return.method']) || isset($e->errors()['payment.change_return.account_id']))) {
+            if ($e instanceof \Illuminate\Validation\ValidationException) {
+                $output['msg'] = implode("\n", \Illuminate\Support\Arr::flatten($e->errors()));
+            }
+            if ($e instanceof \App\Exceptions\PurchaseSellMismatch
+                || $e instanceof \App\Exceptions\AdvanceBalanceNotAvailable) {
                 $output['msg'] = $e->getMessage();
             }
             if ($e instanceof BusinessCentralSaleSyncFailed) {
@@ -2832,7 +2842,7 @@ class SellPosController extends Controller
             }
         }
 
-        if (!$is_direct_sale) {
+        if (!$is_direct_sale || ($request->expectsJson() && empty($output['success']))) {
             return $output;
         } else {
             if ($input['status'] == 'draft') {

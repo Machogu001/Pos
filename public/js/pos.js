@@ -80,6 +80,52 @@ function bcShowHeldSaleActions(form) {
     $('#modal_payment').modal('hide');
 }
 
+function bcSubmitDirectSale(form) {
+    var buttons = form.find('#submit-sell, #save-and-print').prop('disabled', true);
+    form.data('bc-submitting', true);
+    $('#direct-sale-error').remove();
+    $.ajax({
+        method: 'POST',
+        url: form.attr('action'),
+        data: new FormData(form[0]),
+        processData: false,
+        contentType: false,
+        dataType: 'json',
+        success: function(result) {
+            if (result.redirect_url) {
+                window.onbeforeunload = null;
+                window.location.assign(result.redirect_url);
+                return;
+            }
+            var message = result.msg || 'The sale outcome could not be confirmed. Check the sales list before retrying.';
+            $('<div>', { id: 'direct-sale-error', class: 'alert alert-danger', role: 'alert' })
+                .css('white-space', 'pre-line').text(message).prependTo(form);
+            if (result.integration === 'business_central' && typeof window.showBusinessCentralError === 'function') {
+                window.showBusinessCentralError(message, result.business_central_notice);
+            } else {
+                toastr.error(message, '', { escapeHtml: true, closeButton: true, timeOut: 0, extendedTimeOut: 0 });
+            }
+            if (result.success == 0 && !result.bc_submission_held && !result.bc_submission_completed) {
+                form.data('bc-submitting', false);
+                buttons.prop('disabled', false);
+            }
+        },
+        error: function(xhr) {
+            var errors = xhr.status === 422 && xhr.responseJSON && xhr.responseJSON.errors;
+            var message = errors ? Object.values(errors).flat().join('\n')
+                : 'The sale outcome could not be confirmed. Do not re-enter it as a new sale. Check the sales list and this sale reference before retrying.';
+            console.error('Add Sale submission failed.', xhr.status);
+            $('<div>', { id: 'direct-sale-error', class: 'alert alert-danger', role: 'alert' })
+                .css('white-space', 'pre-line').text(message).prependTo(form);
+            toastr.error(message, '', { escapeHtml: true, closeButton: true, timeOut: 0, extendedTimeOut: 0 });
+            if (errors) {
+                form.data('bc-submitting', false);
+                buttons.prop('disabled', false);
+            }
+        },
+    });
+}
+
 function posPreparePaymentRow(row) {
     var method = row.find('select.payment_types_dropdown').first().val();
     var previous = row.data('pos-payment-method');
@@ -1922,6 +1968,7 @@ $(document).ready(function() {
     sell_form_validator = sell_form.validate();
 
     $('button#submit-sell, button#save-and-print').click(function(e) {
+        if (sell_form.data('bc-submitting')) return false;
         //Check if product is present or not.
         if ($('table#pos_table tbody').find('.product_row').length <= 0) {
             toastr.warning(LANG.no_products_added);
@@ -1985,12 +2032,16 @@ $(document).ready(function() {
         }
 
         if (sell_form.valid()) {
-            var button = $(this).attr('disabled', true);
+            var button = sell_form.find('#submit-sell, #save-and-print').prop('disabled', true);
             var preparation = sell_form.find('[name="status"]').val() === 'final'
                 ? bcPrepareSaleSubmission(sell_form) : Promise.resolve(true);
             preparation.then(function(ready) {
                 if (!ready) {
                     button.attr('disabled', false);
+                    return;
+                }
+                if (sell_form.find('[name="status"]').val() === 'final') {
+                    bcSubmitDirectSale(sell_form);
                     return;
                 }
                 window.onbeforeunload = null;
@@ -2753,8 +2804,23 @@ function pos_each_row(row_obj) {
     __write_number(row_obj.find('input.item_tax'), unit_price_inc_tax - discounted_unit_price);
 }
 
+function posUpdatePurchaseCostWarnings() {
+    $('#pos_table tbody tr[data-purchase-cost]').each(function() {
+        var row = $(this);
+        var cost = Number(row.attr('data-purchase-cost')) * __getUnitMultiplier(row);
+        var price = calculate_discounted_unit_price(row);
+        var warning = row.find('.pos-purchase-cost-warning');
+        var belowCost = Number.isFinite(cost) && Number.isFinite(price) && price < cost - 0.00000001;
+        row.toggleClass('pos-below-purchase-cost', belowCost);
+        warning.prop('hidden', !belowCost);
+        warning.text(belowCost ? warning.attr('data-message').replace(':cost',
+            __currency_trans_from_en(cost, true, false, 4)) : '');
+    });
+}
+
 function pos_total_row() {
     bcRecalculateVatRows();
+    posUpdatePurchaseCostWarnings();
     var total_quantity = 0;
     var price_total = get_subtotal();
     $('table#pos_table tbody tr').each(function() {

@@ -1087,6 +1087,22 @@ class ProductUtil extends Util
         }
     }
 
+    public function getLastPurchaseCost(int $variationId, int $businessId): ?float
+    {
+        $cost = DB::table('purchase_lines as pl')
+            ->join('transactions as t', 't.id', '=', 'pl.transaction_id')
+            ->where('t.business_id', $businessId)->where('t.type', 'purchase')
+            ->where('t.status', 'received')->where('pl.variation_id', $variationId)
+            ->where('pl.quantity', '>', 0)
+            ->orderByDesc('t.transaction_date')->orderByDesc('pl.id')
+            ->value('pl.purchase_price');
+        $cost ??= Variation::whereKey($variationId)
+            ->whereHas('product', fn ($query) => $query->where('business_id', $businessId))
+            ->value('default_purchase_price');
+
+        return $cost === null ? null : (float) $cost;
+    }
+
     /**
      * Get all details for a product from its variation id
      *
@@ -1096,8 +1112,6 @@ class ProductUtil extends Util
      * @param  bool  $check_qty (If false qty_available is not checked)
      * @return array
      */
-
-    
     public function getDetailsFromVariation($variation_id, $business_id, $location_id = null, $check_qty = true)
     {
         $variation = Variation::with('media')->findOrFail($variation_id);

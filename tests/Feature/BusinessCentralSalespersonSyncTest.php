@@ -5445,6 +5445,14 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $line->product->update(['enable_stock' => false]);
         $line->variations->update(['default_sell_price' => 100, 'sell_price_inc_tax' => 100]);
         $vat = $this->importVatFixture($business);
+        $settings = AdminSetting::first();
+        $configuration = $settings->business_central_vat_configuration;
+        $configuration['items'][0]['lastDirectCost'] = 120.125;
+        $settings->update(['business_central_vat_configuration' => $configuration]);
+        $this->assertSame(120.125, (new \App\Services\BusinessCentralVatService($settings))
+            ->lastPurchaseCostFor('ITM00038', $business->id));
+        $this->assertNull((new \App\Services\BusinessCentralVatService($settings))
+            ->lastPurchaseCostFor('ITM00038', $business->id + 1));
         $foreign = Contact::create([
             'business_id' => $business->id, 'type' => 'customer', 'name' => 'Foreign',
             'custom_field1' => 'EXPORT', 'mobile' => '-', 'created_by' => $business->owner_id,
@@ -5467,6 +5475,8 @@ class BusinessCentralSalespersonSyncTest extends TestCase
                 $document = new \DOMDocument();
                 @$document->loadHTML($response->json('html_content'));
                 $xpath = new \DOMXPath($document);
+                $this->assertSame('120.125', $xpath->query('//tr[@data-purchase-cost]')->item(0)->getAttribute('data-purchase-cost'));
+                $this->assertSame(1, $xpath->query('//div[contains(@class, "pos-purchase-cost-warning")]')->length);
                 $this->assertSame((string) $contactId, $xpath->query('//tr[@data-bc-vat-customer]')->item(0)->getAttribute('data-bc-vat-customer'));
                 $price = $xpath->query('//input[contains(@class, "pos_unit_price_inc_tax")]')->item(0);
                 $this->assertEquals($gross, (float) str_replace(',', '', $price->getAttribute('value')));
@@ -5481,6 +5491,32 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $response = $this->getJson('http://localhost/test-vat-row/'.$line->variation_id.'/'.$sale->location_id.'?product_row=0&customer_id=99999')
             ->assertOk()->assertJson(['success' => false]);
         $this->assertSame('Selected customer ID 99999 was not found in this business. Select an active customer before selling.', $response->json('msg'));
+    }
+
+    public function test_purchase_cost_warning_uses_latest_received_net_cost_not_tax_or_import_order(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('PURCHASE-COST');
+        $line = $sale->sell_lines()->firstOrFail();
+        $util = app(\App\Utils\ProductUtil::class);
+        $this->assertEquals(10, $util->getLastPurchaseCost($line->variation_id, $business->id));
+        foreach ([
+            ['received', '2026-12-12', 19.1361],
+            ['received', '2026-12-10', 40],
+            ['ordered', '2026-12-14', 50],
+        ] as $index => [$status, $date, $cost]) {
+            $purchase = $sale->replicate();
+            $purchase->fill(['type' => 'purchase', 'status' => $status, 'transaction_date' => $date,
+                'invoice_no' => 'COST-'.$index, 'bc_posting_key' => null])->save();
+            \App\PurchaseLine::create([
+                'transaction_id' => $purchase->id, 'product_id' => $line->product_id,
+                'variation_id' => $line->variation_id, 'quantity' => 1,
+                'purchase_price' => $cost, 'pp_without_discount' => $cost,
+                'purchase_price_inc_tax' => $cost * 1.16, 'item_tax' => $cost * 0.16,
+            ]);
+        }
+        $this->assertEquals(19.1361, $util->getLastPurchaseCost($line->variation_id, $business->id));
+        $this->assertNull($util->getLastPurchaseCost($line->variation_id, $business->id + 1));
     }
 
     public function test_bc_vat_sale_rows_preserve_fractional_prices_with_zero_currency_precision(): void

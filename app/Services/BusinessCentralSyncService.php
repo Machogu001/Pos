@@ -792,11 +792,11 @@ class BusinessCentralSyncService
                         ? $client->verifyPostedSale($salePayload, $branchRouting)
                         : $client->postSale($salePayload, $branchRouting, $guarded);
                     if ($guarded && array_key_exists('rejectedBeforePosting', $posted)) {
-                        $priceItemIndex = null;
-                        if (($posted['errorCode'] ?? null) === 'price_below_cost' && is_string($posted['itemNumber'] ?? null)) {
+                        $rejectedItemIndex = null;
+                        if (is_string($posted['itemNumber'] ?? null)) {
                             foreach ($linePayloads as $index => $linePayload) {
                                 if ($linePayload['lineObjectNumber'] === $posted['itemNumber']) {
-                                    $priceItemIndex = $index;
+                                    $rejectedItemIndex = $index;
                                     break;
                                 }
                             }
@@ -805,17 +805,21 @@ class BusinessCentralSyncService
                             && ($posted['success'] ?? null) === true
                             && $posted['rejectedBeforePosting'] === true
                             && ($posted['postingKey'] ?? null) === $postingKey
-                            && (($posted['errorCode'] ?? null) === 'posting_date_not_allowed' || $priceItemIndex !== null)
+                            && (in_array($posted['errorCode'] ?? null, ['posting_date_not_allowed', 'sale_validation_failed'], true)
+                                || (($posted['errorCode'] ?? null) === 'price_below_cost' && $rejectedItemIndex !== null))
+                            && (empty($posted['itemNumber']) || $rejectedItemIndex !== null)
                             && is_string($posted['message'] ?? null)
                             && trim($posted['message']) !== ''
                             && empty($posted['id']) && empty($posted['number'])) {
                             $remoteStarted = false;
                             BusinessCentralSaleSubmission::current()?->markRemoteRejectedBeforePosting();
                             $message = $posted['message'];
-                            if ($priceItemIndex !== null) {
-                                $productName = $transaction->sell_lines->values()->get($priceItemIndex)?->product?->name;
+                            if ($rejectedItemIndex !== null) {
+                                $productName = $transaction->sell_lines->values()->get($rejectedItemIndex)?->product?->name;
                                 $message = 'Item '.$posted['itemNumber'].($productName ? ' ('.$productName.')' : '')
-                                    .': '.$message.' Correct the selling price and try again.';
+                                    .': '.$message.(($posted['errorCode'] ?? null) === 'price_below_cost'
+                                        ? ' Correct the selling price or remove this item and try again.'
+                                        : ' Correct this item or remove it and try again.');
                             }
                             throw new BusinessCentralResponseException($message, 'Business Central could not post guarded POS sale');
                         }

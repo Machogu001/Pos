@@ -192,6 +192,16 @@ Version 1.16.0.0 permits different posting keys to share an external document nu
 
 Version 1.17.0.0 adds a rollback-capable draft preparation codeunit. Confirmed below-unit-cost line-price errors return the affected item and permit price correction without a hold; uncertain failures remain protected. Publish the updated extension and assign its updated permission set. The price regression test needs an initialized sandbox with a posted item invoice, location, branch dimension, active salesperson and allowed work date; it injects a validation error without posting an invoice.
 
+Version **1.18.0.0** returns all rolled-back preparation errors as
+`sale_validation_failed` (retaining `price_below_cost` for recognized price
+errors), with the original BC message and item number where available.
+Tracking allocation and posting-number validation are included in preparation.
+POS can correct or remove rejected lines and retry the same reference without
+administrator release. Failures after the actual posting call starts remain
+protected. The VAT configuration also exports each item's **Last Direct Cost**
+for advisory net-price warnings in POS and Add Sale; run VAT synchronization
+after publishing. Build and run the sandbox rollback tests before deployment.
+
 The integration account also needs standard API permissions to:
 
 - Read companies, locations, items, customers, vendors, purchase invoices, and posted sales invoices.

@@ -578,7 +578,39 @@ Deploy this workflow by building and publishing extension 1.16.0.0, assigning it
 
 Extension **1.17.0.0** validates the guarded sale draft in a separate rollback-capable preparation codeunit before invoking sales posting. A below-unit-cost error during line price/discount validation rolls back the draft and removes only that request's incomplete guard. BC returns `rejectedBeforePosting`, the posting key, `price_below_cost`, and the affected item number. POS displays the item code/name and BC's buying-price error, keeps the form for correction, and allows the same reference to be retried with a corrected price. Successful preparation commits the draft before item tracking and posting; later failures may leave that draft and its guard for review. A SOAP fault alone, a lost response, a mismatched reference/item, or an error after preparation is not proof of non-posting and stays held. Existing holds are not automatically cleared based on their error text; verify and resolve them through administrator review.
 
-Build and sandbox-test 1.17.0.0 and assign the updated permission set before using price correction in production. Its price rollback regression test requires an initialized sandbox with a posted item invoice containing a location, branch dimension and active salesperson, and an allowed work date. The test injects a line-price rejection; it does not post a test invoice.
+Extension **1.18.0.0** extends that rollback-confirmed response to all draft
+preparation errors (`sale_validation_failed`), not just recognized price
+errors. Item tracking allocation and posting-number checks now run inside
+that preparation transaction too. The actual sales-posting call remains
+outside it: a fault after posting starts or a lost response still needs
+review because it might have posted. Duplicate protection is scoped to the
+same posting reference; never release an uncertain sale based on error text.
+
+POS and Add Sale show a persistent warning on an item whose discounted net
+unit price is below its latest available net purchase cost. Costs and prices
+are compared in the selected unit, without VAT. With BC VAT enabled, a fresh
+1.18.0.0 VAT import supplies BC's **Last Direct Cost**. Older imports or
+standalone POS use the latest received purchase by transaction date, falling
+back to the variation's configured purchase cost. This is an advisory snapshot,
+not a guarantee that BC will accept the price; BC remains authoritative.
+The warning disappears when the price/discount is corrected or the line is
+removed.
+
+Add Sale finalization now keeps the form and lines on screen after
+a failed submission, including the original reference and file inputs. A
+verified rejection shows BC's actual message and affected item, if supplied;
+correct or remove that item and post again without administrator release.
+Normal successful redirects, including save-and-print, are preserved.
+Unconfirmed HTTP responses do not unlock another submission from that form.
+Existing local validation errors are shown without turning them into BC holds.
+The configured strict/default synchronization policy is unchanged.
+
+Build and sandbox-test **1.18.0.0**, publish it and assign the permission set
+before using the expanded BC rejection handling in production. Synchronize VAT
+to import Last Direct Cost. The AL rollback regression tests require an
+initialized sandbox with a posted item invoice containing a location, branch
+dimension and active salesperson, and an allowed work date. They inject
+price and other line-validation errors; they do not post test invoices.
 
 The POS invoice number is the primary reference for saved sales. The unique posting key is a one-way hash, not an encoded invoice number; it remains available under **Technical reference for support** and cannot be decoded. The review page accepts either the grouped key or the original ungrouped key. When BC reports a payment-method mismatch, compare the original POS payment, BC payment entry and configured method before correcting anything; do not post the sale or payment again without reconciliation.
 

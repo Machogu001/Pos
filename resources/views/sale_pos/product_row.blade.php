@@ -11,8 +11,10 @@
 		? max(2, (int) session('business.currency_precision', 2))
 		: (int) session('business.currency_precision', 2);
 	$bc_vat_configuration = null;
+	$bc_vat = \App\Services\BusinessCentralVatService::forCurrentSettings();
+	$purchase_cost = $bc_vat->lastPurchaseCostFor($product->sub_sku, (int) session('user.business_id'))
+		?? app(\App\Utils\ProductUtil::class)->getLastPurchaseCost((int) $product->variation_id, (int) session('user.business_id'));
 	if (!empty($product->bc_vat_customer_id)) {
-		$bc_vat = \App\Services\BusinessCentralVatService::forCurrentSettings();
 		$bc_product = \App\Product::findOrFail($product->product_id);
 		$bc_setup = $bc_vat->taxFor($bc_product->sku, (int) $product->bc_vat_customer_id);
 		$bc_vat_configuration = ['rounding' => $bc_vat->rounding((int) $product->bc_vat_customer_id)->settings, 'rate' => $bc_setup['rate'], 'group' => $bc_setup['group']];
@@ -27,7 +29,7 @@
 	@endif
 @endforeach
 
-<tr class="product_row" data-row_index="{{$row_count}}" @if(!empty($product->bc_vat_customer_id)) data-bc-vat-customer="{{$product->bc_vat_customer_id}}" data-bc-vat-configuration="{{json_encode($bc_vat_configuration)}}" @endif @if(!empty($so_line)) data-so_id="{{$so_line->transaction_id}}" @endif>
+<tr class="product_row" data-row_index="{{$row_count}}" @if($purchase_cost !== null) data-purchase-cost="{{$purchase_cost}}" @endif @if(!empty($product->bc_vat_customer_id)) data-bc-vat-customer="{{$product->bc_vat_customer_id}}" data-bc-vat-configuration="{{json_encode($bc_vat_configuration)}}" @endif @if(!empty($so_line)) data-so_id="{{$so_line->transaction_id}}" @endif>
 	@if(!empty($bc_line_layout))
 		{{-- Business Central layout: item number in its own "No." column --}}
 		<td class="pos-itemno-cell">{{$product->sub_sku}}</td>
@@ -72,6 +74,8 @@
 			</div>
 		</div>
 
+		<div class="pos-purchase-cost-warning text-warning" role="status" hidden
+			data-message="{{ __('lang_v1.pos_below_purchase_cost') }}"></div>
 
 		<input type="hidden" class="enable_sr_no" value="{{$product->enable_sr_no}}">
 		<input type="hidden" 

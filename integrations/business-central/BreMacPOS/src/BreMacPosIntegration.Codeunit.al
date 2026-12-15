@@ -35,6 +35,7 @@ codeunit 50601 "BreMac POS Integration"
                 Row.Add('number', Item."No.");
                 Row.Add('productGroup', Item."VAT Prod. Posting Group");
                 Row.Add('taxGroupCode', Item."Tax Group Code");
+                Row.Add('lastDirectCost', Item."Last Direct Cost");
                 Items.Add(Row);
             until Item.Next() = 0;
         if Customer.FindSet() then

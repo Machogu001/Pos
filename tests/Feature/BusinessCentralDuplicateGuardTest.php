@@ -1667,7 +1667,7 @@ class BusinessCentralDuplicateGuardTest extends TestCase
             ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => false])
             ->assertJsonPath('business_central_notice', 'Sale was not saved in POS.');
         $this->assertSame('Item '.$attempts[0]['lines'][0]['lineObjectNumber'].' ('.$product->name
-            .'): You cannot sell below the unit cost. The Last Buying Price is 19.1361. Correct the selling price and try again.',
+            .'): You cannot sell below the unit cost. The Last Buying Price is 19.1361. Correct the selling price or remove this item and try again.',
             $response->json('msg'));
         $this->assertDatabaseMissing('transactions', ['invoice_no' => 'GUARD-CHECKOUT']);
         $this->assertDatabaseCount('bc_sale_submission_guards', 0);
@@ -1692,14 +1692,15 @@ class BusinessCentralDuplicateGuardTest extends TestCase
             return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
                 .$result.'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
         }]);
-        foreach (['fault', 'unknown-item'] as $case) {
+        foreach (['fault', 'unknown-item', 'unknown-validation-item'] as $case) {
             $sale = $makeSale('PRICE-'.$case);
             $key = BusinessCentralSaleSubmission::existingSaleKey($sale->business_id, $sale->id);
             $result = $case === 'fault'
                 ? '<soap:Fault><faultcode>soap:Server</faultcode><faultstring>You cannot sell below the unit cost. The Last Buying Price is 19.1361.</faultstring></soap:Fault>'
                 : '<PostSaleV7_Result><return_value>'.json_encode([
                     'success' => true, 'rejectedBeforePosting' => true, 'postingKey' => $key,
-                    'errorCode' => 'price_below_cost', 'itemNumber' => 'UNKNOWN-ITEM',
+                    'errorCode' => $case === 'unknown-validation-item' ? 'sale_validation_failed' : 'price_below_cost',
+                    'itemNumber' => 'UNKNOWN-ITEM',
                     'message' => 'You cannot sell below the unit cost.',
                 ]).'</return_value></PostSaleV7_Result>';
             try {
@@ -1712,6 +1713,122 @@ class BusinessCentralDuplicateGuardTest extends TestCase
                 'entity_type' => 'sale', 'local_id' => $sale->id, 'status' => 'held',
             ]);
         }
+    }
+
+    public static function retryableItemRejections(): array
+    {
+        return [
+            ['price_below_cost', 'You cannot sell below the unit cost. The Last Buying Price is 19.1361.'],
+            ['sale_validation_failed', 'The item is blocked for sales.'],
+        ];
+    }
+
+    /** @dataProvider retryableItemRejections */
+    public function test_add_sale_can_remove_a_rejected_item_and_post_with_the_same_reference(string $errorCode, string $bcMessage): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('direct_sell.access'));
+        AdminSetting::first()->update(['business_central_require_sale_sync' => true]);
+        $input['is_direct_sale'] = 1;
+        $input['products'][1] = $input['products'][0];
+        $product = \App\Product::findOrFail($input['products'][0]['product_id'])->replicate();
+        $product->fill(['sku' => 'GOOD-ITEM', 'name' => 'Good item'])->save();
+        $productVariation = \App\ProductVariation::create([
+            'product_id' => $product->id, 'name' => 'DUMMY', 'is_dummy' => true,
+        ]);
+        $variation = \App\Variation::findOrFail($input['products'][0]['variation_id'])->replicate();
+        $variation->fill(['product_id' => $product->id, 'product_variation_id' => $productVariation->id,
+            'sub_sku' => 'GOOD-ITEM'])->save();
+        BusinessCentralMapping::create([
+            'business_id' => $owner->business_id, 'entity_type' => 'product', 'local_id' => $product->id,
+            'bc_id' => 'good-item-id', 'bc_number' => 'GOOD-ITEM', 'status' => 'synced',
+        ]);
+        $input['products'][1]['product_id'] = $product->id;
+        $input['products'][1]['variation_id'] = $variation->id;
+        $input['final_total'] = 30;
+        $input['payment'][0]['amount'] = $input['payment'][0]['cash_tendered'] = '30';
+        $attempts = [];
+        Http::fake(['*' => function ($request) use (&$attempts, $errorCode, $bcMessage) {
+            $xml = new \DOMDocument();
+            $xml->loadXML($request->body());
+            $payload = json_decode($xml->getElementsByTagName('saleJson')->item(0)->textContent, true);
+            $attempts[] = $payload;
+            $result = count($attempts) === 1
+                ? ['success' => true, 'rejectedBeforePosting' => true, 'postingKey' => $payload['postingKey'],
+                    'errorCode' => $errorCode, 'itemNumber' => $payload['lines'][0]['lineObjectNumber'],
+                    'message' => $bcMessage]
+                : ['success' => true, 'id' => 'posted-id', 'number' => 'BC-TEST'];
+
+            return Http::response('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<PostSaleV7_Result><return_value>'.json_encode($result).'</return_value></PostSaleV7_Result>'
+                .'</soap:Body></soap:Envelope>', 200, ['Content-Type' => 'text/xml']);
+        }]);
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => false])
+            ->assertJsonPath('business_central_notice', 'Sale was not saved in POS.')
+            ->assertJsonPath('msg', fn ($message) => str_contains($message, $bcMessage)
+                && str_contains($message, 'Item '.$attempts[0]['lines'][0]['lineObjectNumber']));
+        $this->assertDatabaseCount('bc_sale_submission_guards', 0);
+        $this->assertSame(1, \App\Transaction::where('type', 'sell')->count());
+
+        unset($input['products'][0]);
+        $input['final_total'] = 15;
+        $input['payment'][0]['amount'] = $input['payment'][0]['cash_tendered'] = '15';
+        $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+            ->assertOk()->assertJsonPath('redirect_url', fn ($url) => str_contains($url, '#bc-sale-completed='));
+        $this->assertCount(2, $attempts);
+        $this->assertCount(1, $attempts[1]['lines']);
+        $this->assertSame('GOOD-ITEM', $attempts[1]['lines'][0]['lineObjectNumber']);
+        $this->assertSame($attempts[0]['postingKey'], $attempts[1]['postingKey']);
+        $this->assertDatabaseHas('bc_sale_submission_guards', ['status' => 'completed']);
+    }
+
+    public function test_confirmed_document_validation_error_is_retryable_without_an_item(): void
+    {
+        $sale = ($this->saleFactory())('GUARD-DOCUMENT-VALIDATION');
+        $key = BusinessCentralSaleSubmission::existingSaleKey($sale->business_id, $sale->id);
+        Http::fake(['*' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+            .'<PostSaleV7_Result><return_value>'.json_encode([
+                'success' => true, 'rejectedBeforePosting' => true, 'postingKey' => $key,
+                'errorCode' => 'sale_validation_failed', 'message' => 'The customer is blocked.',
+            ]).'</return_value></PostSaleV7_Result></soap:Body></soap:Envelope>',
+            200, ['Content-Type' => 'text/xml']
+        )]);
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('The document validation error must be shown.');
+        } catch (\App\Exceptions\BusinessCentralResponseException $error) {
+            $this->assertSame('The customer is blocked.', $error->bcMessage);
+        }
+        $this->assertDatabaseHas('business_central_mappings', [
+            'entity_type' => 'sale', 'local_id' => $sale->id, 'status' => 'failed',
+        ]);
+    }
+
+    public function test_local_validation_errors_are_specific_and_do_not_hold_pos_or_add_sale(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $util = \Mockery::mock(\App\Utils\ProductUtil::class)->makePartial();
+        $util->shouldReceive('calculateInvoiceTotal')->andThrow(
+            \Illuminate\Validation\ValidationException::withMessages([
+                'products.0.unit_price' => ['Item ITM00038 has an invalid selling price.'],
+            ])
+        );
+        $this->app->instance(\App\Utils\ProductUtil::class, $util);
+        Http::fake();
+        foreach ([true, false] as $enabled) {
+            AdminSetting::first()->update(['business_central_enabled' => $enabled]);
+            $this->app->forgetInstance(BusinessCentralSyncService::class);
+            foreach ([0, 1] as $direct) {
+                $input['is_direct_sale'] = $direct;
+                $response = $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input)
+                    ->assertOk()->assertJson(['success' => 0, 'msg' => 'Item ITM00038 has an invalid selling price.']);
+                $this->assertFalse($response->json('bc_submission_held') ?? false);
+                $this->assertDatabaseCount('bc_sale_submission_guards', 0);
+            }
+        }
+        Http::assertNothingSent();
     }
 
     public function test_saved_sale_can_retry_after_confirmed_pre_post_date_rejection(): void

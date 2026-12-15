@@ -103,25 +103,27 @@ codeunit 50603 "BreMac POS Sales Integration"
         if not Preparation.Run() then begin
             PreparationError := GetLastErrorText();
             Preparation.GetPriceItem(PriceItemNumber, PriceItemDescription);
+            Guard.LockTable();
+            Guard.Get(PostingKey);
+            Guard.TestField(Completed, false);
+            Guard.TestField("Payload Hash", PayloadHash);
+            Guard.Delete(true);
+            Response.Add('success', true);
+            Response.Add('rejectedBeforePosting', true);
+            Response.Add('postingKey', PostingKey);
             if (PriceItemNumber <> '') and
                (StrPos(LowerCase(PreparationError), 'you cannot sell below the unit cost.') = 1)
-            then begin
-                Guard.LockTable();
-                Guard.Get(PostingKey);
-                Guard.TestField(Completed, false);
-                Guard.TestField("Payload Hash", PayloadHash);
-                Guard.Delete(true);
-                Response.Add('success', true);
-                Response.Add('rejectedBeforePosting', true);
-                Response.Add('postingKey', PostingKey);
-                Response.Add('errorCode', 'price_below_cost');
+            then
+                Response.Add('errorCode', 'price_below_cost')
+            else
+                Response.Add('errorCode', 'sale_validation_failed');
+            if PriceItemNumber <> '' then begin
                 Response.Add('itemNumber', PriceItemNumber);
                 Response.Add('itemDescription', PriceItemDescription);
-                Response.Add('message', PreparationError);
-                Response.WriteTo(ResponseJson);
-                exit(ResponseJson);
             end;
-            Error('%1', PreparationError);
+            Response.Add('message', PreparationError);
+            Response.WriteTo(ResponseJson);
+            exit(ResponseJson);
         end;
         DraftNo := Preparation.GetDraftNo();
         SalesHeader.Get(SalesHeader."Document Type"::Order, DraftNo);
@@ -793,6 +795,9 @@ codeunit 50603 "BreMac POS Sales Integration"
     begin
         Payload.ReadFrom(SaleJson);
         PrepareSale(SaleJson, DraftNo, ResponseJson, GetOptionalBoolean(Payload, 'usePosLocation'), true, SalesHeader);
+        if GetOptionalBoolean(Payload, 'allocateItemTracking') then
+            AllocateItemTracking(SalesHeader);
+        EnsurePostingNumbersAvailable(SalesHeader);
     end;
 
     procedure GetPriceValidationItem(var ItemNumber: Code[20]; var ItemDescription: Text)
@@ -921,9 +926,11 @@ codeunit 50603 "BreMac POS Sales Integration"
     begin
         ExternalDocumentNumber := SalesHeader."External Document No.";
         CustomerNumber := SalesHeader."Sell-to Customer No.";
-        if AllocateTracking then
-            AllocateItemTracking(SalesHeader);
-        EnsurePostingNumbersAvailable(SalesHeader);
+        if not GuardedSale then begin
+            if AllocateTracking then
+                AllocateItemTracking(SalesHeader);
+            EnsurePostingNumbersAvailable(SalesHeader);
+        end;
         SalesHeader.SendToPosting(Codeunit::"Sales-Post");
 
         if GuardedSale then begin
@@ -992,6 +999,8 @@ codeunit 50603 "BreMac POS Sales Integration"
             if Quantity <= 0 then
                 Error('POS sale quantity must be greater than zero for item %1.', ItemNumber);
             Item.Get(ItemNumber);
+            PriceValidationItemNumber := ItemNumber;
+            PriceValidationItemDescription := Item.Description;
             if UnitOfMeasureCode = '' then
                 UnitOfMeasureCode := Item."Base Unit of Measure";
             if not ItemUnitOfMeasure.Get(ItemNumber, UnitOfMeasureCode) then
@@ -1021,8 +1030,6 @@ codeunit 50603 "BreMac POS Sales Integration"
             if BranchDimension <> '' then
                 SalesLine.ValidateShortcutDimCode(1, BranchDimension);
             SalesLine.Validate(Quantity, Quantity);
-            PriceValidationItemNumber := ItemNumber;
-            PriceValidationItemDescription := Item.Description;
             SalesLine.Validate("Unit Price", UnitPrice);
             if DiscountPercent <> 0 then
                 SalesLine.Validate("Line Discount %", DiscountPercent)

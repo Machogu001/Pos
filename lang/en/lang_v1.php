@@ -78,6 +78,7 @@ return [
     'Uncategorised' => 'Uncategorised',
     'no_products_to_display' => 'No Products to display',
     'item_out_of_stock' => 'Product out of stock',
+    'pos_below_purchase_cost' => 'Selling price is below the latest available purchase cost (:cost) for this unit. Correct the price or remove this item before posting.',
     'pos_approve_removal' => 'Approve POS line removal and cancellation',
     'pos_supervisor_title' => 'Supervisor approval required',
     'pos_supervisor_password' => 'Supervisor password or PIN',
