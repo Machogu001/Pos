@@ -70,6 +70,7 @@ $(document).ready(function() {
                 if ($('#stock_alert_location').length > 0) {
                     d.location_id = $('#stock_alert_location').val();
                 }
+                d.sort_by = $('#stock_alert_sort_by').val();
             }
         },
         fnDrawCallback: function(oSettings) {
@@ -77,7 +78,7 @@ $(document).ready(function() {
         },
     });
 
-    $('#stock_alert_location').change( function(){
+    $('#stock_alert_location, #stock_alert_sort_by').change( function(){
         stock_alert_table.ajax.reload();
     });
     //payment dues datatables
