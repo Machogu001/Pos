@@ -1038,6 +1038,7 @@
 
                                 <div class="col-12 sys-tab-pane" id="sys-setup-bc-sync">
                                     <input type="hidden" name="business_central_sync_schedule_enabled" value="0">
+                                    <input type="hidden" name="business_central_customer_kra_pin_enabled" value="0">
                                     <div class="sched-card h-100">
                                         <div class="sched-card__head">
                                             <div class="sched-card__icon" style="background:#e0f2fe;color:#0369a1;"><i class="fas fa-sync-alt"></i></div>
@@ -1054,6 +1055,22 @@
                                         </div>
                                         <div class="sched-card__hint">Automatically sync BC data and retry eligible pending sales.</div>
                                         <div class="sched-card__note">Turning this off also stops the nightly full reconciliation; manual sync and normal sale posting remain available. A sync already running continues. Business Central integration must be enabled and the server scheduler must run every minute.</div>
+                                        <div class="bc-toggle-card mt-3">
+                                            <div class="bc-toggle-copy">
+                                                <label class="fw-bold mb-1" for="businessCentralCustomerKraPinEnabled">Capture customer KRA PIN per invoice</label>
+                                                <small class="text-muted d-block">Shows the KRA PIN field during POS and Add Sale checkout and sends it to BC VAT Registration No. Entries must use exactly 11 characters: one letter, nine digits, then one letter. Requires BreMacPOS 1.19.9.0 or later.</small>
+                                            </div>
+                                            <div class="bc-toggle-control">
+                                                <input class="bc-toggle-input" type="checkbox"
+                                                       name="business_central_customer_kra_pin_enabled"
+                                                       id="businessCentralCustomerKraPinEnabled" value="1"
+                                                       {{ ($settings?->business_central_customer_kra_pin_enabled ?? true) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralCustomerKraPinEnabled">
+                                                    <span class="sr-only">Toggle customer KRA PIN capture</span>
+                                                </label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
                                         <div class="sched-card__row mt-2">
                                             <label class="sched-card__lbl" for="businessCentralSyncInterval">Every</label>
                                             <input type="number" class="form-control form-control-sm sched-card__time"
@@ -1850,6 +1867,10 @@
                                        onclick="navigateBusinessCentralSetup(this, 'bc-setup-invoices'); return false;">
                                         <span class="bc-nav-number">6</span><span><strong>Invoice reports</strong><small>Registered and walk-in</small></span>
                                     </a>
+                                    <a href="#bcPaymentSettingsModal" class="list-group-item list-group-item-action"
+                                       onclick="navigateBusinessCentralPaymentSettings(this); return false;">
+                                        <span class="bc-nav-number">7</span><span><strong>Payment settings</strong><small>Methods and branch cashbooks</small></span>
+                                    </a>
                                 </div>
                                 <div class="alert alert-info small mt-3 mb-0">
                                     <i class="fas fa-info-circle me-1"></i>
@@ -1945,7 +1966,6 @@
                                             <div class="bc-toggle-copy">
                                                 <label class="fw-bold mb-1" for="businessCentralMpesaAutoPost">Automatically post and apply POS payments</label>
                                                 <small class="text-muted d-block">On: POS payments use their configured BC Payment Method Codes; M-Pesa requires a confirmed receipt. Advance remains BC-managed. Requires extension 1.9.0.0 or later. Off: invoices still sync without automatic payment posting.</small>
-                                                <button type="button" class="btn btn-outline-primary btn-sm mt-2" onclick="openBusinessCentralPaymentSettings()">BC Payment Settings</button>
                                             </div>
                                             <div class="bc-toggle-control">
                                                 <input class="bc-toggle-input" type="checkbox" name="business_central_mpesa_auto_post_enabled"
@@ -2162,9 +2182,6 @@
                                                    value="{{ $settings?->business_central_sales_codeunit_url ?? '' }}"
                                                    placeholder="https://bc-server:7047/{instance}/WS/COMPANY/Codeunit/BreMacPOSSalesIntegration">
                                             <small class="text-muted">Required for location-aware Business Central sale posting and configured BC invoice reports.</small>
-                                            <div class="mt-2">
-                                                <button type="button" class="btn btn-outline-primary btn-sm" onclick="openBusinessCentralPaymentSettings()">BC Payment Settings</button>
-                                            </div>
                                         </div>
                                     </div>
                                 </div>
@@ -4349,6 +4366,16 @@
                     openModal('businessCentralModal');
                 }).modal('show');
             }).modal('hide');
+        }
+
+        function navigateBusinessCentralPaymentSettings(link) {
+            document.querySelectorAll('#businessCentralModal .bc-setup-nav .list-group-item').forEach(function(item) {
+                item.classList.remove('active');
+                item.removeAttribute('aria-current');
+            });
+            link.classList.add('active');
+            link.setAttribute('aria-current', 'step');
+            openBusinessCentralPaymentSettings();
         }
 
         function openModal(modalId) {

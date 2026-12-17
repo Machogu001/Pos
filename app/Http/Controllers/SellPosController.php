@@ -700,6 +700,23 @@ class SellPosController extends Controller
         return $result;
     }
 
+    private function validatedCustomerKraPin(Request $request, int $businessId): ?string
+    {
+        if (! app(BusinessCentralSyncService::class)->capturesCustomerKraPinFor($businessId)) {
+            return null;
+        }
+
+        $pin = strtoupper(trim((string) $request->input('customer_kra_pin')));
+        $request->merge(['customer_kra_pin' => $pin]);
+        $request->validate([
+            'customer_kra_pin' => ['nullable', 'regex:/\A[A-Z][0-9]{9}[A-Z]\z/'],
+        ], [
+            'customer_kra_pin.regex' => __('sale.customer_kra_pin_format_error'),
+        ]);
+
+        return $pin !== '' ? $pin : null;
+    }
+
     private function submissionFailure(Request $request, string $message, bool $completed = false, ?bool $direct = null, bool $held = false)
     {
         $output = [
@@ -762,6 +779,7 @@ class SellPosController extends Controller
 
         try {
             $input = $request->except('_token');
+            $input['customer_kra_pin'] = $this->validatedCustomerKraPin($request, (int) $request->session()->get('user.business_id'));
             if (($input['type'] ?? 'sell') === 'sell') {
                 unset($input['invoice_no']);
                 if ($request->attributes->has('bc_reserved_invoice_number')) {
@@ -2201,6 +2219,7 @@ class SellPosController extends Controller
 
         try {
             $input = $request->except('_token');
+            $input['customer_kra_pin'] = $this->validatedCustomerKraPin($request, (int) $original->business_id);
             if ($original->type === 'sell') {
                 unset($input['invoice_no']);
             }

@@ -31,6 +31,12 @@ class Transaction extends Model
         'bc_invoice_payment_synced_at' => 'datetime',
     ];
 
+    public function setCustomerKraPinAttribute($value): void
+    {
+        $pin = strtoupper(trim((string) $value));
+        $this->attributes['customer_kra_pin'] = $pin !== '' ? $pin : null;
+    }
+
     public function usesBusinessCentralPayments(): bool
     {
         return $this->type === 'sell'

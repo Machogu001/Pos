@@ -60,6 +60,14 @@ all BC pricing customizations. With pricing checkout off, existing selling behav
 legacy price API refuses requests when extended price calculation is enabled,
 rather than returning an incomplete set of active prices.
 
+Version **1.19.9.0** accepts the optional per-invoice `customerKraPin` value
+from POS and writes it to **Sales Header - VAT Registration No.** before the
+invoice is posted. POS accepts exactly one leading letter, nine digits and one
+trailing letter. The POS sale stores the PIN on the transaction, so changing a
+customer does not change or reuse it on another invoice. Republish the
+extension before using this field; without the sales codeunit, POS rejects a
+sale with a KRA PIN rather than silently omitting it.
+
 The `2026_12_16_000001_create_bc_price_snapshots.php` migration and
 snapshot service provide storage for validated legacy or extended prices, customer
 contexts, default item prices and their VAT settings, item unit conversions, VAT/currency configuration

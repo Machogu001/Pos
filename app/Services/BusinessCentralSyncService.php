@@ -91,6 +91,12 @@ class BusinessCentralSyncService
             && (bool) $this->settings->business_central_require_sale_sync;
     }
 
+    public function capturesCustomerKraPinFor(?int $businessId = null): bool
+    {
+        return $this->enabledFor($businessId)
+            && (bool) ($this->settings->business_central_customer_kra_pin_enabled ?? false);
+    }
+
     protected function recoversHeldSales(): bool
     {
         return (bool) ($this->settings->business_central_recover_held_sales
@@ -815,6 +821,9 @@ class BusinessCentralSyncService
                     $salePayload = [
                         'externalDocumentNumber' => (string) $transaction->invoice_no,
                         'customerNumber' => $customerNumber,
+                        'customerKraPin' => $this->capturesCustomerKraPinFor((int) $transaction->business_id)
+                            ? (string) ($transaction->customer_kra_pin ?? '')
+                            : '',
                         'postingDate' => $invoiceDate,
                         'salespersonCode' => $salesperson->code,
                         'locationCode' => $locationCode,
@@ -920,6 +929,11 @@ class BusinessCentralSyncService
                 ]);
 
                 return true;
+            }
+
+            if ($this->capturesCustomerKraPinFor((int) $transaction->business_id)
+                && ! empty($transaction->customer_kra_pin)) {
+                throw new RuntimeException('Posting a per-invoice customer KRA PIN requires the updated BreMac POS sales codeunit in Business Central.');
             }
 
             $existingInvoices = $client->getCollection('salesInvoices', [

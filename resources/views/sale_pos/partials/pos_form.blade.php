@@ -56,6 +56,26 @@
 		</div>
 	</div>
 </div>
+@if(app(\App\Services\BusinessCentralSyncService::class)->capturesCustomerKraPinFor((int) session('user.business_id')))
+	<div class="row">
+		<div class="col-md-4">
+			<div class="form-group">
+				{!! Form::label('customer_kra_pin', __('sale.customer_kra_pin') . ':') !!}
+				{!! Form::text('customer_kra_pin', !empty($transaction) ? $transaction->customer_kra_pin : null, [
+					'class' => 'form-control text-uppercase',
+					'id' => 'customer_kra_pin',
+					'minlength' => 11,
+					'maxlength' => 11,
+					'pattern' => '[A-Z][0-9]{9}[A-Z]',
+					'title' => __('sale.customer_kra_pin_format_help'),
+					'autocapitalize' => 'characters',
+					'placeholder' => __('sale.customer_kra_pin_placeholder'),
+				]) !!}
+				<small class="text-muted">@lang('sale.customer_kra_pin_help')</small>
+			</div>
+		</div>
+	</div>
+@endif
 <div class="row">
 	@if(!empty($pos_settings['show_invoice_layout']))
 	<div class="col-md-4">
