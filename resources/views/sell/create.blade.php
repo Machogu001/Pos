@@ -60,6 +60,7 @@
 	<input type="hidden" id="default_sale_unit_page" value="direct">
 @endif
 	{!! Form::open(['url' => action([\App\Http\Controllers\SellPosController::class, 'store']), 'method' => 'post', 'id' => 'add_sell_form', 'files' => true ]) !!}
+	@include('sale_pos.partials.bc_pricing_checkout')
 	@if(!empty($bc_submission_guard))
 		<input type="hidden" name="bc_submission_token" class="bc-submission-token"
 			data-storage-key="bc_sale_submission_{{ session('user.business_id') }}_{{ session('user.id') }}">

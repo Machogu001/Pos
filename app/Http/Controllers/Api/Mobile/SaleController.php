@@ -239,6 +239,7 @@ class SaleController extends BaseMobileController
                 $posRequest->headers->set('Accept', 'application/json');
                 $posRequest->setLaravelSession($request->session());
                 $posRequest->setUserResolver(fn () => $user);
+                $posRequest->attributes->set('bc_mobile_sale', true);
                 if ($bcSubmission !== null) {
                     $posRequest->attributes->set('bc_sale_submission', $bcSubmission);
                     $posRequest->attributes->set('bc_reserved_invoice_number', $data['invoice_no']);

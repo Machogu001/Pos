@@ -84,6 +84,9 @@ class SyncBusinessCentral extends Command
             if ($result['invoice_payments_unresolved'] > 0) {
                 $this->warn($result['invoice_payments_unresolved'].' invoice balance(s) remain unresolved. Check invoice settlement details or the synchronization log.');
             }
+            if (! empty($result['price_sync_warning'])) {
+                $this->warn($result['price_sync_warning']);
+            }
 
             return self::SUCCESS;
         } catch (Throwable $e) {

@@ -14,6 +14,7 @@ use App\BusinessLocation;
 use App\BusinessCentralLocationMapping;
 use App\BusinessCentralSalesperson;
 use App\Services\BusinessCentralClient;
+use App\Services\BusinessCentralPriceSnapshotService;
 use App\Services\BusinessCentralSaleSubmission;
 use App\Services\BusinessCentralSyncService;
 use App\Services\SellPostingAuditService;
@@ -1341,6 +1342,8 @@ class AdminController extends Controller
             'business_central_item_tracking_enabled' => 'nullable|boolean',
             'business_central_item_barcodes_enabled' => 'nullable|boolean',
             'business_central_vat_enabled' => 'nullable|boolean',
+            'business_central_price_snapshot_sync_enabled' => 'nullable|boolean',
+            'business_central_pricing_checkout_enabled' => 'nullable|boolean',
             'business_central_vat_catalog_group' => 'nullable|required_if:business_central_vat_enabled,1|string|max:20',
             'business_central_branch_routing_enabled' => 'nullable|boolean',
             'business_central_business_id' => 'nullable|required_if:business_central_enabled,1|integer|exists:business,id',
@@ -1402,6 +1405,40 @@ class AdminController extends Controller
         $settings = AdminSetting::firstOrCreate([]);
         $branchBusinessChanged = $request->has('business_central_business_id')
             && (int) $request->input('business_central_business_id') !== (int) $settings->business_central_business_id;
+
+        if ($request->has('business_central_price_snapshot_sync_enabled')
+            || $request->has('business_central_pricing_checkout_enabled')) {
+            if (! Schema::hasColumn('admin_settings', 'business_central_price_snapshot_sync_enabled')
+                || ! Schema::hasColumn('admin_settings', 'business_central_pricing_checkout_enabled')
+                || ! Schema::hasTable('business_central_price_snapshots')) {
+                throw ValidationException::withMessages(['business_central_price_snapshot_sync_enabled' => 'Install the Business Central pricing migrations first.']);
+            }
+        }
+        $pricingSettings = clone $settings;
+        $pricingSettings->fill($request->only([
+            'business_central_enabled', 'business_central_business_id', 'business_central_company_id',
+            'business_central_api_url', 'business_central_inventory_url', 'business_central_sales_codeunit_url',
+            'business_central_vat_enabled', 'business_central_price_snapshot_sync_enabled',
+            'business_central_pricing_checkout_enabled',
+        ]));
+        if ($pricingSettings->business_central_price_snapshot_sync_enabled && ! $pricingSettings->business_central_enabled) {
+            throw ValidationException::withMessages(['business_central_price_snapshot_sync_enabled' => 'Enable Business Central before synchronizing sales prices.']);
+        }
+        if ($pricingSettings->business_central_pricing_checkout_enabled) {
+            if (! $pricingSettings->business_central_enabled || ! $pricingSettings->business_central_price_snapshot_sync_enabled
+                || ! $pricingSettings->business_central_vat_enabled || ! BusinessCentralSaleSubmission::available()
+                || trim((string) $pricingSettings->business_central_sales_codeunit_url) === '') {
+                throw ValidationException::withMessages(['business_central_pricing_checkout_enabled' => 'BC pricing checkout requires BC, price sync, VAT, the sale guard and the sales codeunit.']);
+            }
+            try {
+                $snapshot = app(BusinessCentralPriceSnapshotService::class)->current($pricingSettings);
+            } catch (\RuntimeException|\JsonException $error) {
+                throw ValidationException::withMessages(['business_central_pricing_checkout_enabled' => $error->getMessage()]);
+            }
+            if (! empty($snapshot['promotions']['giftRules'])) {
+                throw ValidationException::withMessages(['business_central_pricing_checkout_enabled' => 'Configured BC gift rules are not supported by pricing checkout.']);
+            }
+        }
 
         if ($request->has('business_central_branch_payments_enabled')) {
             if (! Schema::hasColumn('business_central_mappings', 'payment_review_required')) {
@@ -1564,6 +1601,8 @@ class AdminController extends Controller
                 'business_central_item_barcodes_enabled',
                 'business_central_vat_enabled',
                 'business_central_vat_catalog_group',
+                'business_central_price_snapshot_sync_enabled',
+                'business_central_pricing_checkout_enabled',
                 'business_central_branch_routing_enabled',
                 'business_central_business_id',
                 'business_central_location_id',

@@ -104,6 +104,46 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         ]);
     }
 
+    public function test_guarded_priced_sale_sends_selected_unit_bonus_once(): void
+    {
+        $sale = ($this->saleFactory())('GUARD-BC-BONUS');
+        $line = $sale->sell_lines()->with('product')->firstOrFail();
+        $unit = \App\Unit::create([
+            'business_id' => $sale->business_id, 'actual_name' => 'Wholesale', 'short_name' => 'WHL',
+            'allow_decimal' => true, 'created_by' => $sale->created_by,
+        ]);
+        \App\ProductUnitConversion::create([
+            'business_id' => $sale->business_id, 'product_id' => $line->product_id,
+            'unit_id' => $unit->id, 'qty_per_base' => 100,
+        ]);
+        $line->update([
+            'sub_unit_id' => $unit->id, 'quantity' => 200, 'bonus_quantity' => 100,
+            'bc_unit_multiplier' => 100, 'bc_bonus_quantity' => 100,
+        ]);
+        Http::fake(['*' => Http::response(
+            '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+            .'<PostSaleV8_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration">'
+            .'<return_value>{"success":true,"id":"posted-id","number":"BC-TEST"}</return_value>'
+            .'</PostSaleV8_Result></soap:Body></soap:Envelope>',
+            200, ['Content-Type' => 'text/xml']
+        )]);
+
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        Http::assertSentCount(1);
+        Http::assertSent(function ($request) {
+            $xml = new \DOMDocument();
+            $xml->loadXML($request->body());
+            $payload = json_decode($xml->getElementsByTagName('saleJson')->item(0)->textContent, true, 512, JSON_THROW_ON_ERROR);
+
+            return str_ends_with($request->header('SOAPAction')[0], ':PostSaleV8')
+                && $payload['lines'][0]['quantity'] === 2
+                && $payload['lines'][0]['bonusQuantity'] === 1
+                && $payload['lines'][0]['expectedQtyPerUnit'] === 100
+                && $payload['lines'][0]['expectedBaseQuantity'] === 300;
+        });
+    }
+
     public function test_held_sale_recovers_only_after_bc_verifies_the_original_payload(): void
     {
         $sale = ($this->saleFactory())('GUARD-RECOVER');
@@ -1916,6 +1956,100 @@ class BusinessCentralDuplicateGuardTest extends TestCase
         $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-mobile', $input)
             ->assertOk();
         $this->assertSame(1, \App\Transaction::where('staff_note', 'mobile_ref:mobile-completed')->count());
+    }
+
+    public function test_checkout_validation_does_not_roll_back_the_callers_transaction(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        AdminSetting::first()->update([
+            'business_central_pricing_checkout_enabled' => true,
+            'business_central_vat_enabled' => false,
+        ]);
+        $input['status'] = 'draft';
+        DB::beginTransaction();
+        $level = DB::transactionLevel();
+        try {
+            $response = $this->actingAs($owner)->withSession($session)->postJson('/test-guarded-pos', $input);
+            $response->assertOk()->assertJson(['success' => 0]);
+            $this->assertStringContainsString('requires synchronized BC VAT', $response->json('msg'));
+            $this->assertSame($level, DB::transactionLevel());
+        } finally {
+            DB::rollBack();
+        }
+    }
+
+    public function test_bc_checkout_does_not_allow_replacing_an_existing_sale_line_item(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('direct_sell.access'));
+        $sale = \App\Transaction::where('invoice_no', 'GUARD-FIXTURE')->firstOrFail();
+        $sale->update(['status' => 'draft', 'is_direct_sale' => true]);
+        AdminSetting::first()->update([
+            'business_central_pricing_checkout_enabled' => true,
+            'business_central_vat_enabled' => true,
+        ]);
+        $input['status'] = 'draft';
+        $input['is_direct_sale'] = 1;
+        $input['products'][0]['transaction_sell_lines_id'] = $sale->sell_lines()->firstOrFail()->id;
+        $input['products'][0]['variation_id']++;
+        Route::middleware('web')->put('/test-priced-line/{id}', [\App\Http\Controllers\SellPosController::class, 'update']);
+
+        $response = $this->actingAs($owner)->withSession($session)->putJson('/test-priced-line/'.$sale->id, $input);
+        $response->assertOk()->assertJson(['success' => 0]);
+        $this->assertStringContainsString('sale line item changed', $response->json('msg'));
+    }
+
+    public function test_bc_priced_draft_finalization_acquires_guard_before_requoting(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('direct_sell.access'));
+        $sale = \App\Transaction::where('invoice_no', 'GUARD-FIXTURE')->firstOrFail();
+        $sale->update(['status' => 'draft', 'is_direct_sale' => true, 'is_suspend' => false]);
+        AdminSetting::first()->update([
+            'business_central_pricing_checkout_enabled' => true,
+            'business_central_vat_enabled' => true,
+        ]);
+        $input['is_direct_sale'] = 1;
+        $input['products'][0]['transaction_sell_lines_id'] = $sale->sell_lines()->firstOrFail()->id;
+        $validator = \Mockery::mock(\App\Services\BusinessCentralCheckoutQuoteService::class);
+        $validator->shouldReceive('validate')->once()->andReturnUsing(function () use ($sale) {
+            $submission = BusinessCentralSaleSubmission::current();
+            $this->assertNotNull($submission);
+            $this->assertSame(
+                BusinessCentralSaleSubmission::existingSaleKey($sale->business_id, $sale->id),
+                $submission->postingKey
+            );
+            throw new \App\Exceptions\BusinessCentralConfigurationException('Test quote rejected.');
+        });
+        $this->app->instance(\App\Services\BusinessCentralCheckoutQuoteService::class, $validator);
+        Route::middleware('web')->put('/test-priced-draft/{id}', [\App\Http\Controllers\SellPosController::class, 'update']);
+
+        $response = $this->actingAs($owner)->withSession($session)->putJson('/test-priced-draft/'.$sale->id, $input);
+        $response->assertOk()->assertJson(['success' => 0]);
+        $this->assertStringContainsString('Test quote rejected.', $response->json('msg'));
+        $this->assertNull(BusinessCentralSaleSubmission::current());
+        $this->assertDatabaseCount('bc_sale_submission_guards', 0);
+        $this->assertSame('draft', $sale->fresh()->status);
+    }
+
+    public function test_held_bc_priced_draft_is_not_submitted_again(): void
+    {
+        [$owner, $session, $input] = $this->posCheckoutFixture();
+        $owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('direct_sell.access'));
+        $sale = \App\Transaction::where('invoice_no', 'GUARD-FIXTURE')->firstOrFail();
+        $sale->update(['status' => 'draft', 'is_direct_sale' => true, 'is_suspend' => false]);
+        AdminSetting::first()->update(['business_central_pricing_checkout_enabled' => true]);
+        $key = BusinessCentralSaleSubmission::existingSaleKey($sale->business_id, $sale->id);
+        $submission = BusinessCentralSaleSubmission::acquire($key, $sale->business_id, $owner->id, true);
+        $submission->markRemoteStarted();
+        $submission->finish();
+        $input['is_direct_sale'] = 1;
+        Route::middleware('web')->put('/test-held-priced-draft/{id}', [\App\Http\Controllers\SellPosController::class, 'update']);
+
+        $this->actingAs($owner)->withSession($session)->putJson('/test-held-priced-draft/'.$sale->id, $input)
+            ->assertOk()->assertJson(['success' => 0, 'bc_submission_held' => true]);
+        $this->assertSame('draft', $sale->fresh()->status);
+        Http::assertNothingSent();
     }
 
     private function posCheckoutFixture(): array

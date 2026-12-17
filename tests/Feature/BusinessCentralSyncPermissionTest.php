@@ -8,6 +8,8 @@ use App\Exceptions\BusinessCentralResponseException;
 use App\Http\Controllers\AdminController;
 use App\Http\Controllers\RoleController;
 use App\Services\BusinessCentralSyncService;
+use App\Services\BusinessCentralClient;
+use App\Services\BusinessCentralPriceSnapshotService;
 use App\User;
 use App\Utils\ProductUtil;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -148,11 +150,85 @@ class BusinessCentralSyncPermissionTest extends TestCase
             'syncInventory', 'syncPendingSales', 'syncInvoicePayments'] as $method) {
             $service->shouldReceive($method)->once()->andReturn(0);
         }
+        $service->shouldNotReceive('syncPrices');
         $service->syncAll();
         $response = $this->getJson('http://localhost/test-bc-status')->assertOk()
             ->assertJsonPath('business_id', $this->business->id)->assertJsonPath('state', 'succeeded')
             ->assertJsonPath('progress', 100)->assertJsonPath('counts.items', 0);
         $this->assertStringNotContainsString('Private details', $response->getContent());
+    }
+
+    public function test_enabled_price_sync_runs_as_part_of_a_full_sync(): void
+    {
+        AdminSetting::first()->update([
+            'business_central_price_snapshot_sync_enabled' => true,
+            'business_central_price_sync_failed' => true,
+        ]);
+        $snapshot = Mockery::mock(BusinessCentralPriceSnapshotService::class);
+        $snapshot->shouldReceive('synchronize')->once()->with(
+            Mockery::on(fn ($settings) => $settings->business_central_business_id === $this->business->id),
+            Mockery::type(BusinessCentralClient::class)
+        )->andReturn(4);
+        $this->app->instance(BusinessCentralPriceSnapshotService::class, $snapshot);
+        $service = $this->serviceWithOtherSyncSteps();
+
+        $result = $service->syncAll();
+
+        $this->assertSame(4, $result['prices']);
+        $this->assertFalse(AdminSetting::first()->business_central_price_sync_failed);
+        $this->assertNull($result['price_sync_warning']);
+        $status = BusinessCentralSyncService::syncStatus();
+        $this->assertSame('succeeded', $status['state']);
+        $this->assertSame(4, $status['counts']['prices']);
+        $this->assertSame(100, $status['progress']);
+    }
+
+    public function test_price_sync_failure_reports_a_warning_and_runs_other_steps(): void
+    {
+        AdminSetting::first()->update(['business_central_price_snapshot_sync_enabled' => true]);
+        $snapshot = Mockery::mock(BusinessCentralPriceSnapshotService::class);
+        $snapshot->shouldReceive('synchronize')->once()->andThrow(new \RuntimeException('Pricing API unavailable.'));
+        $this->app->instance(BusinessCentralPriceSnapshotService::class, $snapshot);
+        $service = $this->serviceWithOtherSyncSteps();
+
+        $result = $service->syncAll();
+
+        $this->assertNull($result['prices']);
+        $this->assertTrue(AdminSetting::first()->business_central_price_sync_failed);
+        $this->assertStringContainsString('last successful price snapshot was retained', $result['price_sync_warning']);
+        $this->assertStringContainsString('Pricing API unavailable.', $result['price_sync_warning']);
+        $status = BusinessCentralSyncService::syncStatus();
+        $this->assertSame('warning', $status['state']);
+        $this->assertSame(100, $status['progress']);
+        $this->assertArrayNotHasKey('prices', $status['counts']);
+        $this->assertStringContainsString('Pricing API unavailable.', AdminSetting::first()->business_central_last_error);
+    }
+
+    public function test_sync_failure_before_prices_marks_the_price_snapshot_stale(): void
+    {
+        AdminSetting::first()->update(['business_central_price_snapshot_sync_enabled' => true]);
+        $service = Mockery::mock(BusinessCentralSyncService::class, [app(ProductUtil::class)])->makePartial();
+        $service->shouldReceive('syncItems')->once()->andThrow(new \RuntimeException('Item sync failed.'));
+
+        try {
+            $service->syncAll();
+            $this->fail('The item sync failure must be reported.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('Item sync failed.', $exception->getMessage());
+        }
+
+        $this->assertTrue(AdminSetting::first()->business_central_price_sync_failed);
+    }
+
+    private function serviceWithOtherSyncSteps(): BusinessCentralSyncService
+    {
+        $service = Mockery::mock(BusinessCentralSyncService::class, [app(ProductUtil::class)])->makePartial();
+        foreach (['syncItems', 'syncCustomers', 'syncVendors', 'syncPurchaseInvoices', 'syncSalespeople',
+            'syncInventory', 'syncPendingSales', 'syncInvoicePayments'] as $method) {
+            $service->shouldReceive($method)->once()->andReturn(0);
+        }
+
+        return $service;
     }
 
     public function test_progress_displays_original_bc_error_and_retains_context_for_logs(): void

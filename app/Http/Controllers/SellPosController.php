@@ -59,6 +59,7 @@ use App\Services\SellPostingAuditService;
 use App\AdminSetting;
 use App\Services\BusinessCentralClient;
 use App\Services\BusinessCentralCashSaleRecovery;
+use App\Services\BusinessCentralCheckoutQuoteService;
 use App\Services\BusinessCentralSaleSubmission;
 use App\Services\BusinessCentralSyncService;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -80,6 +81,79 @@ use App\Exceptions\BusinessCentralSaleReconciliationRequired;
 class SellPosController extends Controller
 {
     protected $dummyPaymentLine = [];
+
+    private function bcCheckoutQuote(Request $request, array $input, int $businessId, bool $isDirectSale, ?Transaction $original = null): ?array
+    {
+        $settings = AdminSetting::first() ?? new AdminSetting();
+        if (! $settings->business_central_pricing_checkout_enabled
+            || ! $settings->business_central_enabled
+            || (int) $settings->business_central_business_id !== $businessId) {
+            return null;
+        }
+        try {
+            if (! $settings->business_central_vat_enabled || ! BusinessCentralSaleSubmission::available()
+                || trim((string) $settings->business_central_sales_codeunit_url) === '') {
+                throw new \App\Exceptions\BusinessCentralConfigurationException('BC pricing requires synchronized BC VAT and guarded sales posting.');
+            }
+            if (($input['status'] ?? '') === 'final' && empty($input['is_suspend'])
+                && BusinessCentralSaleSubmission::current() === null) {
+                throw new \App\Exceptions\BusinessCentralConfigurationException('This sale must use guarded Business Central posting. Create a new sale or suspend it before finalizing.');
+            }
+            $ids = [];
+            foreach ($input['products'] as $product) {
+                if (! empty($product['transaction_sell_lines_id'])) {
+                    $ids[] = (int) $product['transaction_sell_lines_id'];
+                }
+            }
+            if ($ids && (! $original || count($ids) !== count(array_unique($ids))
+                || $original->sell_lines()->whereIn('id', $ids)->count() !== count($ids))) {
+                throw new \App\Exceptions\BusinessCentralConfigurationException('A sale line no longer belongs to this sale. Reload and try again.');
+            }
+            if ($ids) {
+                $existingLines = $original->sell_lines()->whereIn('id', $ids)->get()->keyBy('id');
+                foreach ($input['products'] as $product) {
+                    if (! empty($product['transaction_sell_lines_id'])) {
+                        $line = $existingLines[(int) $product['transaction_sell_lines_id']];
+                        if ((int) $line->product_id !== (int) ($product['product_id'] ?? 0)
+                            || (int) $line->variation_id !== (int) ($product['variation_id'] ?? 0)) {
+                            throw new \App\Exceptions\BusinessCentralConfigurationException('A sale line item changed. Remove and add the item again.');
+                        }
+                    }
+                }
+            }
+            $date = ! empty($input['transaction_date'])
+                ? $this->productUtil->uf_date($input['transaction_date'], true)
+                : ($original ? $original->transaction_date : now());
+            $date = \Carbon\Carbon::parse($date)->toDateString();
+            $user = $request->user();
+            $mobile = $request->attributes->get('bc_mobile_sale') === true;
+            $pricePermission = $isDirectSale ? 'edit_product_price_from_sale_screen' : 'edit_product_price_from_pos_screen';
+            $discountPermission = $isDirectSale ? 'edit_product_discount_from_sale_screen' : 'edit_product_discount_from_pos_screen';
+            $canEditPrice = $user->can($pricePermission)
+                || ($mobile && $user->can('edit_product_price_from_sale_screen'));
+            $canEditDiscount = $user->can($discountPermission)
+                || ($mobile && $user->can('edit_product_discount_from_sale_screen'));
+
+            return app(BusinessCentralCheckoutQuoteService::class)->validate(
+                $settings, $businessId, (int) ($input['contact_id'] ?? 0), $date,
+                $input['products'], $input['final_total'] ?? null, $canEditPrice, $canEditDiscount
+            );
+        } catch (\App\Exceptions\BusinessCentralConfigurationException $exception) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['products' => $exception->getMessage()]);
+        }
+    }
+
+    private function validateBcCheckoutVat(?array $checkout, array $products): void
+    {
+        if ($checkout === null) {
+            return;
+        }
+        try {
+            app(BusinessCentralCheckoutQuoteService::class)->validateVatAmounts($checkout['quote'], $products);
+        } catch (\App\Exceptions\BusinessCentralConfigurationException $exception) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['products' => $exception->getMessage()]);
+        }
+    }
 
     protected function getMissingSubmittedVariationIds(array $products, int $business_id): array
     {
@@ -683,6 +757,8 @@ class SellPosController extends Controller
         }
 
         $businessCentralSync = null;
+        $bcCheckout = null;
+        $transactionLevel = DB::transactionLevel();
 
         try {
             $input = $request->except('_token');
@@ -816,10 +892,14 @@ class SellPosController extends Controller
                     return $is_direct_sale ? redirect()->back()->with('status', $output) : $output;
                 }
 
+                if (($input['type'] ?? 'sell') === 'sell') {
+                    $bcCheckout = $this->bcCheckoutQuote($request, $input, (int) $business_id, $is_direct_sale);
+                }
                 $discount = ['discount_type' => $input['discount_type'],
                     'discount_amount' => $input['discount_amount'],
                 ];
                 $bc_invoice_total = \App\Services\BusinessCentralVatService::forCurrentSettings()->validateSaleInput((int) $business_id, $input);
+                $this->validateBcCheckoutVat($bcCheckout, $input['products']);
                 $invoice_total = $bc_invoice_total ?? $this->productUtil->calculateInvoiceTotal($input['products'], $input['tax_rate_id'], $discount);
                 if ($request->attributes->has('bc_recovery_snapshot')) {
                     $snapshot = $request->attributes->get('bc_recovery_snapshot');
@@ -975,7 +1055,7 @@ class SellPosController extends Controller
                 $this->transactionUtil->createOrUpdateSellLines($transaction, $input['products'], $input['location_id'], false, null, [
                     'bc_line_net_amount' => 'bc_line_net_amount', 'bc_line_vat_amount' => 'bc_line_vat_amount', 'bc_line_total' => 'bc_line_total',
                     'bc_line_discount_amount' => 'bc_line_discount_amount',
-                ]);
+                ], true, $bcCheckout['pricingLines'] ?? null);
 
                 if (!empty($input['is_credit_sale'])) {
                     app(\App\Services\PosCashCheckout::class)->validateCreditSale($transaction, [], true);
@@ -1227,17 +1307,21 @@ class SellPosController extends Controller
                         }
                     }
                     //update product stock
-                    foreach ($input['products'] as $product) {
-                        $decrease_qty = $this->productUtil
-                            ->num_uf($product['quantity']);
-                        if (!empty($product['base_unit_multiplier'])) {
-                            $decrease_qty = $decrease_qty * $product['base_unit_multiplier'];
+                    foreach ($input['products'] as $key => $product) {
+                        if ($bcCheckout !== null) {
+                            $decrease_qty = $this->productUtil->bcPhysicalQuantity($product, $bcCheckout['pricingLines'][$key]);
+                        } else {
+                            $decrease_qty = $this->productUtil
+                                ->num_uf($product['quantity']);
+                            if (!empty($product['base_unit_multiplier'])) {
+                                $decrease_qty = $decrease_qty * $product['base_unit_multiplier'];
+                            }
+                            $decrease_qty += $this->transactionUtil->calculateBonusQuantityForSellProduct(
+                                $product,
+                                $this->productUtil->num_uf($product['quantity']),
+                                !empty($product['base_unit_multiplier']) ? (float) $product['base_unit_multiplier'] : 1.0
+                            );
                         }
-                        $decrease_qty += $this->transactionUtil->calculateBonusQuantityForSellProduct(
-                            $product,
-                            $this->productUtil->num_uf($product['quantity']),
-                            !empty($product['base_unit_multiplier']) ? (float) $product['base_unit_multiplier'] : 1.0
-                        );
 
                         if ($product['enable_stock']) {
                             $this->productUtil->decreaseProductQuantity(
@@ -1460,7 +1544,9 @@ class SellPosController extends Controller
                     \Log::info('SellPosController::store returning (no_products)', ['output' => $output, 'user_id' => $user_id ?? null]);
                 }
         } catch (\Exception $e) {
-            DB::rollBack();
+            if (DB::transactionLevel() > $transactionLevel) {
+                DB::rollBack($transactionLevel);
+            }
             \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
             $msg = trans('messages.something_went_wrong');
 
@@ -2042,15 +2128,25 @@ class SellPosController extends Controller
         $businessId = (int) $request->session()->get('user.business_id');
         $userId = (int) $request->session()->get('user.id');
         $original = Transaction::where('business_id', $businessId)->findOrFail($id);
+        $pricingCheckout = AdminSetting::first();
+        $guardedDraft = $pricingCheckout
+            && $pricingCheckout->business_central_pricing_checkout_enabled
+            && (int) $pricingCheckout->business_central_business_id === $businessId
+            && $original->type === 'sell'
+            && $original->status === 'draft';
         $guarded = BusinessCentralSaleSubmission::available()
             && app(BusinessCentralSyncService::class)->enabledFor($businessId)
-            && $original->is_suspend
+            && ($original->is_suspend || $guardedDraft)
             && ! $request->boolean('is_suspend')
             && $request->input('status') === 'final';
         if (! $guarded) {
             return $this->directSaleResult($request, $this->updateSale($request, $id));
         }
-        if (! auth()->user()->canAccessSuspendedSale($original)) {
+        if ($original->is_suspend && ! auth()->user()->canAccessSuspendedSale($original)) {
+            abort(403, 'Unauthorized action.');
+        }
+        if (! $original->is_suspend
+            && ! $this->userHasAnyPermission(auth()->user(), ['sell.update', 'direct_sell.access', 'so.update'])) {
             abort(403, 'Unauthorized action.');
         }
 
@@ -2073,7 +2169,7 @@ class SellPosController extends Controller
                 'contact_id' => $original->contact_id,
             ], [
                 'invoice_no' => $original->invoice_no,
-            ]), 'suspended_sale');
+            ]), $original->is_suspend ? 'suspended_sale' : 'draft_sale');
             return $this->directSaleResult($request, $this->updateSale($request, $id));
         } finally {
             $submission->finish();
@@ -2082,6 +2178,8 @@ class SellPosController extends Controller
 
     private function updateSale(Request $request, $id)
     {
+        $bcCheckout = null;
+        $transactionLevel = DB::transactionLevel();
         $original = Transaction::where('business_id', $request->session()->get('user.business_id'))
             ->findOrFail($id);
         $can_manage_suspended = auth()->user()->canAccessSuspendedSale($original);
@@ -2196,10 +2294,14 @@ class SellPosController extends Controller
                     }
                 }
 
+                if ($original->type === 'sell') {
+                    $bcCheckout = $this->bcCheckoutQuote($request, $input, (int) $business_id, $is_direct_sale, $original);
+                }
                 $discount = ['discount_type' => $input['discount_type'],
                     'discount_amount' => $input['discount_amount'],
                 ];
                 $bc_invoice_total = \App\Services\BusinessCentralVatService::forCurrentSettings()->validateSaleInput((int) $business_id, $input);
+                $this->validateBcCheckoutVat($bcCheckout, $input['products']);
                 $invoice_total = $bc_invoice_total ?? $this->productUtil->calculateInvoiceTotal($input['products'], $input['tax_rate_id'], $discount);
 
                 if (!empty($request->input('transaction_date'))) {
@@ -2323,7 +2425,7 @@ class SellPosController extends Controller
                     $submission->saveRecoverySnapshot(array_replace($request->all(), [
                         'invoice_no' => $input['invoice_no'],
                         'location_id' => $transaction_before->location_id,
-                    ]), 'suspended_sale');
+                    ]), $transaction_before->is_suspend ? 'suspended_sale' : 'draft_sale');
                     $reservedInvoice = true;
                 }
 
@@ -2464,7 +2566,7 @@ class SellPosController extends Controller
                 $deleted_lines = $this->transactionUtil->createOrUpdateSellLines($transaction, $input['products'], $input['location_id'], true, $status_before, [
                     'bc_line_net_amount' => 'bc_line_net_amount', 'bc_line_vat_amount' => 'bc_line_vat_amount', 'bc_line_total' => 'bc_line_total',
                     'bc_line_discount_amount' => 'bc_line_discount_amount',
-                ]);
+                ], true, $bcCheckout['pricingLines'] ?? null);
 
                 //Update update lines
                 $is_credit_sale = isset($input['is_credit_sale']) && $input['is_credit_sale'] == 1 ? true : false;
@@ -2662,7 +2764,7 @@ class SellPosController extends Controller
                     $transaction->payment_status = $payment_status;
 
                     //Update product stock
-                    $this->productUtil->adjustProductStockForInvoice($status_before, $transaction, $input);
+                    $this->productUtil->adjustProductStockForInvoice($status_before, $transaction, $input, true, $bcCheckout['pricingLines'] ?? null);
 
                     //Allocate the quantity from purchase and add mapping of
                     //purchase & sell lines in
@@ -2816,7 +2918,9 @@ class SellPosController extends Controller
                 ];
             }
         } catch (\Exception $e) {
-            DB::rollBack();
+            if (DB::transactionLevel() > $transactionLevel) {
+                DB::rollBack($transactionLevel);
+            }
             \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
             $output = ['success' => 0,
                 'msg' => $e instanceof BusinessCentralSaleSyncFailed

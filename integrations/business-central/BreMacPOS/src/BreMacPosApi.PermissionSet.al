@@ -5,6 +5,7 @@ permissionset 50600 "BreMac POS API"
 
     Permissions =
         tabledata Customer = R,
+        tabledata Company = R,
         tabledata "Cust. Ledger Entry" = R,
         tabledata "Payment Method" = R,
         tabledata "Source Code Setup" = R,
@@ -26,6 +27,8 @@ permissionset 50600 "BreMac POS API"
         tabledata "Report Selections" = R,
         tabledata "Reservation Entry" = RIMD,
         tabledata "Sales Shipment Header" = R,
+        tabledata "Sales Price" = R,
+        tabledata "Price List Line" = R,
         tabledata "Salesperson/Purchaser" = R,
         tabledata "BreMac POS Post Guard" = RIMD,
         tabledata "BreMac POS Sale Guard" = RIMD,
@@ -33,9 +36,12 @@ permissionset 50600 "BreMac POS API"
         page "BreMac POS Inventory Entries" = X,
         page "BreMac POS Item Units" = X,
         page "BreMac POS Item Barcodes" = X,
+        page "BreMac POS Item Promotions" = X,
         page "BreMac POS Locations" = X,
         page "BreMac POS Invoice Ledger" = X,
         page "BreMac POS Salespeople" = X,
+        page "BreMac POS Sales Prices" = X,
+        page "BreMac POS Price List Lines" = X,
         codeunit "BreMac POS Integration" = X,
         codeunit "BreMac POS Sale Preparation" = X,
         codeunit "BreMac POS Sales Integration" = X;

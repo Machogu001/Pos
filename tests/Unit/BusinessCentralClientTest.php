@@ -9,6 +9,188 @@ use Tests\TestCase;
 
 class BusinessCentralClientTest extends TestCase
 {
+    public function test_it_reads_all_item_promotion_pages(): void
+    {
+        $base = 'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)';
+        Http::fake([
+            $base.'/posItemPromotions?*' => Http::response([
+                'value' => [['number' => 'ITEM1', 'allowBonus' => true, 'gift' => false]],
+                '@odata.nextLink' => $base.'/next-item-promotions',
+            ]),
+            $base.'/next-item-promotions' => Http::response([
+                'value' => [['number' => 'GIFT1', 'allowBonus' => false, 'gift' => true]],
+            ]),
+        ]);
+
+        $items = (new BusinessCentralClient($this->settings()))->itemPromotions();
+        $this->assertSame(['ITEM1', 'GIFT1'], array_column($items, 'number'));
+        Http::assertSentCount(2);
+    }
+
+    public function test_it_reads_all_extended_price_list_pages(): void
+    {
+        $base = 'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)';
+        Http::fake([
+            $base.'/posPriceListLines?*' => Http::response([
+                'value' => [['assetNumber' => 'ITEM1']],
+                '@odata.nextLink' => $base.'/next-price-list-lines',
+            ]),
+            $base.'/next-price-list-lines' => Http::response(['value' => [['assetNumber' => 'ITEM2']]]),
+        ]);
+
+        $this->assertSame(['ITEM1', 'ITEM2'], array_column((new BusinessCentralClient($this->settings()))->priceListLines(), 'assetNumber'));
+        Http::assertSentCount(2);
+    }
+
+    public function test_incomplete_extended_price_list_is_not_treated_as_a_complete_snapshot(): void
+    {
+        $base = 'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)';
+        Http::fake([
+            $base.'/posPriceListLines?*' => Http::response([
+                'value' => [['assetNumber' => 'ITEM1']],
+                '@odata.nextLink' => $base.'/next-price-list-lines',
+            ]),
+            $base.'/next-price-list-lines' => Http::response(['value' => null]),
+        ]);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('invalid JSON collection');
+        (new BusinessCentralClient($this->settings()))->priceListLines();
+    }
+
+    public function test_it_reads_the_bc_pricing_engine_capability(): void
+    {
+        $settings = $this->settings();
+        $settings->business_central_sales_codeunit_url = 'https://bc.test/BC240/WS/TEST/Codeunit/BreMacPOSSalesIntegration';
+        Http::fake([
+            $settings->business_central_sales_codeunit_url => Http::response(
+                '<?xml version="1.0"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<GetPricingCapabilities_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration">'
+                .'<return_value>{"success":true,"companyId":"company-id","extendedPriceCalculation":true}</return_value>'
+                .'</GetPricingCapabilities_Result></soap:Body></soap:Envelope>',
+                200,
+                ['Content-Type' => 'text/xml']
+            ),
+        ]);
+
+        $this->assertSame(
+            ['success' => true, 'companyId' => 'company-id', 'extendedPriceCalculation' => true],
+            (new BusinessCentralClient($settings))->pricingCapabilities()
+        );
+    }
+
+    public function test_it_reads_optional_bc_promotion_setup(): void
+    {
+        $settings = $this->settings();
+        $settings->business_central_sales_codeunit_url = 'https://bc.test/BC240/WS/TEST/Codeunit/BreMacPOSSalesIntegration';
+        Http::fake([
+            $settings->business_central_sales_codeunit_url => Http::response(
+                '<?xml version="1.0"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<GetPromotionConfiguration_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration">'
+                .'<return_value>{"success":true,"hasBonusTable":false,"bonusRules":[],"hasGiftTable":false,"giftRules":[]}</return_value>'
+                .'</GetPromotionConfiguration_Result></soap:Body></soap:Envelope>',
+                200,
+                ['Content-Type' => 'text/xml']
+            ),
+        ]);
+        $this->assertSame(
+            ['success' => true, 'hasBonusTable' => false, 'bonusRules' => [], 'hasGiftTable' => false, 'giftRules' => []],
+            (new BusinessCentralClient($settings))->promotionConfiguration()
+        );
+    }
+
+    public function test_malformed_empty_soap_collections_are_not_treated_as_empty_setup(): void
+    {
+        $settings = $this->settings();
+        $settings->business_central_sales_codeunit_url = 'https://bc.test/BC240/WS/TEST/Codeunit/BreMacPOSSalesIntegration';
+        $prefix = '<?xml version="1.0"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><result><return_value>';
+        $suffix = '</return_value></result></soap:Body></soap:Envelope>';
+        Http::fake([
+            $settings->business_central_sales_codeunit_url => Http::sequence()
+                ->push($prefix.'{"success":true,"bonusRules":[],"giftRules":{}}'.$suffix, 200, ['Content-Type' => 'text/xml'])
+                ->push($prefix.'{"success":true,"items":{},"customers":[],"setups":[],"currencies":[]}'.$suffix, 200, ['Content-Type' => 'text/xml']),
+        ]);
+        $client = new BusinessCentralClient($settings);
+        foreach (['promotionConfiguration' => 'giftRules', 'vatConfiguration' => 'items'] as $method => $field) {
+            try {
+                $client->{$method}();
+                $this->fail('A JSON object must not be accepted as an empty collection.');
+            } catch (\RuntimeException $exception) {
+                $this->assertStringContainsString('invalid '.$field.' collection', $exception->getMessage());
+            }
+        }
+    }
+
+    public function test_it_reads_all_sales_price_pages_and_customer_pricing_context(): void
+    {
+        $base = 'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)';
+        Http::fake([
+            $base.'/posSalesPrices?*' => Http::response([
+                'value' => [['itemNumber' => 'ITEM1', 'salesTypeValue' => 0, 'salesCode' => 'C1']],
+                '@odata.nextLink' => $base.'/next-prices',
+            ]),
+            $base.'/next-prices' => Http::response([
+                'value' => [['itemNumber' => 'ITEM2', 'salesTypeValue' => 2, 'salesCode' => '']],
+            ]),
+            $base.'/posCustomerLocations?*' => Http::response([
+                'value' => [['number' => 'C1', 'customerPriceGroup' => 'RETAIL', 'billToCustomerNumber' => 'C2']],
+            ]),
+        ]);
+        $client = new BusinessCentralClient($this->settings());
+
+        $this->assertSame(['ITEM1', 'ITEM2'], array_column($client->salesPrices(), 'itemNumber'));
+        $this->assertSame('C2', $client->customerPriceContexts()[0]['billToCustomerNumber']);
+        Http::assertSentCount(3);
+    }
+
+    public function test_incomplete_or_invalid_price_pages_are_not_treated_as_an_empty_list(): void
+    {
+        $base = 'https://bc.test/BC240/api/bremac/pos/v1.0/companies(company-id)';
+        Http::fake([
+            $base.'/posSalesPrices?*' => Http::response([
+                'value' => [['itemNumber' => 'ITEM1']],
+                '@odata.nextLink' => $base.'/next-prices',
+            ]),
+            $base.'/next-prices' => Http::response(['value' => null]),
+        ]);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('invalid JSON collection');
+        (new BusinessCentralClient($this->settings()))->salesPrices();
+    }
+
+    public function test_empty_price_list_is_valid_but_a_malformed_next_link_is_not(): void
+    {
+        Http::fake([
+            '*posSalesPrices*' => Http::sequence()
+                ->push(['value' => []])
+                ->push(['value' => [], '@odata.nextLink' => []]),
+        ]);
+        $client = new BusinessCentralClient($this->settings());
+
+        $this->assertSame([], $client->salesPrices());
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('invalid next page link');
+        $client->salesPrices();
+    }
+
+    public function test_a_price_collection_must_be_a_json_array(): void
+    {
+        Http::fake(['*posSalesPrices*' => Http::response(['value' => ['itemNumber' => 'ITEM1']])]);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('invalid JSON collection');
+        (new BusinessCentralClient($this->settings()))->salesPrices();
+    }
+
+    public function test_an_empty_json_object_is_not_an_empty_price_list(): void
+    {
+        Http::fake(['*posSalesPrices*' => Http::response(['value' => (object) []])]);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('invalid JSON collection');
+        (new BusinessCentralClient($this->settings()))->salesPrices();
+    }
+
     public function test_invoice_ledger_query_escapes_customer_and_invoice_numbers_and_does_not_filter_out_closed_entries(): void
     {
         Http::fake(['*posCustomerInvoiceLedgers*' => Http::response(['value' => []])]);
@@ -191,6 +373,49 @@ class BusinessCentralClientTest extends TestCase
             'SOAPAction',
             'urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration:PostSaleV5'
         ));
+    }
+
+    public function test_bonus_sales_use_the_guarded_bonus_posting_operation(): void
+    {
+        $settings = $this->settings();
+        $settings->business_central_sales_codeunit_url = 'https://bc.test/BC240/WS/TEST/Codeunit/BreMacPOSSalesIntegration';
+        Http::fake([
+            $settings->business_central_sales_codeunit_url => Http::response(
+                '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+                .'<return_value>{"success":true,"id":"posted-id","number":"INV-1"}</return_value>'
+                .'</soap:Body></soap:Envelope>', 200
+            ),
+        ]);
+        $client = new BusinessCentralClient($settings);
+        $client->postSale(['lines' => [['quantity' => 5]]], true, true);
+        Http::assertSent(fn ($request) => $request->hasHeader(
+            'SOAPAction', 'urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration:PostSaleV7'
+        ));
+        $payload = ['lines' => [['quantity' => 5, 'bonusQuantity' => 1]]];
+        $client->postSale($payload, true, true);
+        Http::assertSent(fn ($request) => $request->hasHeader(
+            'SOAPAction', 'urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration:PostSaleV8'
+        ) && str_contains($request->body(), '"bonusQuantity":1'));
+        $client->postSale(['lines' => [['quantity' => 5, 'expectedQtyPerUnit' => 10]]], true, true);
+        Http::assertSent(fn ($request) => $request->hasHeader(
+            'SOAPAction', 'urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration:PostSaleV8'
+        ) && str_contains($request->body(), '"expectedQtyPerUnit":10'));
+        $client->postSale(['lines' => [['quantity' => 5, 'expectedBaseQuantity' => 50]]], true, true);
+        Http::assertSent(fn ($request) => $request->hasHeader(
+            'SOAPAction', 'urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration:PostSaleV8'
+        ) && str_contains($request->body(), '"expectedBaseQuantity":50'));
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('bonus sales require guarded posting');
+        $client->postSale($payload);
+    }
+
+    public function test_expected_base_quantity_requires_guarded_posting(): void
+    {
+        $client = new BusinessCentralClient($this->settings());
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('priced sales require guarded posting');
+        $client->postSale(['lines' => [['quantity' => 5, 'expectedBaseQuantity' => 50]]]);
     }
 
     public function test_bc_errors_preserve_full_messages_from_soap_and_json_responses(): void

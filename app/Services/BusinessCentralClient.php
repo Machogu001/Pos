@@ -59,12 +59,17 @@ class BusinessCentralClient
         do {
             $response = $this->request()->retry(2, 300, null, false)->get($url, $query);
             $this->ensureSuccessful($response, 'read '.$resource);
+            $envelope = $response->object();
             $data = $response->json();
-            if (! is_array($data) || ! array_key_exists('value', $data)) {
+            if (! is_object($envelope) || ! isset($envelope->value) || ! is_array($envelope->value)
+                || ! is_array($data)) {
                 throw new RuntimeException('Business Central returned an invalid JSON collection while reading '.$resource.'.');
             }
-            $rows = array_merge($rows, $data['value'] ?? []);
+            $rows = array_merge($rows, $data['value']);
             $url = $data['@odata.nextLink'] ?? null;
+            if ($url !== null && (! is_string($url) || trim($url) === '')) {
+                throw new RuntimeException('Business Central returned an invalid next page link while reading '.$resource.'.');
+            }
             $query = [];
         } while ($url);
 
@@ -256,6 +261,34 @@ class BusinessCentralClient
         ], $this->bremacPosEntityUrl('posItemUnits'));
     }
 
+    public function salesPrices(): array
+    {
+        return $this->getCollection('posSalesPrices', [
+            '$select' => 'id,itemNumber,salesTypeValue,salesCode,currencyCode,startingDate,endingDate,minimumQuantity,unitOfMeasureCode,variantCode,unitPrice,priceIncludesVat,vatBusinessPostingGroupPrice,allowLineDiscount,allowInvoiceDiscount',
+        ], $this->bremacPosEntityUrl('posSalesPrices'));
+    }
+
+    public function priceListLines(): array
+    {
+        return $this->getCollection('posPriceListLines', [
+            '$select' => 'id,priceListCode,lineNumber,sourceTypeValue,sourceNumber,parentSourceNumber,sourceId,sourceGroupValue,assetTypeValue,assetNumber,assetId,variantCode,currencyCode,startingDate,endingDate,minimumQuantity,unitOfMeasureCode,amountTypeValue,unitPrice,lineDiscountPercent,allowLineDiscount,allowInvoiceDiscount,priceIncludesVat,vatBusinessPostingGroupPrice,vatProductPostingGroup',
+        ], $this->bremacPosEntityUrl('posPriceListLines'));
+    }
+
+    public function customerPriceContexts(): array
+    {
+        return $this->getCollection('posCustomerLocations', [
+            '$select' => 'id,number,customerPriceGroup,billToCustomerNumber,allowLineDiscount',
+        ], $this->bremacPosEntityUrl('posCustomerLocations'));
+    }
+
+    public function itemPromotions(): array
+    {
+        return $this->getCollection('posItemPromotions', [
+            '$select' => 'id,number,allowBonus,gift',
+        ], $this->bremacPosEntityUrl('posItemPromotions'));
+    }
+
     public function itemBarcodes(): array
     {
         return $this->getCollection('posItemBarcodes', [
@@ -381,11 +414,20 @@ class BusinessCentralClient
 
     public function postSale(array $payload, bool $usePosLocation = false, bool $guarded = false): array
     {
+        $lines = collect($payload['lines'] ?? []);
+        $hasBonus = $lines->contains(fn ($line) => array_key_exists('bonusQuantity', $line));
+        $requiresPricingProtocol = $hasBonus || $lines->contains(fn ($line) =>
+            array_key_exists('expectedQtyPerUnit', $line) || array_key_exists('expectedBaseQuantity', $line));
+        if ($requiresPricingProtocol && ! $guarded) {
+            throw new RuntimeException($hasBonus
+                ? 'Business Central bonus sales require guarded posting.'
+                : 'Business Central priced sales require guarded posting.');
+        }
         if ($guarded) {
             $payload['usePosLocation'] = $usePosLocation;
 
             return $this->callSalesCodeunit(
-                'PostSaleV7',
+                $requiresPricingProtocol ? 'PostSaleV8' : 'PostSaleV7',
                 ['saleJson' => json_encode($payload, JSON_THROW_ON_ERROR)],
                 'post guarded POS sale',
                 120
@@ -453,7 +495,21 @@ class BusinessCentralClient
 
     public function vatConfiguration(): array
     {
-        return $this->callSalesCodeunit('GetVatConfiguration', [], 'read BC VAT Posting Setup', 120);
+        return $this->callSalesCodeunit('GetVatConfiguration', [], 'read BC VAT Posting Setup', 120, [
+            'items', 'customers', 'setups', 'currencies',
+        ]);
+    }
+
+    public function pricingCapabilities(): array
+    {
+        return $this->callSalesCodeunit('GetPricingCapabilities', [], 'read BC pricing capabilities', 30);
+    }
+
+    public function promotionConfiguration(): array
+    {
+        return $this->callSalesCodeunit('GetPromotionConfiguration', [], 'read BC promotion setup', 120, [
+            'bonusRules', 'giftRules',
+        ]);
     }
 
     /**
@@ -536,7 +592,7 @@ class BusinessCentralClient
         return $pdf;
     }
 
-    protected function callSalesCodeunit(string $operation, array $parameters, string $operationLabel, int $timeout = 30): array
+    protected function callSalesCodeunit(string $operation, array $parameters, string $operationLabel, int $timeout = 30, array $listFields = []): array
     {
         $url = trim((string) $this->settings->business_central_sales_codeunit_url);
         if ($url === '') {
@@ -566,7 +622,7 @@ class BusinessCentralClient
             ->withBody($document->saveXML(), 'text/xml; charset=utf-8')
             ->post($url);
 
-        return $this->parseSoapResponse($response, $operationLabel);
+        return $this->parseSoapResponse($response, $operationLabel, $listFields);
     }
 
     public function resourceUrl(string $resource): string
@@ -637,7 +693,7 @@ class BusinessCentralClient
         );
     }
 
-    protected function parseSoapResponse($response, string $operation): array
+    protected function parseSoapResponse($response, string $operation, array $listFields = []): array
     {
         $document = new \DOMDocument();
         $previous = libxml_use_internal_errors(true);
@@ -667,6 +723,7 @@ class BusinessCentralClient
 
         try {
             $result = json_decode($returnValue->textContent, true, 512, JSON_THROW_ON_ERROR);
+            $envelope = $listFields ? json_decode($returnValue->textContent, false, 512, JSON_THROW_ON_ERROR) : null;
         } catch (\JsonException $e) {
             throw new RuntimeException('Business Central returned invalid result JSON while attempting to '.$operation.'.', 0, $e);
         }
@@ -676,6 +733,11 @@ class BusinessCentralClient
                 throw new BusinessCentralResponseException($message, 'Business Central could not '.$operation);
             }
             throw new RuntimeException('Business Central returned an unsuccessful result while attempting to '.$operation.'.');
+        }
+        foreach ($listFields as $field) {
+            if (! is_object($envelope) || ! isset($envelope->{$field}) || ! is_array($envelope->{$field})) {
+                throw new RuntimeException('Business Central returned an invalid '.$field.' collection while attempting to '.$operation.'.');
+            }
         }
 
         return $result;

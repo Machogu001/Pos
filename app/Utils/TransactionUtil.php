@@ -289,15 +289,19 @@ class TransactionUtil extends Util
      *   Example: ['database_trasnaction_linekey' => 'products_line_key'];
      * @return boolean/object
      */
-    public function createOrUpdateSellLines($transaction, $products, $location_id, $return_deleted = false, $status_before = null, $extra_line_parameters = [], $uf_data = true)
+    public function createOrUpdateSellLines($transaction, $products, $location_id, $return_deleted = false, $status_before = null, $extra_line_parameters = [], $uf_data = true, ?array $bcPricingLines = null)
     {
+        if ($bcPricingLines !== null
+            && (array_diff_key($products, $bcPricingLines) || array_diff_key($bcPricingLines, $products))) {
+            throw new \RuntimeException('The BC pricing quote does not match the sale lines. Recalculate the sale.');
+        }
         $lines_formatted = [];
         $modifiers_array = [];
         $edit_ids = [0];
         $modifiers_formatted = [];
         $combo_lines = [];
         $products_modified_combo = [];
-        foreach ($products as $product) {
+        foreach ($products as $productKey => $product) {
             $multiplier = 1;
             if (isset($product['sub_unit_id']) && $product['sub_unit_id'] == $product['product_unit_id']) {
                 unset($product['sub_unit_id']);
@@ -313,10 +317,13 @@ class TransactionUtil extends Util
             } elseif (! empty($product['base_unit_multiplier'])) {
                 $multiplier = $product['base_unit_multiplier'];
             }
+            $bcPricingLine = $bcPricingLines === null
+                ? null
+                : $this->validatedBcPricingLine($bcPricingLines, $productKey, (float) $multiplier);
 
             //Check if transaction_sell_lines_id is set, used when editing.
             if (! empty($product['transaction_sell_lines_id'])) {
-                $edit_id_temp = $this->editSellLine($product, $location_id, $status_before, $multiplier, $uf_data, $extra_line_parameters);
+                $edit_id_temp = $this->editSellLine($product, $location_id, $status_before, $multiplier, $uf_data, $extra_line_parameters, $bcPricingLine);
                 $edit_ids = array_merge($edit_ids, $edit_id_temp);
 
                 //update or create modifiers for existing sell lines
@@ -366,7 +373,9 @@ class TransactionUtil extends Util
                     }
                 }
                 $uf_quantity = $uf_data ? $this->num_uf($product['quantity']) : $product['quantity'];
-                $bonus_quantity = $this->calculateBonusQuantityForSellProduct($product, $uf_quantity, $multiplier);
+                $bonus_quantity = $bcPricingLine === null
+                    ? $this->calculateBonusQuantityForSellProduct($product, $uf_quantity, $multiplier)
+                    : $bcPricingLine['bonusBaseQuantity'];
                 $uf_item_tax = $uf_data ? $this->num_uf($product['item_tax']) : $product['item_tax'];
                 $uf_unit_price_inc_tax = $uf_data ? $this->num_uf($product['unit_price_inc_tax']) : $product['unit_price_inc_tax'];
 
@@ -399,9 +408,13 @@ class TransactionUtil extends Util
                     'so_line_id' => ! empty($product['so_line_id']) ? $product['so_line_id'] : null,
                     'secondary_unit_quantity' => ! empty($product['secondary_unit_quantity']) ? $this->num_uf($product['secondary_unit_quantity']) : 0,
                 ];
-
                 foreach ($extra_line_parameters as $key => $value) {
                     $line[$key] = array_key_exists($value, $product) ? $product[$value] : '';
+                }
+                if ($bcPricingLine !== null) {
+                    $line['bc_unit_multiplier'] = $bcPricingLine['multiplier'];
+                    $line['bc_bonus_quantity'] = $bonus_quantity;
+                    $line['bonus_quantity'] = $bonus_quantity;
                 }
 
                 if (! empty($product['lot_no_line_id'])) {
@@ -572,7 +585,25 @@ class TransactionUtil extends Util
      * @param  int  $location_id
      * @return bool
      */
-    public function editSellLine($product, $location_id, $status_before, $multiplier = 1, $uf_data = true, $extra_line_parameters = [])
+    private function validatedBcPricingLine(array $pricingLines, $key, float $multiplier): array
+    {
+        $line = $pricingLines[$key];
+        if (! is_array($line) || ! isset($line['multiplier'], $line['bonusBaseQuantity'])
+            || ! is_numeric($line['multiplier']) || ! is_numeric($line['bonusBaseQuantity'])) {
+            throw new \RuntimeException('The BC pricing quote has invalid line quantities. Recalculate the sale.');
+        }
+        $quotedMultiplier = (float) $line['multiplier'];
+        $bonus = (float) $line['bonusBaseQuantity'];
+        if (! is_finite($quotedMultiplier) || $quotedMultiplier <= 0 || ! is_finite($multiplier)
+            || $multiplier <= 0 || abs($quotedMultiplier - $multiplier) > 0.00000001
+            || ! is_finite($bonus) || $bonus < 0 || abs(round($bonus, 4) - $bonus) > 0.00000001) {
+            throw new \RuntimeException('The BC pricing quote has invalid line quantities. Recalculate the sale.');
+        }
+
+        return ['multiplier' => $quotedMultiplier, 'bonusBaseQuantity' => $bonus];
+    }
+
+    public function editSellLine($product, $location_id, $status_before, $multiplier = 1, $uf_data = true, $extra_line_parameters = [], ?array $bcPricingLine = null)
     {
         //Get the old order quantity
         $sell_line = TransactionSellLine::with(['product', 'warranties'])
@@ -583,7 +614,9 @@ class TransactionUtil extends Util
         $edit_ids[] = $product['transaction_sell_lines_id'];
         //Adjust quanity
         $new_qty = ($uf_data ? $this->num_uf($product['quantity']) : $product['quantity']) * $multiplier;
-        $new_bonus_qty = $this->calculateBonusQuantityForSellProduct($product, $uf_data ? $this->num_uf($product['quantity']) : $product['quantity'], $multiplier);
+        $new_bonus_qty = $bcPricingLine === null
+            ? $this->calculateBonusQuantityForSellProduct($product, $uf_data ? $this->num_uf($product['quantity']) : $product['quantity'], $multiplier)
+            : $bcPricingLine['bonusBaseQuantity'];
         if ($status_before != 'draft') {
             $difference = ($sell_line->quantity + $old_bonus_qty) - ($new_qty + $new_bonus_qty);
             $this->adjustQuantity($location_id, $product['product_id'], $product['variation_id'], $difference);
@@ -628,6 +661,11 @@ class TransactionUtil extends Util
         ]);
         foreach ($extra_line_parameters as $key => $value) {
             $sell_line->$key = array_key_exists($value, $product) ? $product[$value] : '';
+        }
+        if ($bcPricingLine !== null) {
+            $sell_line->bc_unit_multiplier = $bcPricingLine['multiplier'];
+            $sell_line->bc_bonus_quantity = $new_bonus_qty;
+            $sell_line->bonus_quantity = $new_bonus_qty;
         }
         $sell_line->save();
 
