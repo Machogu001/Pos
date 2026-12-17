@@ -61,6 +61,7 @@
 		<div class="col-md-4">
 			<div class="form-group">
 				{!! Form::label('customer_kra_pin', __('sale.customer_kra_pin') . ':') !!}
+				@show_tooltip(__('sale.customer_kra_pin_help'))
 				{!! Form::text('customer_kra_pin', !empty($transaction) ? $transaction->customer_kra_pin : null, [
 					'class' => 'form-control text-uppercase',
 					'id' => 'customer_kra_pin',
@@ -72,7 +73,6 @@
 					'oninput' => 'this.value = this.value.toUpperCase()',
 					'placeholder' => __('sale.customer_kra_pin_placeholder'),
 				]) !!}
-				<small class="text-muted">@lang('sale.customer_kra_pin_help')</small>
 			</div>
 		</div>
 	</div>
