@@ -66,9 +66,10 @@
 					'id' => 'customer_kra_pin',
 					'minlength' => 11,
 					'maxlength' => 11,
-					'pattern' => '[A-Z][0-9]{9}[A-Z]',
+					'pattern' => '[A-Za-z][0-9]{9}[A-Za-z]',
 					'title' => __('sale.customer_kra_pin_format_help'),
 					'autocapitalize' => 'characters',
+					'oninput' => 'this.value = this.value.toUpperCase()',
 					'placeholder' => __('sale.customer_kra_pin_placeholder'),
 				]) !!}
 				<small class="text-muted">@lang('sale.customer_kra_pin_help')</small>

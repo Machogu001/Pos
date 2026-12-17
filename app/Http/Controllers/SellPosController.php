@@ -709,7 +709,7 @@ class SellPosController extends Controller
         $pin = strtoupper(trim((string) $request->input('customer_kra_pin')));
         $request->merge(['customer_kra_pin' => $pin]);
         $request->validate([
-            'customer_kra_pin' => ['nullable', 'regex:/\A[A-Z][0-9]{9}[A-Z]\z/'],
+            'customer_kra_pin' => ['nullable', 'regex:/\A[A-Z][0-9]{9}[A-Z]\z/i'],
         ], [
             'customer_kra_pin.regex' => __('sale.customer_kra_pin_format_error'),
         ]);
