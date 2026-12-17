@@ -1744,6 +1744,7 @@
                     <input type="hidden" name="business_central_mpesa_auto_post_enabled" value="0">
 
                     <div class="modal-body bc-modal-body">
+                        <div class="bc-status-sticky">
                         <div id="bcSyncPanel" class="bc-sync-panel mb-3 d-none">
                             <div class="bc-sync-layout d-flex align-items-start gap-3 flex-wrap">
                                 <div class="bc-panel-ring" aria-hidden="true">
@@ -1831,6 +1832,7 @@
                                 @endif
                                 @endcan
                             </div>
+                        </div>
                         </div>
 
                         @if(!empty($settings?->business_central_last_error))
@@ -3233,6 +3235,13 @@
             overflow-y: auto;
             overscroll-behavior: contain;
             padding: 20px;
+        }
+        .bc-status-sticky {
+            position: sticky;
+            top: 0;
+            z-index: 20;
+            padding-top: 1px;
+            background: linear-gradient(180deg, #f3f6fa 92%, rgba(243, 246, 250, 0));
         }
         .bc-sync-error { overflow-wrap: anywhere; }
         .bc-readiness-panel {
