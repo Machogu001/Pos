@@ -1826,11 +1826,6 @@
                                 <span class="text-muted small ms-1">
                                     {{ !empty($settings?->business_central_last_sync_at) ? 'Last successful sync: '.$settings->business_central_last_sync_at : 'No successful synchronization recorded yet.' }}
                                 </span>
-                                @can('admin')
-                                @if(auth()->user()->isAdmin() && \Illuminate\Support\Facades\Schema::hasTable('bc_sale_submission_guards'))
-                                    <a class="ms-2" href="{{ route('admin.settings.business-central.sale-review') }}">Review unsynced and held sales</a>
-                                @endif
-                                @endcan
                             </div>
                         </div>
                         </div>
@@ -1873,6 +1868,14 @@
                                        onclick="navigateBusinessCentralPaymentSettings(this); return false;">
                                         <span class="bc-nav-number">7</span><span><strong>Payment settings</strong><small>Methods and branch cashbooks</small></span>
                                     </a>
+                                    @can('admin')
+                                    @if(auth()->user()->isAdmin() && \Illuminate\Support\Facades\Schema::hasTable('bc_sale_submission_guards'))
+                                        <a href="{{ route('admin.settings.business-central.sale-review') }}"
+                                           class="list-group-item list-group-item-action">
+                                            <span class="bc-nav-number">8</span><span><strong>Sale review</strong><small>Unsynced and held sales</small></span>
+                                        </a>
+                                    @endif
+                                    @endcan
                                 </div>
                                 <div class="alert alert-info small mt-3 mb-0">
                                     <i class="fas fa-info-circle me-1"></i>
