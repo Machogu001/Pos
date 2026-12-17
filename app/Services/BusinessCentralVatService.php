@@ -142,7 +142,21 @@ class BusinessCentralVatService
         $setup = collect($configuration['setups'])->first(fn ($row) =>
             $row['businessGroup'] === $businessGroup && $row['productGroup'] === $item['productGroup']);
         if (! $setup) {
-            throw new BusinessCentralConfigurationException('No BC VAT Posting Setup exists for '.$businessGroup.' / '.$item['productGroup'].'.');
+            $product = Product::where('business_id', $configuration['businessId'])->where('sku', $itemNumber)->first(['name']);
+            $itemLabel = 'Item '.$itemNumber.($product ? ' ('.$product->name.')' : '');
+            $productGroup = $item['productGroup'] === '' ? '(blank)' : $item['productGroup'];
+            $businessGroupLabel = $businessGroup === '' ? '(blank)' : $businessGroup;
+            if ($customerId !== null) {
+                $contact = Contact::where('business_id', $configuration['businessId'])->find($customerId, ['name']);
+                $groupSource = 'Customer '.($contact ? $contact->name.' ' : '').'(BC '.$customer['number'].')';
+            } else {
+                $groupSource = 'POS catalog setting (not a customer)';
+            }
+            throw new BusinessCentralConfigurationException(
+                'No BC VAT Posting Setup exists for '.$itemLabel.': VAT product group '.$productGroup
+                .'; '.$groupSource.' VAT business group '.$businessGroupLabel
+                .'. Check these groups and the matching VAT Posting Setup in Business Central, then synchronize VAT.'
+            );
         }
         if ($setup['calculationType'] !== 'Normal VAT') {
             throw new BusinessCentralConfigurationException('BC VAT calculation '.$setup['calculationType'].' is not supported for POS item '.$itemNumber.'.');

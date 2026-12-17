@@ -5487,6 +5487,48 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertEquals(0, $vat->taxFor('ITM00038', $sale->contact_id)['rate']);
     }
 
+    public function test_bc_vat_missing_setup_identifies_item_customer_or_catalog_and_blank_groups(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('VAT-SETUP-DETAIL');
+        $this->importVatFixture($business);
+        $settings = AdminSetting::first();
+        $configuration = $settings->business_central_vat_configuration;
+        $configuration['items'][0]['productGroup'] = '';
+        $settings->update(['business_central_vat_configuration' => $configuration]);
+        $vat = new \App\Services\BusinessCentralVatService($settings);
+        foreach ([
+            [null, 'POS catalog setting (not a customer) VAT business group LOCAL'],
+            [$sale->contact_id, 'Customer '.$sale->contact->name.' (BC CUS003018) VAT business group LOCAL'],
+        ] as [$customerId, $source]) {
+            try {
+                $vat->taxFor('ITM00038', $customerId);
+                $this->fail('A missing VAT posting combination must identify its source.');
+            } catch (\App\Exceptions\BusinessCentralConfigurationException $error) {
+                $this->assertStringContainsString('Item ITM00038 (Tracked Item): VAT product group (blank)', $error->getMessage());
+                $this->assertStringContainsString($source, $error->getMessage());
+                $this->assertStringContainsString('matching VAT Posting Setup in Business Central', $error->getMessage());
+            }
+        }
+        $configuration['setups'][] = [
+            'businessGroup' => 'LOCAL', 'productGroup' => '', 'rate' => 16,
+            'calculationType' => 'Normal VAT', 'vatIdentifier' => 'VAT16',
+            'taxId' => $configuration['setups'][0]['taxId'],
+        ];
+        $settings->update(['business_central_vat_configuration' => $configuration]);
+        $this->assertEquals(16, (new \App\Services\BusinessCentralVatService($settings))->taxFor('ITM00038', $sale->contact_id)['rate']);
+
+        $configuration['customers'][0]['businessGroup'] = '';
+        $settings->update(['business_central_vat_configuration' => $configuration]);
+        try {
+            (new \App\Services\BusinessCentralVatService($settings))->taxFor('ITM00038', $sale->contact_id);
+            $this->fail('A missing blank-group combination must identify both groups.');
+        } catch (\App\Exceptions\BusinessCentralConfigurationException $error) {
+            $this->assertStringContainsString('VAT product group (blank)', $error->getMessage());
+            $this->assertStringContainsString('VAT business group (blank)', $error->getMessage());
+        }
+    }
+
     public function test_bc_vat_missing_changed_or_unsupported_configuration_fails_explicitly(): void
     {
         $business = $this->configureIntegration();
