@@ -377,7 +377,7 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $method = new \ReflectionMethod($controller, 'validatedCustomerKraPin');
         $method->setAccessible(true);
 
-        foreach (['a123456789z' => 'A123456789Z', 'P012345678A' => 'P012345678A'] as $input => $expected) {
+        foreach (['a123456789z' => 'A123456789Z', 'a123456789g' => 'A123456789G', 'P012345678A' => 'P012345678A'] as $input => $expected) {
             $request = \Illuminate\Http\Request::create('/', 'POST', ['customer_kra_pin' => $input]);
             $this->assertSame($expected, $method->invoke($controller, $request, $business->id));
         }

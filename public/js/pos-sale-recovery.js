@@ -21,6 +21,7 @@
             'shipping_address', 'shipping_status', 'delivered_to', 'delivery_person',
             'shipping_charges', 'packing_charge', 'additional_expense_value_1',
             'additional_expense_value_2', 'additional_expense_value_3', 'additional_expense_value_4',
+            'customer_kra_pin',
             'discount_type_modal', 'discount_amount_modal', 'order_tax_modal',
             'shipping_details_modal', 'shipping_address_modal', 'shipping_status_modal',
             'delivered_to_modal', 'delivery_person_modal', 'shipping_charges_modal',

@@ -1744,6 +1744,7 @@
                     <input type="hidden" name="business_central_mpesa_auto_post_enabled" value="0">
 
                     <div class="modal-body bc-modal-body">
+                        <div class="bc-status-sticky">
                         <div id="bcSyncPanel" class="bc-sync-panel mb-3 d-none">
                             <div class="bc-sync-layout d-flex align-items-start gap-3 flex-wrap">
                                 <div class="bc-panel-ring" aria-hidden="true">
@@ -1825,12 +1826,8 @@
                                 <span class="text-muted small ms-1">
                                     {{ !empty($settings?->business_central_last_sync_at) ? 'Last successful sync: '.$settings->business_central_last_sync_at : 'No successful synchronization recorded yet.' }}
                                 </span>
-                                @can('admin')
-                                @if(auth()->user()->isAdmin() && \Illuminate\Support\Facades\Schema::hasTable('bc_sale_submission_guards'))
-                                    <a class="ms-2" href="{{ route('admin.settings.business-central.sale-review') }}">Review unsynced and held sales</a>
-                                @endif
-                                @endcan
                             </div>
+                        </div>
                         </div>
 
                         @if(!empty($settings?->business_central_last_error))
@@ -1871,6 +1868,14 @@
                                        onclick="navigateBusinessCentralPaymentSettings(this); return false;">
                                         <span class="bc-nav-number">7</span><span><strong>Payment settings</strong><small>Methods and branch cashbooks</small></span>
                                     </a>
+                                    @can('admin')
+                                    @if(auth()->user()->isAdmin() && \Illuminate\Support\Facades\Schema::hasTable('bc_sale_submission_guards'))
+                                        <a href="{{ route('admin.settings.business-central.sale-review') }}"
+                                           class="list-group-item list-group-item-action">
+                                            <span class="bc-nav-number">8</span><span><strong>Sale review</strong><small>Unsynced and held sales</small></span>
+                                        </a>
+                                    @endif
+                                    @endcan
                                 </div>
                                 <div class="alert alert-info small mt-3 mb-0">
                                     <i class="fas fa-info-circle me-1"></i>
@@ -3233,6 +3238,13 @@
             overflow-y: auto;
             overscroll-behavior: contain;
             padding: 20px;
+        }
+        .bc-status-sticky {
+            position: sticky;
+            top: 0;
+            z-index: 20;
+            padding-top: 1px;
+            background: linear-gradient(180deg, #f3f6fa 92%, rgba(243, 246, 250, 0));
         }
         .bc-sync-error { overflow-wrap: anywhere; }
         .bc-readiness-panel {

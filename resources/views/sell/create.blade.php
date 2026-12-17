@@ -705,16 +705,17 @@
 					<div class="col-md-4">
 						<div class="form-group">
 							{!! Form::label('customer_kra_pin', __('sale.customer_kra_pin') . ':') !!}
+							@show_tooltip(__('sale.customer_kra_pin_help'))
 							{!! Form::text('customer_kra_pin', !empty($transaction) ? $transaction->customer_kra_pin : null, [
 								'class' => 'form-control text-uppercase',
 								'minlength' => 11,
 								'maxlength' => 11,
-								'pattern' => '[A-Z][0-9]{9}[A-Z]',
+								'pattern' => '[A-Za-z][0-9]{9}[A-Za-z]',
 								'title' => __('sale.customer_kra_pin_format_help'),
 								'autocapitalize' => 'characters',
+								'oninput' => 'this.value = this.value.toUpperCase()',
 								'placeholder' => __('sale.customer_kra_pin_placeholder'),
 							]) !!}
-							<small class="text-muted">@lang('sale.customer_kra_pin_help')</small>
 						</div>
 					</div>
 				@endif
