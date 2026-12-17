@@ -23,7 +23,10 @@ The `BreMacPOS` AL project contains:
 - `BreMac POS Inventory Entries` API page (`posInventoryEntries`)
 - `BreMac POS Item Units` API page (`posItemUnits`)
 - `BreMac POS Item Barcodes` API page (`posItemBarcodes`, optional Item field 50190 `Bar Code No`)
-- `BreMac POS Customer Locations` API page (`posCustomerLocations`)
+- `BreMac POS Item Promotions` API page (`posItemPromotions`, optional custom Item fields 50109 and 50113)
+- `BreMac POS Sales Prices` API page (`posSalesPrices`, legacy Sales Price table)
+- `BreMac POS Price List Lines` API page (`posPriceListLines`, active sales price-list lines)
+- `BreMac POS Customer Locations` API page (`posCustomerLocations`, including customer price group and bill-to customer number)
 - `BreMac POS Locations` API page (`posLocations`, including the location's default Global Dimension 1)
 - `BreMac POS Invoice Ledger` API page (`posCustomerInvoiceLedgers`, invoice Customer Ledger Entries with Amount, Remaining Amount, and Open)
 - `BreMac POS Salespeople` API page (`posSalespeople`)
@@ -46,6 +49,94 @@ addlast(Control1)
 ```
 
 The extension uses object IDs 50600-50609 so it can be installed alongside customer customizations that occupy the common 50100-50549 range.
+
+Version **1.19.8.0** exposes legacy Sales Price records and customer pricing
+fields as read-only data. The price API's `salesTypeValue` is the underlying
+BC enum value (0 customer, 1 customer price group, 2 all customers, 3 campaign;
+extensions may add values). The extension also exposes active sales Price List
+Line records and reports whether extended price calculation is enabled.
+The optional pricing checkout applies supported rules but does not reproduce
+all BC pricing customizations. With pricing checkout off, existing selling behavior remains unchanged. The
+legacy price API refuses requests when extended price calculation is enabled,
+rather than returning an incomplete set of active prices.
+
+The `2026_12_16_000001_create_bc_price_snapshots.php` migration and
+snapshot service provide storage for validated legacy or extended prices, customer
+contexts, default item prices and their VAT settings, item unit conversions, VAT/currency configuration
+and optional bonus/gift setup. Default-off settings in the Business Central
+integration settings control snapshot synchronization and pricing checkout.
+Enable snapshot sync and run BC Sync before enabling pricing checkout.
+Each successful price sync replaces the previous sales-price snapshot, including
+deleted rows. If no sales price applies, the quote uses the BC item's normal
+unit price from that snapshot. A failed sync retains the last successful snapshot
+and reports a warning instead of assuming prices were deleted. Refresh open sale
+screens after syncing price changes.
+Do not treat the presence of this table as an enabled pricing feature.
+The unfinished local resolver handles customer, customer-price-group and
+all-customer legacy prices and a limited extended price-list subset, including
+date, quantity, unit, currency and price-VAT conditions. Campaigns, custom
+sources and extended line-discount rules are rejected rather than silently
+ignored. A quote can use the snapshotted item price and bill-to discount
+setting when no price row applies.
+The internal POS quote adapter resolves customer, item and selected unit IDs
+against the same business and rejects changed or invalid unit conversions.
+It reports a failed latest price sync alongside the retained snapshot.
+Authenticated web and mobile quote endpoints require the snapshot-sync
+setting. `checkoutReady` is true only when the checkout gate, BC VAT setup and
+guarded posting are available and no unsupported gift rules are configured.
+When the gate is enabled, web POS automatically refreshes the quote after sale
+changes, applies prices and bonus quantities for cashier review, and the server
+re-quotes before saving. The mobile client does not yet apply
+quotes, so keep the shared checkout gate off until mobile checkout is integrated.
+An authorized price editor may request a quote with `unit_price_override`,
+expressed per selected unit before VAT. The quote returns the original
+`calculatedUnitPrice` and recomputes VAT on the override. A user with
+discount-edit permission can also quote a `line_discount_percent`; BC price
+matching considers the percentage and rejects it when the selected price does
+not allow line discounts.
+The default-off checkout gate connects the validator to sale-line persistence
+and stock changes. It re-quotes submitted prices, validates BC VAT amounts and
+records the trusted bonus base quantity. Keep the gate off until both web and
+mobile checkout paths and live BC posting have been verified.
+If enabled experimentally, checkout rejects configured gift rules rather than
+silently omitting a gift. This is not the final gift fallback behavior.
+
+The extension exposes the optional custom Item fields **Allow Bonus** and
+**Gift** through `posItemPromotions`. The dated `Bonus Set up` table is read
+with its item, entry, quantity range, bonus quantity, unit of measure and
+effective dates. A zero upper quantity means no upper cap, and blank start/end
+dates mean no date boundary. The POS quote grants a bonus only when the item
+flag is on and the selected unit, quantity bracket and inclusive date range
+match. A missing or inactive rule yields no bonus; bonus quantity affects stock
+but not the charged sale amount. Empty bonus setup therefore leaves the sale
+unchanged. Refresh the POS price snapshot after publishing promotion changes.
+Reading the custom tables requires the BC integration user to have permission
+to read them.
+
+Non-empty item-gift or dated cash-gift rules are not yet supported and the
+experimental checkout validator rejects configured gifts rather than silently
+omitting them. The pricing checkout remains default-off and is not ready for
+production until mobile repricing, gift handling and live BC posting are
+verified.
+
+The guarded `PostSaleV8` operation accepts a separate bonus quantity and
+includes it in BC stock and item tracking while preserving the charged line
+amount. The posting path converts a saved BC bonus from base units and checks
+the saved unit conversion in both POS and BC; unguarded posting is rejected.
+BC also checks the resulting base quantity against the saved physical quantity,
+including after the sales line is saved, rejecting rounding differences or
+subscriber changes before posting.
+The experimental guarded `PostSaleV8` operation accepts a separate bonus
+quantity and includes it in BC stock and item tracking while preserving the
+charged line amount. The posting path converts a saved BC bonus from base
+units and uses the selected, BC-configured item unit of measure rather than
+assuming `WHL`; it checks the saved unit conversion in both POS and BC.
+Unguarded posting is rejected. BC also checks the resulting base quantity
+against the saved physical quantity, including after the sales line is saved,
+rejecting rounding differences or subscriber changes before posting.
+The experimental checkout path can create these saved values, but remains
+disabled. This operation has not been verified against a running BC system and
+is not ready for use.
 
 The API pages register automatically when the extension is installed, so they survive environment rebuilds that drop manually published OData web services. When the Operations Hub salespeople URL is left empty (recommended), POS reads salespeople from the `posSalespeople` API entity and only falls back to the standard v2.0 collection on servers running an older extension. If the configured inventory URL stops responding, POS automatically retries inventory reads through the extension API route and logs a warning.
 
@@ -187,6 +278,11 @@ The integration repairs the common failure modes of restored or rebuilt BC envir
 6. Assign the `BreMac POS API` permission set to the integration account.
 
 For guard regression checks, install the extension and the `BreMacPOS.Tests` app in a sandbox, then run codeunit 50610 with a BC test runner.
+The experimental quantity-guard tests deliberately reject a mismatched base
+quantity, a save-time quantity change and an unguarded pricing payload; an
+additional test subscriber stops the posting tests if either check fails. They require a posted item
+invoice with a valid item unit, location, branch, salesperson and allowed work
+date. Compilation alone does not run these tests.
 
 Version 1.16.0.0 permits different posting keys to share an external document number and exposes `ReleaseUnpostedSale` for administrator-verified unposted sales. The POS resolution workflow also requires its database migration and refreshed route/view caches. Only release after independently confirming that posting stopped and no invoice, shipment or payment exists; the BC operation cannot establish that an active posting session or payment is absent. Restrict the integration credentials, since callers with access to the codeunit can invoke the release operation directly. See [sale review guidance](../../docs/BUSINESS_CENTRAL.md) for the full workflow.
 

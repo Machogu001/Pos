@@ -313,6 +313,8 @@
         @endif
 
 		<input type="hidden" class="base_unit_multiplier" name="products[{{$row_count}}][base_unit_multiplier]" value="{{$multiplier}}">
+		<input type="hidden" class="bc-manual-price" name="products[{{$row_count}}][bc_manual_price]" value="0">
+		<input type="hidden" class="bc-manual-discount" name="products[{{$row_count}}][bc_manual_discount]" value="0">
 		<input type="hidden" class="bonus_trigger_quantity" name="products[{{$row_count}}][bonus_trigger_quantity]" value="{{$product->bonus_trigger_quantity ?? ''}}">
 		<input type="hidden" class="bonus_free_quantity" name="products[{{$row_count}}][bonus_free_quantity]" value="{{$product->bonus_free_quantity ?? ''}}">
 		@php

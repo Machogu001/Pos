@@ -6,6 +6,8 @@ codeunit 50610 "BreMac POS Guard Tests"
     var
         RejectedPriceItem: Code[20];
         GenericValidationError: Boolean;
+        StopTestLineModification: Boolean;
+        ChangeTestLineBaseQuantity: Boolean;
 
     [Test]
     [TransactionModel(TransactionModel::AutoCommit)]
@@ -19,6 +21,198 @@ codeunit 50610 "BreMac POS Guard Tests"
     procedure OtherLineValidationRollsBackDraftAndReturnsTheItemWithoutAHold()
     begin
         AssertValidationRollsBack(true, 'sale_validation_failed');
+    end;
+
+    [Test]
+    [TransactionModel(TransactionModel::AutoCommit)]
+    procedure GuardedSaleRejectsMismatchedBaseQuantity()
+    begin
+        AssertQuantityGuardRejects(true);
+    end;
+
+    [Test]
+    [TransactionModel(TransactionModel::AutoCommit)]
+    procedure UnguardedSaleRejectsPricingQuantityFields()
+    begin
+        AssertQuantityGuardRejects(false);
+    end;
+
+    [Test]
+    [TransactionModel(TransactionModel::AutoRollback)]
+    procedure PromotionConfigurationReturnsBonusAndGiftCollections()
+    var
+        Integration: Codeunit "BreMac POS Sales Integration";
+        Result: JsonObject;
+        Value: JsonToken;
+    begin
+        if not Result.ReadFrom(Integration.GetPromotionConfiguration()) then
+            Error('Promotion configuration did not return valid JSON.');
+        if not Result.Get('bonusRules', Value) or not Value.IsArray() then
+            Error('Promotion configuration did not return bonus rules as an array.');
+        if not Result.Get('giftRules', Value) or not Value.IsArray() then
+            Error('Promotion configuration did not return gift rules as an array.');
+    end;
+
+    [Test]
+    [TransactionModel(TransactionModel::AutoRollback)]
+    procedure GuardedPreparationRejectsQuantityChangedDuringSave()
+    var
+        InvoiceLine: Record "Sales Invoice Line";
+        Invoice: Record "Sales Invoice Header";
+        Customer: Record Customer;
+        ItemUnit: Record "Item Unit of Measure";
+        DateCheck: Codeunit "Gen. Jnl.-Check Line";
+        Subscriber: Codeunit "BreMac POS Guard Tests";
+        Integration: Codeunit "BreMac POS Sales Integration";
+        Payload: JsonObject;
+        Line: JsonObject;
+        Lines: JsonArray;
+        DraftNo: Code[20];
+        SaleJson: Text;
+    begin
+        InvoiceLine.SetRange(Type, InvoiceLine.Type::Item);
+        InvoiceLine.SetFilter("No.", '<>%1', '');
+        InvoiceLine.SetFilter("Unit of Measure Code", '<>%1', '');
+        InvoiceLine.SetFilter("Location Code", '<>%1', '');
+        InvoiceLine.SetFilter("Shortcut Dimension 1 Code", '<>%1', '');
+        if not InvoiceLine.FindFirst() then
+            Error('This sandbox test requires a posted item invoice with a unit, location and branch dimension.');
+        Invoice.Get(InvoiceLine."Document No.");
+        Invoice.TestField("Salesperson Code");
+        Customer.Get(Invoice."Sell-to Customer No.");
+        Customer.TestField("Global Dimension 1 Code");
+        ItemUnit.Get(InvoiceLine."No.", InvoiceLine."Unit of Measure Code");
+        ItemUnit.TestField("Qty. per Unit of Measure");
+        if DateCheck.DateNotAllowed(WorkDate()) then
+            Error('The sandbox test work date must be an allowed posting date.');
+
+        Line.Add('lineObjectNumber', InvoiceLine."No.");
+        Line.Add('unitOfMeasureCode', InvoiceLine."Unit of Measure Code");
+        Line.Add('quantity', 1);
+        Line.Add('unitPrice', InvoiceLine."Unit Price");
+        Line.Add('expectedQtyPerUnit', ItemUnit."Qty. per Unit of Measure");
+        Line.Add('expectedBaseQuantity', ItemUnit."Qty. per Unit of Measure");
+        Lines.Add(Line);
+        Payload.Add('externalDocumentNumber', UniqueValue());
+        Payload.Add('customerNumber', Customer."No.");
+        Payload.Add('salespersonCode', Invoice."Salesperson Code");
+        Payload.Add('locationCode', InvoiceLine."Location Code");
+        Payload.Add('postingDate', Format(WorkDate(), 0, 9));
+        Payload.Add('usePosLocation', true);
+        Payload.Add('lines', Lines);
+        Payload.WriteTo(SaleJson);
+
+        Subscriber.SetChangeTestLineBaseQuantity(true);
+        BindSubscription(Subscriber);
+        asserterror Integration.PrepareGuardedSale(SaleJson, DraftNo);
+        if StrPos(GetLastErrorText(), 'differs from the POS physical quantity') = 0 then
+            Error('Unexpected quantity validation error: %1', GetLastErrorText());
+        UnbindSubscription(Subscriber);
+    end;
+
+    local procedure AssertQuantityGuardRejects(Guarded: Boolean)
+    var
+        InvoiceLine: Record "Sales Invoice Line";
+        Invoice: Record "Sales Invoice Header";
+        Customer: Record Customer;
+        ItemUnit: Record "Item Unit of Measure";
+        Guard: Record "BreMac POS Sale Guard";
+        Draft: Record "Sales Header";
+        DateCheck: Codeunit "Gen. Jnl.-Check Line";
+        Subscriber: Codeunit "BreMac POS Guard Tests";
+        Integration: Codeunit "BreMac POS Sales Integration";
+        Payload: JsonObject;
+        Line: JsonObject;
+        Lines: JsonArray;
+        Result: JsonObject;
+        Token: JsonToken;
+        PostingKey: Code[50];
+        ExternalNumber: Code[35];
+        SaleJson: Text;
+        ErrorText: Text;
+    begin
+        InvoiceLine.SetRange(Type, InvoiceLine.Type::Item);
+        InvoiceLine.SetFilter("No.", '<>%1', '');
+        InvoiceLine.SetFilter("Unit of Measure Code", '<>%1', '');
+        InvoiceLine.SetFilter("Location Code", '<>%1', '');
+        InvoiceLine.SetFilter("Shortcut Dimension 1 Code", '<>%1', '');
+        if not InvoiceLine.FindFirst() then
+            Error('This sandbox test requires a posted item invoice with a unit, location and branch dimension.');
+        Invoice.Get(InvoiceLine."Document No.");
+        Invoice.TestField("Salesperson Code");
+        Customer.Get(Invoice."Sell-to Customer No.");
+        Customer.TestField("Global Dimension 1 Code");
+        ItemUnit.Get(InvoiceLine."No.", InvoiceLine."Unit of Measure Code");
+        ItemUnit.TestField("Qty. per Unit of Measure");
+        if DateCheck.DateNotAllowed(WorkDate()) then
+            Error('The sandbox test work date must be an allowed posting date.');
+
+        PostingKey := UniqueValue();
+        ExternalNumber := UniqueValue();
+        Line.Add('lineObjectNumber', InvoiceLine."No.");
+        Line.Add('unitOfMeasureCode', InvoiceLine."Unit of Measure Code");
+        Line.Add('quantity', 1);
+        Line.Add('unitPrice', InvoiceLine."Unit Price");
+        Line.Add('expectedQtyPerUnit', ItemUnit."Qty. per Unit of Measure");
+        Line.Add('expectedBaseQuantity', ItemUnit."Qty. per Unit of Measure" + 1);
+        Lines.Add(Line);
+        Payload.Add('postingKey', PostingKey);
+        Payload.Add('externalDocumentNumber', ExternalNumber);
+        Payload.Add('customerNumber', Customer."No.");
+        Payload.Add('salespersonCode', Invoice."Salesperson Code");
+        Payload.Add('locationCode', InvoiceLine."Location Code");
+        Payload.Add('postingDate', Format(WorkDate(), 0, 9));
+        Payload.Add('usePosLocation', true);
+        Payload.Add('lines', Lines);
+        Payload.WriteTo(SaleJson);
+
+        Subscriber.SetStopTestLineModification(true);
+        BindSubscription(Subscriber);
+        Commit();
+        if Guarded then begin
+            Result.ReadFrom(Integration.PostSaleV8(SaleJson));
+            if not Result.Get('rejectedBeforePosting', Token) then
+                Error('The mismatched quantity must be rejected before posting.');
+            if not Token.AsValue().AsBoolean() then
+                Error('The mismatched quantity must be rejected before posting.');
+            Result.Get('message', Token);
+            ErrorText := Token.AsValue().AsText();
+            if StrPos(ErrorText, 'differs from the POS physical quantity') = 0 then
+                Error('Unexpected quantity validation error: %1', ErrorText);
+        end else begin
+            asserterror Integration.PostSaleV5(SaleJson);
+            ErrorText := GetLastErrorText();
+            if StrPos(ErrorText, 'require guarded posting') = 0 then
+                Error('Unexpected unguarded posting error: %1', ErrorText);
+        end;
+        UnbindSubscription(Subscriber);
+        if Guard.Get(PostingKey) then
+            Error('A rejected quantity must not leave a posting guard.');
+        Draft.SetRange("External Document No.", ExternalNumber);
+        if not Draft.IsEmpty() then
+            Error('A rejected quantity must not leave a draft.');
+        Invoice.SetRange("External Document No.", ExternalNumber);
+        if not Invoice.IsEmpty() then
+            Error('A rejected quantity must never post an invoice.');
+    end;
+
+    procedure SetStopTestLineModification(Value: Boolean)
+    begin
+        StopTestLineModification := Value;
+    end;
+
+    procedure SetChangeTestLineBaseQuantity(Value: Boolean)
+    begin
+        ChangeTestLineBaseQuantity := Value;
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"Sales Line", 'OnBeforeModifyEvent', '', false, false)]
+    local procedure StopTestSaleBeforePosting(var Rec: Record "Sales Line"; var xRec: Record "Sales Line"; RunTrigger: Boolean)
+    begin
+        if StopTestLineModification then
+            Error('Sandbox safety stop: the test sale cannot be posted.');
+        if ChangeTestLineBaseQuantity and RunTrigger then
+            Rec."Quantity (Base)" += 1;
     end;
 
     local procedure AssertValidationRollsBack(GenericError: Boolean; ExpectedErrorCode: Text)

@@ -1478,12 +1478,15 @@ class ProductUtil extends Util
      * @param  array  $input
      * @return void
      */
-    public function adjustProductStockForInvoice($status_before, $transaction, $input, $uf_data = true)
+    public function adjustProductStockForInvoice($status_before, $transaction, $input, $uf_data = true, ?array $bcPricingLines = null)
     {
         if ($status_before == 'final' && $transaction->status == 'draft') {
-            foreach ($input['products'] as $product) {
+            foreach ($input['products'] as $key => $product) {
                 if (! empty($product['transaction_sell_lines_id'])) {
-                    $this->updateProductQuantity($input['location_id'], $product['product_id'], $product['variation_id'], $product['quantity'], 0, null, false);
+                    $quantity = $bcPricingLines === null
+                        ? $product['quantity']
+                        : $this->bcPhysicalQuantity($product, $bcPricingLines[$key] ?? null, $uf_data);
+                    $this->updateProductQuantity($input['location_id'], $product['product_id'], $product['variation_id'], $quantity, 0, null, false);
 
                     //Adjust quantity for combo items.
                     if (isset($product['product_type']) && $product['product_type'] == 'combo') {
@@ -1497,15 +1500,17 @@ class ProductUtil extends Util
                 }
             }
         } elseif ($status_before == 'draft' && $transaction->status == 'final') {
-            foreach ($input['products'] as $product) {
+            foreach ($input['products'] as $key => $product) {
                 $uf_quantity = $uf_data ? $this->num_uf($product['quantity']) : $product['quantity'];
-                $bonus_quantity = $this->calculateBonusQuantityForSellProduct($product, $uf_quantity);
+                $physical_quantity = $bcPricingLines === null
+                    ? $uf_quantity + $this->calculateBonusQuantityForSellProduct($product, $uf_quantity)
+                    : $this->bcPhysicalQuantity($product, $bcPricingLines[$key] ?? null, $uf_data);
 
                 $this->decreaseProductQuantity(
                     $product['product_id'],
                     $product['variation_id'],
                     $input['location_id'],
-                    $uf_quantity + $bonus_quantity
+                    $physical_quantity
                 );
 
                 //Adjust quantity for combo items.
@@ -1516,15 +1521,17 @@ class ProductUtil extends Util
                 }
             }
         } elseif ($status_before == 'final' && $transaction->status == 'final') {
-            foreach ($input['products'] as $product) {
+            foreach ($input['products'] as $key => $product) {
                 if (empty($product['transaction_sell_lines_id'])) {
                     $uf_quantity = $uf_data ? $this->num_uf($product['quantity']) : $product['quantity'];
-                    $bonus_quantity = $this->calculateBonusQuantityForSellProduct($product, $uf_quantity);
+                    $physical_quantity = $bcPricingLines === null
+                        ? $uf_quantity + $this->calculateBonusQuantityForSellProduct($product, $uf_quantity)
+                        : $this->bcPhysicalQuantity($product, $bcPricingLines[$key] ?? null, $uf_data);
                     $this->decreaseProductQuantity(
                         $product['product_id'],
                         $product['variation_id'],
                         $input['location_id'],
-                        $uf_quantity + $bonus_quantity
+                        $physical_quantity
                     );
 
                     //Adjust quantity for combo items.
@@ -1536,6 +1543,27 @@ class ProductUtil extends Util
                 }
             }
         }
+    }
+
+    public function bcPhysicalQuantity(array $product, ?array $pricingLine, bool $ufData = true): float
+    {
+        if (($product['product_type'] ?? null) === 'combo'
+            || $pricingLine === null || ! isset($pricingLine['multiplier'], $pricingLine['bonusBaseQuantity'])
+            || ! is_numeric($pricingLine['multiplier']) || ! is_numeric($pricingLine['bonusBaseQuantity'])) {
+            throw new \RuntimeException('The BC pricing quote has invalid stock quantities. Recalculate the sale.');
+        }
+        $quantity = $ufData ? $this->num_uf($product['quantity']) : $product['quantity'];
+        $multiplier = (float) $pricingLine['multiplier'];
+        $bonus = (float) $pricingLine['bonusBaseQuantity'];
+        if (! is_numeric($quantity) || ! is_finite((float) $quantity) || (float) $quantity <= 0
+            || ! is_finite($multiplier) || $multiplier <= 0 || ! is_finite($bonus) || $bonus < 0
+            || ! is_finite((float) $quantity * $multiplier + $bonus)
+            || abs(round((float) $quantity * $multiplier, 4) - (float) $quantity * $multiplier) > 0.00000001
+            || abs(round($bonus, 4) - $bonus) > 0.00000001) {
+            throw new \RuntimeException('The BC pricing quote has invalid stock quantities. Recalculate the sale.');
+        }
+
+        return round((float) $quantity * $multiplier + $bonus, 4);
     }
 
     public function calculateBonusQuantityForSellProduct(array $product, float $chargedQuantity): float

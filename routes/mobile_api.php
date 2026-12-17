@@ -34,6 +34,7 @@ Route::middleware(['auth:api', 'mobile.api'])->group(function () {
     Route::post('cash-register/close', [CashRegisterController::class, 'close']);
     Route::post('sales', [SaleController::class, 'store']);
     Route::post('sales/validate-stock', [SaleController::class, 'validateStock']);
+    Route::post('sales/bc-price-quote', [\App\Http\Controllers\BusinessCentralQuoteController::class, '__invoke']);
     Route::get('sales', [SaleController::class, 'index']);
     Route::get('sales/{id}', [SaleController::class, 'show'])->whereNumber('id');
     Route::get('sales/{id}/document', [SaleController::class, 'document'])->whereNumber('id');

@@ -265,6 +265,7 @@ class BusinessCentralSyncService
             ];
         }
 
+        $priceSyncCompleted = false;
         try {
             $this->reportSyncProgress([
                 'state' => 'running',
@@ -288,21 +289,52 @@ class BusinessCentralSyncService
                 'sales' => ['Posting pending POS sales', 'syncPendingSales'],
                 'invoice_payments' => ['Checking BC invoice balances', 'syncInvoicePayments'],
             ];
+            $weights = self::SYNC_STEP_WEIGHTS;
+            if ($this->settings->business_central_price_snapshot_sync_enabled) {
+                $steps = array_slice($steps, 0, 2, true)
+                    + ['prices' => ['Synchronizing sales prices and promotions', 'syncPrices']]
+                    + array_slice($steps, 2, null, true);
+                $weights['items'] -= 5;
+                $weights['prices'] = 5;
+            }
             $result = ['enabled' => true];
             $counts = [];
+            $priceSyncWarning = null;
             $progressBase = 0;
             foreach ($steps as $key => [$label, $method]) {
                 $this->syncProgressBase = $progressBase;
-                $this->syncCurrentStepWeight = self::SYNC_STEP_WEIGHTS[$key];
+                $this->syncCurrentStepWeight = $weights[$key];
                 $this->lastStepFractionReportAt = 0.0;
                 $this->reportSyncProgress(['step' => $label, 'step_key' => $key, 'counts' => $counts, 'progress' => $progressBase]);
-                $result[$key] = $this->{$method}();
-                $counts[$key] = $result[$key];
-                $progressBase += self::SYNC_STEP_WEIGHTS[$key];
+                try {
+                    $result[$key] = $this->{$method}();
+                    $counts[$key] = $result[$key];
+                    if ($key === 'prices') {
+                        $this->settings->update(['business_central_price_sync_failed' => false]);
+                        $priceSyncCompleted = true;
+                    }
+                } catch (\Exception $e) {
+                    if ($key !== 'prices') {
+                        throw $e;
+                    }
+                    $this->settings->update(['business_central_price_sync_failed' => true]);
+                    $priceSyncCompleted = true;
+                    $result[$key] = null;
+                    $priceSyncWarning = 'Business Central price synchronization failed; the last successful price snapshot was retained if available. '
+                        .BusinessCentralResponseException::messageForUser($e);
+                    Log::warning('Business Central price synchronization failed.', ['exception' => $e]);
+                }
+                $progressBase += $weights[$key];
             }
 
             $result['invoice_payments_unresolved'] = count($this->invoicePaymentWarnings);
+            if ($this->settings->business_central_price_snapshot_sync_enabled) {
+                $result['price_sync_warning'] = $priceSyncWarning;
+            }
             $warnings = [];
+            if ($priceSyncWarning !== null) {
+                $warnings[] = $priceSyncWarning;
+            }
             if ($this->invoicePaymentWarnings) {
                 $warnings[] = count($this->invoicePaymentWarnings).' invoice balance(s) unresolved: '.implode(' ', array_slice($this->invoicePaymentWarnings, 0, 3));
             }
@@ -353,6 +385,9 @@ class BusinessCentralSyncService
 
             return $result;
         } catch (Throwable $e) {
+            if ($this->settings->business_central_price_snapshot_sync_enabled && ! $priceSyncCompleted) {
+                $this->settings->update(['business_central_price_sync_failed' => true]);
+            }
             $this->recordFailure($e);
             $this->reportSyncProgress([
                 'state' => 'failed',
@@ -361,6 +396,15 @@ class BusinessCentralSyncService
             ]);
             throw $e;
         }
+    }
+
+    public function syncPrices(): int
+    {
+        if (! $this->enabledFor() || ! $this->settings->business_central_price_snapshot_sync_enabled) {
+            return 0;
+        }
+
+        return app(BusinessCentralPriceSnapshotService::class)->synchronize($this->settings, $this->client());
     }
 
     /**
@@ -728,6 +772,10 @@ class BusinessCentralSyncService
                     $payload['vatPercent'] = (float) $setup['rate'];
                 }
                 $linePayloads[] = $payload;
+            }
+            if (collect($linePayloads)->contains(fn ($line) => array_key_exists('expectedQtyPerUnit', $line))
+                && (! $guarded || ! $client->hasSalesCodeunit())) {
+                throw new RuntimeException('Business Central priced sales require guarded posting with the updated sales codeunit.');
             }
             if ($vatEnabled) {
                 $roundedLines = $vatRounding->lines($roundingLines);
@@ -2556,8 +2604,16 @@ class BusinessCentralSyncService
             $selectedUnit->id,
             $line->product->unit_id
         );
-        if ($multiplier <= 0) {
+        if (! is_finite($multiplier) || $multiplier <= 0) {
             throw new RuntimeException('POS item '.$itemNumber.' has an invalid unit conversion.');
+        }
+        $snapshotMultiplier = $line->bc_unit_multiplier;
+        if ($snapshotMultiplier !== null) {
+            $snapshotMultiplier = (float) $snapshotMultiplier;
+            if (! is_finite($snapshotMultiplier) || $snapshotMultiplier <= 0
+                || abs($multiplier - $snapshotMultiplier) > 0.00000001) {
+                throw new RuntimeException('The unit conversion for POS item '.$itemNumber.' changed after the sale. Reconcile before posting.');
+            }
         }
 
         $payload = [
@@ -2567,6 +2623,23 @@ class BusinessCentralSyncService
             'quantity' => (float) $line->quantity / $multiplier,
             'unitPrice' => (float) $line->unit_price_before_discount * $multiplier,
         ];
+        if ($snapshotMultiplier !== null) {
+            $payload['expectedQtyPerUnit'] = $snapshotMultiplier;
+            $bonus = (float) ($line->bc_bonus_quantity ?? 0);
+            $storedBonus = (float) ($line->bonus_quantity ?? 0);
+            if (! is_finite($bonus) || $bonus < 0 || ! is_finite($storedBonus)
+                || abs($bonus - $storedBonus) > 0.00001
+                || ! is_finite((float) $line->quantity) || (float) $line->quantity <= 0
+                || ! is_finite((float) $line->quantity + $bonus)) {
+                throw new RuntimeException('The saved BC bonus quantity for item '.$itemNumber.' is invalid. Reconcile before posting.');
+            }
+            $payload['expectedBaseQuantity'] = round((float) $line->quantity + $bonus, 4);
+            if ($bonus > 0) {
+                $payload['bonusQuantity'] = $bonus / $snapshotMultiplier;
+            }
+        } elseif ((float) ($line->bc_bonus_quantity ?? 0) !== 0.0) {
+            throw new RuntimeException('The saved BC unit conversion for item '.$itemNumber.' is missing. Reconcile before posting.');
+        }
         if ($line->line_discount_type === 'percentage') {
             $payload['discountPercent'] = (float) $line->line_discount_amount;
         } elseif ($line->line_discount_type === 'fixed') {

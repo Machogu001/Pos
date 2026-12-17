@@ -140,6 +140,11 @@ codeunit 50603 "BreMac POS Sales Integration"
         exit(ResponseJson);
     end;
 
+    procedure PostSaleV8(SaleJson: Text): Text
+    begin
+        exit(PostSaleV7(SaleJson));
+    end;
+
     procedure VerifyPostedSale(SaleJson: Text): Text
     var
         LegacyGuard: Record "BreMac POS Post Guard";
@@ -251,6 +256,42 @@ codeunit 50603 "BreMac POS Sales Integration"
         Integration: Codeunit "BreMac POS Integration";
     begin
         exit(Integration.GetVatConfiguration());
+    end;
+
+    procedure GetPricingCapabilities(): Text
+    var
+        Company: Record Company;
+        PriceCalculationMgt: Codeunit "Price Calculation Mgt.";
+        Response: JsonObject;
+        ResponseText: Text;
+    begin
+        Company.Get(CompanyName());
+        Response.Add('success', true);
+        Response.Add('companyId', Company.Id);
+        Response.Add('extendedPriceCalculation', PriceCalculationMgt.IsExtendedPriceCalculationEnabled());
+        Response.WriteTo(ResponseText);
+        exit(ResponseText);
+    end;
+
+    procedure GetPromotionConfiguration(): Text
+    var
+        Integration: Codeunit "BreMac POS Integration";
+    begin
+        exit(Integration.GetPromotionConfiguration());
+    end;
+
+    procedure GetPromotionTableCandidates(): Text
+    var
+        Integration: Codeunit "BreMac POS Integration";
+    begin
+        exit(Integration.GetPromotionTableCandidates());
+    end;
+
+    procedure GetPromotionTableFields(TableId: Integer): Text
+    var
+        Integration: Codeunit "BreMac POS Integration";
+    begin
+        exit(Integration.GetPromotionTableFields(TableId));
     end;
 
     procedure PostSaleV6(SaleJson: Text): Text
@@ -899,7 +940,7 @@ codeunit 50603 "BreMac POS Sales Integration"
             CheckPosLocalCurrency(SalesHeader."Currency Code", SalesHeader."Currency Factor");
         end;
 
-        InsertLines(SalesHeader, Lines, LocationCode, BranchCode, BranchDimension, ValidateVat);
+        InsertLines(SalesHeader, Lines, LocationCode, BranchCode, BranchDimension, ValidateVat, GuardedSale);
         SalesHeader.Get(SalesHeader."Document Type"::Order, DraftNo);
         if ValidateVat then begin
             SalesHeader.TestField("VAT Base Discount %", 0);
@@ -962,7 +1003,7 @@ codeunit 50603 "BreMac POS Sales Integration"
             Error('POS local-currency documents require a 1:1 currency factor. BC currency %1 has factor %2.', CurrencyCode, CurrencyFactor);
     end;
 
-    local procedure InsertLines(SalesHeader: Record "Sales Header"; Lines: JsonArray; LocationCode: Code[10]; BranchCode: Text; BranchDimension: Code[20]; ValidateVat: Boolean)
+    local procedure InsertLines(SalesHeader: Record "Sales Header"; Lines: JsonArray; LocationCode: Code[10]; BranchCode: Text; BranchDimension: Code[20]; ValidateVat: Boolean; GuardedSale: Boolean)
     var
         Item: Record Item;
         ItemUnitOfMeasure: Record "Item Unit of Measure";
@@ -970,6 +1011,11 @@ codeunit 50603 "BreMac POS Sales Integration"
         LineRecRef: RecordRef;
         LineObject: JsonObject;
         LineToken: JsonToken;
+        BonusQuantity: Decimal;
+        ExpectedQtyPerUnit: Decimal;
+        ExpectedBaseQuantity: Decimal;
+        ChargedLineAmount: Decimal;
+        ItemDiscountPercent: Decimal;
         DiscountAmount: Decimal;
         DiscountPercent: Decimal;
         ItemNumber: Code[20];
@@ -992,12 +1038,23 @@ codeunit 50603 "BreMac POS Sales Integration"
             ItemNumber := CopyStr(GetRequiredText(LineObject, 'lineObjectNumber'), 1, MaxStrLen(ItemNumber));
             UnitOfMeasureCode := CopyStr(GetOptionalText(LineObject, 'unitOfMeasureCode'), 1, MaxStrLen(UnitOfMeasureCode));
             Quantity := GetRequiredDecimal(LineObject, 'quantity');
+            BonusQuantity := GetOptionalDecimal(LineObject, 'bonusQuantity');
+            ExpectedQtyPerUnit := GetOptionalDecimal(LineObject, 'expectedQtyPerUnit');
+            ExpectedBaseQuantity := GetOptionalDecimal(LineObject, 'expectedBaseQuantity');
             UnitPrice := GetRequiredDecimal(LineObject, 'unitPrice');
             DiscountPercent := GetOptionalDecimal(LineObject, 'discountPercent');
             DiscountAmount := GetOptionalDecimal(LineObject, 'discountAmount');
 
             if Quantity <= 0 then
                 Error('POS sale quantity must be greater than zero for item %1.', ItemNumber);
+            if BonusQuantity < 0 then
+                Error('POS bonus quantity cannot be negative for item %1.', ItemNumber);
+            if ((BonusQuantity <> 0) or (ExpectedQtyPerUnit <> 0) or (ExpectedBaseQuantity <> 0)) and not GuardedSale then
+                Error('POS priced and bonus sales require guarded posting.');
+            if ((BonusQuantity <> 0) or (ExpectedBaseQuantity <> 0)) and
+               ((ExpectedQtyPerUnit <= 0) or (ExpectedBaseQuantity <= 0))
+            then
+                Error('POS item %1 requires its original unit conversion and base quantity.', ItemNumber);
             Item.Get(ItemNumber);
             PriceValidationItemNumber := ItemNumber;
             PriceValidationItemDescription := Item.Description;
@@ -1005,6 +1062,10 @@ codeunit 50603 "BreMac POS Sales Integration"
                 UnitOfMeasureCode := Item."Base Unit of Measure";
             if not ItemUnitOfMeasure.Get(ItemNumber, UnitOfMeasureCode) then
                 Error('POS sale unit %1 is not configured for item %2 in Business Central.', UnitOfMeasureCode, ItemNumber);
+            if ExpectedQtyPerUnit < 0 then
+                Error('POS unit conversion cannot be negative for item %1.', ItemNumber);
+            if (ExpectedQtyPerUnit <> 0) and (ItemUnitOfMeasure."Qty. per Unit of Measure" <> ExpectedQtyPerUnit) then
+                Error('BC unit conversion for item %1 changed since the POS sale. Reconcile before posting.', ItemNumber);
 
             LineNo += 10000;
             SalesLine.Init();
@@ -1036,15 +1097,68 @@ codeunit 50603 "BreMac POS Sales Integration"
             else
                 if DiscountAmount <> 0 then
                     SalesLine.Validate("Line Discount Amount", DiscountAmount);
+            if BonusQuantity <> 0 then begin
+                ChargedLineAmount := SalesLine."Line Amount";
+                ItemDiscountPercent := SalesLine."Line Discount %";
+                SalesLine.Validate(Quantity, Quantity + BonusQuantity);
+                SalesLine.Validate("Unit Price", UnitPrice);
+                SalesLine.Validate("Line Amount", ChargedLineAmount);
+                if (SalesLine.Quantity <> Quantity + BonusQuantity) or (SalesLine."Line Amount" <> ChargedLineAmount) then
+                    Error('BC could not preserve the charged amount and total quantity for bonus item %1.', ItemNumber);
+                SetBonusFields(SalesLine, BonusQuantity, UnitPrice, ItemDiscountPercent);
+            end;
+            if ExpectedQtyPerUnit <> 0 then begin
+                if ExpectedBaseQuantity <= 0 then
+                    Error('POS item %1 requires its original base quantity.', ItemNumber);
+                if (SalesLine.Quantity <> Quantity + BonusQuantity) or (SalesLine."Quantity (Base)" <> ExpectedBaseQuantity) then
+                    Error('BC quantity for item %1 differs from the POS physical quantity. Reconcile before posting.', ItemNumber);
+            end;
             if LineBranchFieldNo <> 0 then begin
                 LineRecRef.GetTable(SalesLine);
                 if SetBranchCodeField(LineRecRef, LineBranchFieldNo, BranchCode) then
                     LineRecRef.SetTable(SalesLine);
             end;
             SalesLine.Modify(true);
+            if ExpectedQtyPerUnit <> 0 then begin
+                SalesLine.Get(SalesHeader."Document Type", SalesHeader."No.", LineNo);
+                if (SalesLine.Quantity <> Quantity + BonusQuantity) or (SalesLine."Quantity (Base)" <> ExpectedBaseQuantity) then
+                    Error('BC quantity for item %1 differs from the POS physical quantity. Reconcile before posting.', ItemNumber);
+                if (BonusQuantity <> 0) and (SalesLine."Line Amount" <> ChargedLineAmount) then
+                    Error('BC could not preserve the charged amount for bonus item %1.', ItemNumber);
+            end;
             Clear(PriceValidationItemNumber);
             Clear(PriceValidationItemDescription);
         end;
+    end;
+
+    local procedure SetBonusFields(var SalesLine: Record "Sales Line"; BonusQuantity: Decimal; UnitPrice: Decimal; ItemDiscountPercent: Decimal)
+    var
+        LineRef: RecordRef;
+        BonusField: FieldRef;
+        BonusAmountField: FieldRef;
+        ItemDiscountField: FieldRef;
+        BonusDiscountField: FieldRef;
+    begin
+        LineRef.GetTable(SalesLine);
+        if not LineRef.FieldExist(50107) or not LineRef.FieldExist(50108) or
+           not LineRef.FieldExist(50109) or not LineRef.FieldExist(50170)
+        then
+            Error('The supported BC sales line bonus fields are required for POS bonus items.');
+        BonusField := LineRef.Field(50107);
+        BonusAmountField := LineRef.Field(50108);
+        ItemDiscountField := LineRef.Field(50109);
+        BonusDiscountField := LineRef.Field(50170);
+        if (BonusField.Name <> 'Bonus') or (BonusField.Type <> FieldType::Decimal) or
+           (BonusAmountField.Name <> 'Bonus Amount') or (BonusAmountField.Type <> FieldType::Decimal) or
+           (ItemDiscountField.Name <> 'Item Discount') or (ItemDiscountField.Type <> FieldType::Decimal) or
+           (BonusDiscountField.Name <> 'Bonus Discount %') or (BonusDiscountField.Type <> FieldType::Decimal)
+        then
+            Error('The BC sales line bonus fields do not match the supported setup.');
+        BonusField.Value := BonusQuantity;
+        BonusAmountField.Value := BonusQuantity * UnitPrice;
+        ItemDiscountField.Value := ItemDiscountPercent;
+        BonusDiscountField.Value := SalesLine."Line Discount %" - ItemDiscountPercent;
+        LineRef.SetTable(SalesLine);
     end;
 
     /// <summary>

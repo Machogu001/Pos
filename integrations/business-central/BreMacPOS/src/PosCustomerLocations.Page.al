@@ -32,6 +32,18 @@ page 50605 "BreMac POS Customer Locations"
                 {
                     Caption = 'Location Code';
                 }
+                field(customerPriceGroup; Rec."Customer Price Group")
+                {
+                    Caption = 'Customer Price Group';
+                }
+                field(allowLineDiscount; Rec."Allow Line Disc.")
+                {
+                    Caption = 'Allow Line Discount';
+                }
+                field(billToCustomerNumber; Rec."Bill-to Customer No.")
+                {
+                    Caption = 'Bill-to Customer Number';
+                }
                 field(lastModifiedDateTime; Rec.SystemModifiedAt)
                 {
                     Caption = 'Last Modified Date Time';

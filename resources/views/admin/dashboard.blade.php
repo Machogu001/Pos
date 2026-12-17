@@ -1719,6 +1719,10 @@
                     <input type="hidden" name="business_central_item_tracking_enabled" value="0">
                     <input type="hidden" name="business_central_item_barcodes_enabled" value="0">
                     <input type="hidden" name="business_central_vat_enabled" value="0">
+                    @if(\Illuminate\Support\Facades\Schema::hasColumn('admin_settings', 'business_central_price_snapshot_sync_enabled') && \Illuminate\Support\Facades\Schema::hasColumn('admin_settings', 'business_central_pricing_checkout_enabled'))
+                        <input type="hidden" name="business_central_price_snapshot_sync_enabled" value="0">
+                        <input type="hidden" name="business_central_pricing_checkout_enabled" value="0">
+                    @endif
                     <input type="hidden" name="business_central_branch_routing_enabled" value="0">
                     <input type="hidden" name="business_central_mpesa_auto_post_enabled" value="0">
 
@@ -1967,6 +1971,32 @@
                                                 <span class="bc-toggle-state" aria-hidden="true"></span>
                                             </div>
                                         </div>
+                                        @if(\Illuminate\Support\Facades\Schema::hasColumn('admin_settings', 'business_central_price_snapshot_sync_enabled') && \Illuminate\Support\Facades\Schema::hasColumn('admin_settings', 'business_central_pricing_checkout_enabled'))
+                                        <div class="bc-toggle-card mt-3">
+                                            <div class="bc-toggle-copy">
+                                                <label class="fw-bold mb-1" for="businessCentralPriceSync">Sync BC sales prices and promotions</label>
+                                                <small class="text-muted d-block">Imports BC Sales Price quantity breaks and other supported pricing rules. Save, then run BC Sync before enabling pricing at checkout. Sync alone does not change sale prices.</small>
+                                            </div>
+                                            <div class="bc-toggle-control">
+                                                <input class="bc-toggle-input" type="checkbox" name="business_central_price_snapshot_sync_enabled"
+                                                       id="businessCentralPriceSync" value="1" {{ ($settings?->business_central_price_snapshot_sync_enabled ?? false) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralPriceSync"><span class="sr-only">Toggle BC sales price sync</span></label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
+                                        <div class="bc-toggle-card mt-3">
+                                            <div class="bc-toggle-copy">
+                                                <label class="fw-bold mb-1" for="businessCentralPricingCheckout">Apply BC prices at checkout</label>
+                                                <small class="text-muted d-block">Requires BC price sync, VAT, guarded posting and a successful price snapshot. Web checkout refreshes prices for cashier review. This shared setting may reject mobile sales because the mobile app does not yet apply BC quotes. Unsupported gift rules block checkout. Use only after testing your sales workflows.</small>
+                                            </div>
+                                            <div class="bc-toggle-control">
+                                                <input class="bc-toggle-input" type="checkbox" name="business_central_pricing_checkout_enabled"
+                                                       id="businessCentralPricingCheckout" value="1" {{ ($settings?->business_central_pricing_checkout_enabled ?? false) ? 'checked' : '' }}>
+                                                <label class="bc-toggle-slider" for="businessCentralPricingCheckout"><span class="sr-only">Toggle BC pricing at checkout</span></label>
+                                                <span class="bc-toggle-state" aria-hidden="true"></span>
+                                            </div>
+                                        </div>
+                                        @endif
                                         <div class="bc-toggle-card mt-3">
                                             <div class="bc-toggle-copy">
                                                 <label class="fw-bold mb-1" for="businessCentralBranchRouting">Route sales to the customer’s mapped BC branch</label>

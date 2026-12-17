@@ -1,6 +1,266 @@
 var global_brand_id = null;
 var global_p_category_id = null;
 
+function bcPricingCheckoutConfig(form) {
+    return $(form).find('.bc-pricing-checkout-config').first();
+}
+
+function bcPricingCheckoutItems(form) {
+    var items = {};
+    var valid = true;
+    $(form).find('#pos_table tbody tr.product_row').each(function() {
+        var row = $(this);
+        var key = String(row.attr('data-row_index'));
+        var variationId = parseInt(row.find('.row_variation_id').first().val(), 10);
+        var quantity = __read_number(row.find('.pos_quantity').first());
+        var item = { variation_id: variationId, quantity: quantity };
+        var unit = row.find('select.sub_unit').first().val();
+        if (unit) item.unit_id = parseInt(unit, 10);
+
+        var discount = __read_number(row.find('.row_discount_amount').first());
+        if (discount > 0 && row.find('.bc-manual-discount').first().val() === '1') {
+            if (row.find('.row_discount_type').first().val() !== 'percentage') {
+                valid = false;
+                return;
+            }
+            item.line_discount_percent = discount;
+        }
+        if (row.find('.bc-manual-price').first().val() === '1') {
+            item.unit_price_override = __read_number(row.find('.pos_unit_price').first());
+        }
+
+        if (key === 'undefined' || key === 'null' || !Number.isInteger(variationId)
+            || !Number.isFinite(quantity) || quantity <= 0) {
+            valid = false;
+            return;
+        }
+        items[key] = item;
+    });
+
+    return { items: items, valid: valid && Object.keys(items).length > 0 };
+}
+
+function bcPricingCheckoutRequest(form) {
+    var config = bcPricingCheckoutConfig(form);
+    var items = bcPricingCheckoutItems(form);
+    var dateValue = $('#transaction_date').val() || '';
+    var date = dateValue ? moment(dateValue, moment_date_format + ' ' + moment_time_format).format('YYYY-MM-DD') : moment().format('YYYY-MM-DD');
+    var request = {
+        location_id: parseInt($(form).find('#location_id').val(), 10),
+        contact_id: parseInt($(form).find('#customer_id').val(), 10),
+        date: date,
+        items: items.items
+    };
+
+    return {
+        url: config.data('url'),
+        request: request,
+        valid: items.valid && Number.isInteger(request.location_id) && Number.isInteger(request.contact_id)
+            && moment(date, 'YYYY-MM-DD', true).isValid(),
+        signature: JSON.stringify(request)
+    };
+}
+
+function bcMarkPricingQuoteStale(form) {
+    if (!bcPricingCheckoutConfig(form).length || $(form).data('bc-applying-pricing-quote')) return;
+    $(form).removeData('bc-pricing-quote-signature');
+    $(form).find('#pos_table tbody tr.product_row').each(function() {
+        var row = $(this);
+        row.removeAttr('data-bc-bonus-quantity');
+        row.find('.bonus-help').hide().find('.bonus-help-text').text('');
+    });
+}
+
+function bcSchedulePricingQuote(form) {
+    form = $(form);
+    if (!bcPricingCheckoutConfig(form).length || form.data('bc-applying-pricing-quote')) return;
+    clearTimeout(form.data('bc-pricing-quote-timer'));
+    bcMarkPricingQuoteStale(form);
+    if (!form.find('#pos_table tbody tr.product_row').length) {
+        form.find('.bc-pricing-checkout-status').text('').attr('hidden', true);
+        return;
+    }
+    form.data('bc-pricing-quote-timer', setTimeout(function() {
+        form.removeData('bc-pricing-quote-timer');
+        if (form.data('bc-pricing-quote-pending')) {
+            form.data('bc-pricing-quote-refresh-needed', true);
+            return;
+        }
+        var requestData = bcPricingCheckoutRequest(form);
+        if (!requestData.valid) {
+            form.find('.bc-pricing-checkout-status')
+                .text('Select a customer and enter valid quantities to update BC prices.')
+                .removeAttr('hidden');
+            return;
+        }
+        if (form.data('bc-pricing-quote-signature') === requestData.signature) return;
+        bcRefreshPricingQuote(form, requestData, true);
+    }, 350));
+}
+
+function bcApplyPricingQuote(form, quote, requestData) {
+    var rows = $(form).find('#pos_table tbody tr.product_row');
+    var lines = quote.lines || {};
+    var keys = Object.keys(requestData.request.items);
+    if (Object.keys(lines).length !== rows.length || keys.length !== rows.length) {
+        throw new Error('Business Central returned a different set of sale lines. Refresh the item list and try again.');
+    }
+
+    $(form).data('bc-applying-pricing-quote', true);
+    try {
+        keys.forEach(function(key, index) {
+            var row = rows.filter(function() {
+                return String($(this).attr('data-row_index')) === String(key);
+            }).first();
+            var line = lines[index];
+            if (!line) {
+                throw new Error('Business Central returned a different set of sale lines. Refresh the item list and try again.');
+            }
+            var quantity = Number(line.quantity);
+            if (!row.length || !Number.isFinite(quantity) || quantity <= 0
+                || quantity !== Number(requestData.request.items[key].quantity)
+                || Number(line.variationId) !== Number(requestData.request.items[key].variation_id)
+                || !line.amounts || !Number.isFinite(Number(line.amounts.gross))
+                || !Number.isFinite(Number(line.amounts.vat))) {
+                throw new Error('Business Central returned an invalid price line. Refresh the quote and try again.');
+            }
+
+            var tax = row.find('select.tax_id').first();
+            if (tax.length && !tax.find('option').filter(function() {
+                return String($(this).val()) === String(line.taxId);
+            }).length) {
+                throw new Error('The BC VAT rate is not available in POS. Synchronize BC VAT and try again.');
+            }
+            tax.val(line.taxId);
+            row.find('input[name$="[tax_id]"]').not(tax).val(line.taxId);
+            __write_number(row.find('.pos_unit_price').first(), Number(line.unitPrice));
+            __write_number(row.find('.pos_unit_price_inc_tax').first(), Number(line.amounts.gross) / quantity);
+            __write_number(row.find('.item_tax').first(), Number(line.amounts.vat) / quantity);
+            __write_number(row.find('.row_discount_amount').first(), Number(line.lineDiscountPercent || 0));
+            if (Number(line.lineDiscountPercent || 0) > 0) {
+                row.find('.row_discount_type').val('percentage');
+            }
+
+            var total = row.find('.bc_line_total').first();
+            if (!total.length) {
+                total = $('<input>', {
+                    type: 'hidden',
+                    name: 'products[' + key + '][bc_line_total]',
+                    class: 'bc_line_total'
+                }).appendTo(row);
+            }
+            total.val(Number(line.amounts.gross));
+            __write_number(row.find('.pos_line_total').first(), Number(line.amounts.gross), false);
+            row.find('.pos_line_total_text').text(__currency_trans_from_en(Number(line.amounts.gross), true));
+            row.attr('data-bc-bonus-quantity', Number(line.bonusQuantity || 0));
+            var bonusHelp = row.find('.bonus-help');
+            var bonusHelpText = row.find('.bonus-help-text');
+            if (Number(line.bonusQuantity || 0) > 0) {
+                bonusHelp.show();
+                bonusHelpText.text('BC bonus: ' + __currency_trans_from_en(Number(line.bonusQuantity), false) + ' free');
+            } else {
+                bonusHelp.hide();
+                bonusHelpText.text('');
+            }
+        });
+
+        pos_total_row();
+        var calculatedTotal = __read_number($(form).find('#final_total_input'));
+        if (Math.abs(calculatedTotal - Number(quote.total)) > 0.00001) {
+            throw new Error('The POS total does not match the BC quote. Remove invoice-level discounts or charges and refresh.');
+        }
+        __write_number($(form).find('#final_total_input'), Number(quote.total));
+        $(form).find('span#total_payable').text(__currency_trans_from_en(Number(quote.total), true));
+        if (typeof calculate_balance_due === 'function') calculate_balance_due();
+    } finally {
+        $(form).removeData('bc-applying-pricing-quote');
+    }
+}
+
+function bcRefreshPricingQuote(form, requestData, automatic) {
+    if ($(form).data('bc-pricing-quote-pending')) return Promise.resolve(false);
+    if (!requestData.valid) {
+        toastr.error('Add valid sale items and select a BC-mapped customer before requesting a quote.');
+        return Promise.resolve(false);
+    }
+    $(form).data('bc-pricing-quote-pending', true);
+    return $.ajax({
+        method: 'POST',
+        url: requestData.url,
+        data: requestData.request,
+        headers: { 'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content') },
+        dataType: 'json'
+    }).then(function(response) {
+        if (!response || response.success !== true || !response.data || response.data.checkoutReady !== true) {
+            throw new Error(response && response.message
+                ? response.message
+                : 'Business Central pricing checkout is not ready. Contact an administrator.');
+        }
+        if (bcPricingCheckoutRequest(form).signature !== requestData.signature) {
+            $(form).data('bc-pricing-quote-refresh-needed', true);
+            return false;
+        }
+        bcApplyPricingQuote(form, response.data, requestData);
+        var updatedRequest = bcPricingCheckoutRequest(form);
+        $(form).data('bc-pricing-quote-signature', updatedRequest.signature);
+        var status = response.data.warning || '';
+        $(form).find('.bc-pricing-checkout-status')
+            .text(status)
+            .attr('hidden', status ? null : true);
+        if (!automatic) toastr.info('BC prices refreshed. Review the total and payment, then submit the sale again.');
+        return true;
+    }).catch(function(xhr) {
+        if (bcPricingCheckoutRequest(form).signature !== requestData.signature) {
+            $(form).data('bc-pricing-quote-refresh-needed', true);
+            return false;
+        }
+        var message = xhr && xhr.responseJSON && xhr.responseJSON.message
+            ? xhr.responseJSON.message
+            : (xhr && xhr.message ? xhr.message : 'Unable to refresh the Business Central quote.');
+        $(form).find('.bc-pricing-checkout-status').text(message).removeAttr('hidden');
+        toastr.error(message);
+        return false;
+    }).then(function(result) {
+        $(form).removeData('bc-pricing-quote-pending');
+        if ($(form).data('bc-pricing-quote-refresh-needed')) {
+            $(form).removeData('bc-pricing-quote-refresh-needed');
+            bcSchedulePricingQuote(form);
+        }
+        return result;
+    });
+}
+
+$(document).on('input change', '#customer_id, #transaction_date, #select_location_id, #pos_table .pos_quantity, #pos_table select.sub_unit, #pos_table .pos_unit_price, #pos_table .pos_unit_price_inc_tax, #pos_table .row_discount_amount, #pos_table .row_discount_type', function() {
+    var form = $(this).closest('form');
+    if (!form.length && this.id === 'select_location_id') {
+        form = $('form#add_pos_sell_form, form#edit_pos_sell_form, form#add_sell_form, form#edit_sell_form').first();
+    }
+    if (!bcPricingCheckoutConfig(form).length || form.data('bc-applying-pricing-quote')) return;
+    if ($(this).hasClass('pos_unit_price') || $(this).hasClass('pos_unit_price_inc_tax')) {
+        $(this).closest('tr').find('.bc-manual-price').val('1');
+    }
+    if ($(this).hasClass('row_discount_amount') || $(this).hasClass('row_discount_type')) {
+        $(this).closest('tr').find('.bc-manual-discount').val('1');
+    }
+    bcSchedulePricingQuote(form);
+});
+
+$(document).on('submit', 'form#add_sell_form, form#edit_sell_form, form#add_pos_sell_form, form#edit_pos_sell_form', function(event) {
+    var form = $(this);
+    if (!bcPricingCheckoutConfig(form).length) return;
+    if (form.data('bc-pricing-quote-pending')) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+    }
+    var requestData = bcPricingCheckoutRequest(form);
+    if (form.data('bc-pricing-quote-signature') === requestData.signature) return;
+
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    bcRefreshPricingQuote(form, requestData);
+});
+
 function bcPrepareSaleSubmission(form) {
     var input = $(form).find('.bc-submission-token').first();
     if (!input.length) return Promise.resolve(true);
@@ -81,6 +341,15 @@ function bcShowHeldSaleActions(form) {
 }
 
 function bcSubmitDirectSale(form) {
+    if (bcPricingCheckoutConfig(form).length) {
+        var quoteRequest = bcPricingCheckoutRequest(form);
+        if (form.data('bc-pricing-quote-signature') !== quoteRequest.signature) {
+            bcRefreshPricingQuote(form, quoteRequest).then(function() {
+                form.find('#submit-sell, #save-and-print').prop('disabled', false);
+            });
+            return;
+        }
+    }
     var buttons = form.find('#submit-sell, #save-and-print').prop('disabled', true);
     form.data('bc-submitting', true);
     $('#direct-sale-error').remove();
@@ -248,6 +517,9 @@ function notifyDashboardSaleFinalized(payload) {
 }
 $(document).ready(function() {
     customer_set = false;
+    $('form#add_pos_sell_form, form#edit_pos_sell_form, form#add_sell_form, form#edit_sell_form').each(function() {
+        if ($(this).find('#pos_table tbody tr.product_row').length) bcSchedulePricingQuote(this);
+    });
     var bcRoutingElement = document.getElementById('bc-branch-routing');
     var bcRouting = bcRoutingElement ? JSON.parse(bcRoutingElement.textContent) : null;
     var bcFallbackLocation = bcRouting ? String(bcRouting.fallbackId) : '';
@@ -283,6 +555,7 @@ $(document).ready(function() {
         $('#bc_routing_location_code').val(code);
         $('#bc-sale-branch-label').text('Sale branch: ' + (name || id));
         $('input#search_product, input#bc_inline_product_search').val('');
+        bcSchedulePricingQuote($('input#location_id').closest('form'));
     }
 
     function bcSetDefaultCustomerLocation() {
@@ -1125,6 +1398,19 @@ $(document).ready(function() {
     );
 
     function updateBonusInfo(tr) {
+        if (bcPricingCheckoutConfig(tr.closest('form')).length) {
+            var bcBonusQuantity = Number(tr.attr('data-bc-bonus-quantity') || 0);
+            var bcHelp = tr.find('.bonus-help');
+            var bcHelpText = tr.find('.bonus-help-text');
+            if (bcBonusQuantity > 0) {
+                bcHelp.show();
+                bcHelpText.text('BC bonus: ' + __currency_trans_from_en(bcBonusQuantity, false) + ' free');
+            } else {
+                bcHelp.hide();
+                bcHelpText.text('');
+            }
+            return;
+        }
         var triggerQty = __read_number(tr.find('input.bonus_trigger_quantity'));
         var freeQty = __read_number(tr.find('input.bonus_free_quantity'));
         var enteredQty = __read_number(tr.find('input.pos_quantity'));
@@ -1156,8 +1442,10 @@ $(document).ready(function() {
         var row = $(this).closest('tr');
         var lineId = row.find('input[name$="[transaction_sell_lines_id]"]').first().val();
         if (!$('#pos_supervisor_approval').length) {
+            var form = row.closest('form');
             row.remove();
             pos_total_row();
+            bcSchedulePricingQuote(form);
             return;
         }
         if (typeof window.__pos_supervisor_approval !== 'function') {
@@ -1173,8 +1461,10 @@ $(document).ready(function() {
                     value: approval.token,
                 }).appendTo(pos_form_obj);
             }
+            var form = row.closest('form');
             row.remove();
             pos_total_row();
+            bcSchedulePricingQuote(form);
         });
     });
 
@@ -1539,6 +1829,13 @@ $(document).ready(function() {
         submitHandler: function(form) {
             if (checkoutConfirmationPending) return false;
             if (window.posSaleRecovery && window.posSaleRecovery.isPending()) return false;
+            if (bcPricingCheckoutConfig(form).length) {
+                var quoteRequest = bcPricingCheckoutRequest(form);
+                if ($(form).data('bc-pricing-quote-signature') !== quoteRequest.signature) {
+                    bcRefreshPricingQuote(form, quoteRequest);
+                    return false;
+                }
+            }
             if ($('#is_credit_sale').val() === '1' && $('#is_credit_sale').attr('data-disabled') === '1') {
                 toastr.error($('#is_credit_sale').attr('data-disabled-message'));
                 return false;
@@ -2706,6 +3003,7 @@ function pos_product_row(variation_id = null, purchase_line_id = null, weighing_
 
                     round_row_to_iraqi_dinnar(this_row);
                     __currency_convert_recursively(this_row);
+                    bcSchedulePricingQuote(saleForm);
 
                     $('input#search_product')
                         .focus()

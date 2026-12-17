@@ -3022,6 +3022,67 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertSame(1, DB::table('business_locations')->where('location_id', 'POS-STORE')->count());
     }
 
+    public function test_admin_can_enable_pricing_sync_and_checkout_only_with_prerequisites(): void
+    {
+        \Illuminate\Support\Facades\Schema::create('bc_sale_submission_guards', function ($table) {
+            $table->string('posting_key')->primary();
+        });
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('PRICE-SETTINGS');
+        \Illuminate\Support\Facades\Gate::define('admin', fn () => true);
+        \Illuminate\Support\Facades\Route::middleware('web')->post(
+            '/test-bc-price-settings',
+            [\App\Http\Controllers\AdminController::class, 'updateSettings']
+        );
+        $settings = AdminSetting::first();
+        $input = [
+            'monthly_price' => 0, 'quarterly_price' => 0, 'yearly_price' => 0,
+            'grace_period_days' => 0, 'recent_limit' => 1,
+            'business_central_enabled' => 1,
+            'business_central_business_id' => $business->id,
+            'business_central_api_url' => $settings->business_central_api_url,
+            'business_central_inventory_url' => 'https://bc.test/inventory',
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_company_id' => $settings->business_central_company_id,
+            'business_central_auth_type' => $settings->business_central_auth_type,
+            'business_central_username' => $settings->business_central_username,
+            'business_central_vat_enabled' => 1, 'business_central_vat_catalog_group' => 'LOCAL',
+            'business_central_location_mappings' => [
+                $sale->location_id => ['enabled' => 1, 'bc_location_code' => 'HQ'],
+            ],
+            'business_central_price_snapshot_sync_enabled' => 0,
+            'business_central_pricing_checkout_enabled' => 1,
+        ];
+        $this->actingAs(User::findOrFail($business->owner_id));
+        $this->postJson('http://localhost/test-bc-price-settings', $input)
+            ->assertUnprocessable()->assertJsonValidationErrors('business_central_pricing_checkout_enabled');
+        $input['business_central_price_snapshot_sync_enabled'] = 1;
+        $this->postJson('http://localhost/test-bc-price-settings', $input)
+            ->assertUnprocessable()->assertJsonValidationErrors('business_central_pricing_checkout_enabled');
+        $input['business_central_pricing_checkout_enabled'] = 0;
+        $this->postJson('http://localhost/test-bc-price-settings', $input)->assertOk()->assertJson(['success' => true]);
+        $this->assertTrue(AdminSetting::first()->business_central_price_snapshot_sync_enabled);
+        $this->assertFalse(AdminSetting::first()->business_central_pricing_checkout_enabled);
+        $snapshot = \Mockery::mock(\App\Services\BusinessCentralPriceSnapshotService::class);
+        $snapshot->shouldReceive('current')->once()->andReturn(['promotions' => ['giftRules' => []]]);
+        $this->app->instance(\App\Services\BusinessCentralPriceSnapshotService::class, $snapshot);
+        $input['business_central_pricing_checkout_enabled'] = 1;
+        $this->postJson('http://localhost/test-bc-price-settings', $input)->assertOk()->assertJson(['success' => true]);
+        $this->assertTrue(AdminSetting::first()->business_central_pricing_checkout_enabled);
+        $template = file_get_contents(resource_path('views/admin/dashboard.blade.php'));
+        foreach (['business_central_price_snapshot_sync_enabled', 'business_central_pricing_checkout_enabled'] as $name) {
+            $this->assertSame(1, preg_match('/<input class="bc-toggle-input" type="checkbox" name="'.$name.'".*?}}\\s*>/s', $template, $switch));
+            $this->assertStringContainsString('checked', \Illuminate\Support\Facades\Blade::render($switch[0], ['settings' => AdminSetting::first()], true));
+        }
+        $input['business_central_price_snapshot_sync_enabled'] = 0;
+        $this->postJson('http://localhost/test-bc-price-settings', $input)
+            ->assertUnprocessable()->assertJsonValidationErrors('business_central_pricing_checkout_enabled');
+        $input['business_central_pricing_checkout_enabled'] = 0;
+        $this->postJson('http://localhost/test-bc-price-settings', $input)->assertOk()->assertJson(['success' => true]);
+        $this->assertFalse(AdminSetting::first()->business_central_price_snapshot_sync_enabled);
+        $this->assertFalse(AdminSetting::first()->business_central_pricing_checkout_enabled);
+    }
+
     public function test_stale_admin_form_preserves_new_branch_mapping_and_rejects_its_duplicate(): void
     {
         $business = $this->configureIntegration();
@@ -3195,6 +3256,30 @@ class BusinessCentralSalespersonSyncTest extends TestCase
             || str_contains($lastBody, '"allocateItemTracking":false'),
             'The sale payload must request no tracking allocation when the toggle is off.'
         );
+    }
+
+    public function test_bc_priced_line_is_not_posted_via_an_unguarded_api(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('PRICED-NO-GUARD');
+        $sale->sell_lines()->firstOrFail()->update([
+            'bc_unit_multiplier' => 1,
+            'bc_bonus_quantity' => 0,
+            'bonus_quantity' => 0,
+        ]);
+        Http::fake();
+
+        try {
+            app(BusinessCentralSyncService::class)->syncSale($sale);
+            $this->fail('A BC priced sale must not use unguarded posting.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('priced sales require guarded posting', $exception->getMessage());
+        }
+
+        Http::assertNothingSent();
+        $this->assertDatabaseHas('business_central_mappings', [
+            'business_id' => $business->id, 'entity_type' => 'sale', 'local_id' => $sale->id, 'status' => 'failed',
+        ]);
     }
 
     public function test_sync_fetches_only_changes_after_a_successful_sync(): void
@@ -5583,6 +5668,86 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $configuration = json_decode($xpath->query('//tr[@data-bc-vat-configuration]')->item(0)->getAttribute('data-bc-vat-configuration'), true);
         $this->assertSame('KSH', $configuration['rounding']['currencyCode']);
         $this->assertSame('Nearest', $configuration['rounding']['vatDirection']);
+    }
+
+    public function test_trusted_bc_bonus_is_persisted_on_new_and_edited_sale_lines(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('BC-TRUSTED-BONUS');
+        $existing = $sale->sell_lines()->firstOrFail();
+        $product = [
+            'product_id' => $existing->product_id, 'variation_id' => $existing->variation_id,
+            'quantity' => 2, 'unit_price' => 10, 'unit_price_inc_tax' => 10, 'item_tax' => 0,
+            'tax_id' => null, 'line_discount_amount' => 0,
+            'bc_bonus_quantity' => 999, 'bonus_trigger_quantity' => 1, 'bonus_free_quantity' => 50,
+        ];
+        $util = app(\App\Utils\TransactionUtil::class);
+        $util->createOrUpdateSellLines($sale, [$product], $sale->location_id, false, 'draft', [], false, [
+            ['multiplier' => 1, 'bonusBaseQuantity' => 1],
+        ]);
+        $saved = $sale->sell_lines()->firstOrFail();
+        $this->assertEquals(1, $saved->bonus_quantity);
+        $this->assertEquals(1, $saved->bc_bonus_quantity);
+        $this->assertEquals(1, $saved->bc_unit_multiplier);
+
+        $product['transaction_sell_lines_id'] = $saved->id;
+        $product['quantity'] = 3;
+        $util->createOrUpdateSellLines($sale, [$product], $sale->location_id, false, 'draft', [], false, [
+            ['multiplier' => 1, 'bonusBaseQuantity' => 2],
+        ]);
+        $saved->refresh();
+        $this->assertEquals(3, $saved->quantity);
+        $this->assertEquals(2, $saved->bonus_quantity);
+        $this->assertEquals(2, $saved->bc_bonus_quantity);
+        $this->assertEquals(1, $saved->bc_unit_multiplier);
+    }
+
+    public function test_missing_trusted_bc_quote_line_is_rejected_before_updating_sales(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('BC-INVALID-QUOTE');
+        $existing = $sale->sell_lines()->firstOrFail();
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('BC pricing quote does not match');
+        app(\App\Utils\TransactionUtil::class)->createOrUpdateSellLines(
+            $sale, [['product_id' => $existing->product_id]], $sale->location_id, false, 'draft', [], false, []
+        );
+    }
+
+    public function test_bc_priced_stock_transitions_use_base_units_and_bonus_once(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('BC-BONUS-STOCK');
+        $line = $sale->sell_lines()->firstOrFail();
+        $variation = Variation::findOrFail($line->variation_id);
+        DB::table('variation_location_details')->insert([
+            'product_id' => $line->product_id, 'variation_id' => $line->variation_id,
+            'product_variation_id' => $variation->product_variation_id,
+            'location_id' => $sale->location_id, 'qty_available' => 100,
+        ]);
+        $input = ['location_id' => $sale->location_id, 'products' => [[
+            'product_id' => $line->product_id, 'variation_id' => $line->variation_id,
+            'transaction_sell_lines_id' => $line->id, 'quantity' => 2, 'product_type' => 'single',
+            'bonus_trigger_quantity' => 1, 'bonus_free_quantity' => 99,
+        ]]];
+        $pricing = [['multiplier' => 10, 'bonusBaseQuantity' => 10]];
+        $util = app(\App\Utils\ProductUtil::class);
+        $sale->status = 'final';
+        $util->adjustProductStockForInvoice('draft', $sale, $input, false, $pricing);
+        $this->assertDatabaseHas('variation_location_details', [
+            'variation_id' => $line->variation_id, 'location_id' => $sale->location_id, 'qty_available' => 70,
+        ]);
+        $sale->status = 'draft';
+        $util->adjustProductStockForInvoice('final', $sale, $input, false, $pricing);
+        $this->assertDatabaseHas('variation_location_details', [
+            'variation_id' => $line->variation_id, 'location_id' => $sale->location_id, 'qty_available' => 100,
+        ]);
+        unset($input['products'][0]['transaction_sell_lines_id']);
+        $sale->status = 'final';
+        $util->adjustProductStockForInvoice('final', $sale, $input, false, $pricing);
+        $this->assertDatabaseHas('variation_location_details', [
+            'variation_id' => $line->variation_id, 'location_id' => $sale->location_id, 'qty_available' => 70,
+        ]);
     }
 
     public function test_bc_vat_whole_shilling_rounding_validates_and_persists_exact_amounts_for_posting(): void

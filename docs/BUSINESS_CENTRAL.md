@@ -12,6 +12,28 @@ When enabled:
 - POS branches map to BC locations, ensuring sales reduce stock from the correct warehouse.
 
 The current integration supports one BC company with multiple mapped BC locations.
+The BC price snapshot and checkout flow remain behind default-off settings.
+In **Business Central > Choose the integration mode**, enable **Sync BC sales
+prices and promotions**, save, and run BC Sync. Then **Apply BC prices at
+checkout** can be enabled after verifying the prerequisites and sales workflows.
+When enabled, web POS automatically refreshes the quote after sale changes.
+The cashier reviews the updated total and payment, and the server revalidates
+the quote before saving. Mobile checkout does not yet apply these quotes, so keep the shared
+checkout gate off until both clients are ready and tested.
+For legacy BC Sales Price rules, customer-specific entries compete with other
+applicable entries, including the bill-to customer's price group. Dates,
+quantity, unit of measure, currency and other BC conditions also affect the
+selected price; a customer-specific entry is not necessarily the winning price.
+The BC extension reads dated bonus rules and applies their item, selected unit,
+quantity bracket and effective dates to the guarded checkout quote. A zero bonus
+upper limit means there is no upper quantity cap; blank start/end dates mean
+there is no date boundary. Refresh the POS price snapshot after publishing
+promotion changes. The pricing checkout remains default-off, so normal POS
+sales do not apply BC bonus quantities until the quote is refreshed and the
+checkout gate is enabled.
+For the planned gift integration, an empty synchronized gift setup must leave
+selling unchanged. If a gift setup exists but BC cannot confirm current
+eligibility, the sale may continue without a gift and must warn the cashier.
 
 ## Enabling the integration
 

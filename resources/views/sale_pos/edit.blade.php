@@ -16,6 +16,7 @@
 		$is_rp_enabled = session('business.enable_rp') == 1 ? true : false;
 	@endphp
 	{!! Form::open(['url' => action([\App\Http\Controllers\SellPosController::class, 'update'], [$transaction->id]), 'method' => 'post', 'id' => 'edit_pos_sell_form' ]) !!}
+	@include('sale_pos.partials.bc_pricing_checkout')
 	@include('sale_pos.partials.supervisor_approval')
 	@include('sale_pos.partials.sale_recovery')
 	{{ method_field('PUT') }}

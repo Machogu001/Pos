@@ -24,6 +24,7 @@
             'method' => 'post',
             'id' => 'add_pos_sell_form',
         ]) !!}
+        @include('sale_pos.partials.bc_pricing_checkout')
         @if(!empty($bc_recovery_reference))
             @php
                 $recoveryItem = array_values($bc_recovery_snapshot['products'])[0];
