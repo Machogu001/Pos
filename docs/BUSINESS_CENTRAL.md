@@ -149,6 +149,13 @@ BC items are created as single-variation POS products. Existing single products 
 
 BC is authoritative. Later changes to the name, unit, cost, selling price, or blocked status overwrite the synchronized POS value.
 
+When a VAT posting combination is missing, the error identifies the item and
+its VAT product group, plus either the customer and VAT business group or the
+POS catalog VAT business-group setting. `(blank)` means an explicitly blank
+BC group, not a missing item. Check the item/customer groups and the exact
+combination in BC VAT Posting Setup, then synchronize VAT; do not assume a
+blank group needs a new setup without confirming the intended tax treatment.
+
 ### Item VAT and customer-specific taxes (optional)
 
 Publish BreMac POS extension **1.12.0.0+**, update the integration user's
