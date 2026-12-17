@@ -864,6 +864,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         BranchCode: Text;
         BranchDimension: Code[20];
         PosUserName: Text;
+        CustomerKraPin: Text;
         PostingDate: Date;
         SalespersonCode: Code[20];
         DocumentTotal: Decimal;
@@ -878,6 +879,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         PostingDate := GetRequiredDate(Payload, 'postingDate');
         ValidateVat := GetOptionalBoolean(Payload, 'validateVat');
         PosUserName := GetOptionalText(Payload, 'posUserName');
+        CustomerKraPin := GetOptionalText(Payload, 'customerKraPin');
         Lines := GetRequiredArray(Payload, 'lines');
 
         Customer.Get(CustomerNumber);
@@ -919,6 +921,8 @@ codeunit 50603 "BreMac POS Sales Integration"
         SalesHeader.Validate("Posting Date", PostingDate);
         SalesHeader.Validate("Document Date", PostingDate);
         SalesHeader.Validate("External Document No.", ExternalDocumentNumber);
+        if CustomerKraPin <> '' then
+            SalesHeader.Validate("VAT Registration No.", CopyStr(CustomerKraPin, 1, MaxStrLen(SalesHeader."VAT Registration No.")));
         SalesHeader.Validate("Salesperson Code", SalespersonCode);
         SalesHeader.Validate("Location Code", LocationCode);
         SalesHeader."Location Code" := LocationCode;

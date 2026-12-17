@@ -53,7 +53,7 @@ class BusinessCentralCashSaleRecovery
             || ! empty($input['is_credit_sale']) || ! empty($input['is_direct_sale'])) {
             throw new RuntimeException('Recovery requires a final, paid POS sale.');
         }
-        foreach (['contact_id', 'location_id', 'discount_type', 'tax_rate_id', 'bc_routing_location_code'] as $field) {
+        foreach (['contact_id', 'location_id', 'discount_type', 'tax_rate_id', 'bc_routing_location_code', 'customer_kra_pin'] as $field) {
             if (trim((string) ($input[$field] ?? '')) !== trim((string) ($snapshot[$field] ?? ''))) {
                 throw new RuntimeException('The recovered sale does not match the original '.$field.'.');
             }
