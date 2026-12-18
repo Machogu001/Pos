@@ -163,8 +163,11 @@ codeunit 50601 "BreMac POS Integration"
             CheckPromotionField(ItemGiftTable, 10, 'unit of Measure', FieldType::Code);
             CheckPromotionField(ItemGiftTable, 11, 'start date', FieldType::Date);
             CheckPromotionField(ItemGiftTable, 12, 'end date', FieldType::Date);
-            if not ItemGiftTable.IsEmpty() then
-                Error('BC item gift rules are not yet supported. Do not enable BC pricing checkout.');
+            if not ItemGiftTable.IsEmpty() then begin
+                Clear(Row);
+                Row.Add('unsupportedType', 'itemGift');
+                GiftRules.Add(Row);
+            end;
             ItemGiftTable.Close();
         end;
         HasGiftTable := OpenPromotionTable('Cash Sale Gift Item', GiftTable);
@@ -185,8 +188,11 @@ codeunit 50601 "BreMac POS Integration"
             CheckPromotionField(GiftTable, 3, 'Item Code', FieldType::Code);
             CheckPromotionField(GiftTable, 5, 'Unit of Measure Code', FieldType::Code);
             CheckPromotionField(GiftTable, 6, 'Quantity', FieldType::Decimal);
-            if DatedCashGiftTable and not GiftTable.IsEmpty() then
-                Error('BC dated cash gift rules are not yet supported. Do not enable BC pricing checkout.');
+            if DatedCashGiftTable and not GiftTable.IsEmpty() then begin
+                Clear(Row);
+                Row.Add('unsupportedType', 'datedCashGift');
+                GiftRules.Add(Row);
+            end;
             if not DatedCashGiftTable and GiftTable.FindSet() then
                 repeat
                     Clear(Row);

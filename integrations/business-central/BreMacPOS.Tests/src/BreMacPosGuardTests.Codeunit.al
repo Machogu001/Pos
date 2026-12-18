@@ -55,6 +55,61 @@ codeunit 50610 "BreMac POS Guard Tests"
 
     [Test]
     [TransactionModel(TransactionModel::AutoRollback)]
+    procedure PromotionConfigurationMarksUnsupportedGiftTables()
+    var
+        Integration: Codeunit "BreMac POS Sales Integration";
+        Result: JsonObject;
+        Value: JsonToken;
+        GiftRules: JsonArray;
+    begin
+        if not Result.ReadFrom(Integration.GetPromotionConfiguration()) or
+           not Result.Get('giftRules', Value) or not Value.IsArray()
+        then
+            Error('Promotion configuration did not return gift rules as an array.');
+        GiftRules := Value.AsArray();
+        AssertGiftMarker(GiftRules, 'itemGift', GiftTableHasRows('Gift Setup', false));
+        AssertGiftMarker(GiftRules, 'datedCashGift', GiftTableHasRows('Cash Sale Gift Item', true));
+    end;
+
+    local procedure GiftTableHasRows(TableName: Text; RequireDated: Boolean): Boolean
+    var
+        AllObjWithCaption: Record AllObjWithCaption;
+        GiftTable: RecordRef;
+        HasRows: Boolean;
+    begin
+        AllObjWithCaption.SetRange("Object Type", AllObjWithCaption."Object Type"::Table);
+        AllObjWithCaption.SetRange("Object Name", TableName);
+        if not AllObjWithCaption.FindFirst() then
+            exit(false);
+        GiftTable.Open(AllObjWithCaption."Object ID");
+        HasRows := not GiftTable.IsEmpty();
+        if RequireDated then
+            HasRows := HasRows and (GiftTable.Field(1).Name = 'Lower Sale Limit (LCY)');
+        GiftTable.Close();
+        exit(HasRows);
+    end;
+
+    local procedure AssertGiftMarker(GiftRules: JsonArray; Marker: Text; Expected: Boolean)
+    var
+        Entry: JsonToken;
+        Value: JsonToken;
+        Rule: JsonObject;
+        Found: Boolean;
+    begin
+        foreach Entry in GiftRules do
+            if Entry.IsObject() then begin
+                Rule := Entry.AsObject();
+                if Rule.Get('unsupportedType', Value) then
+                    if Value.IsValue() then
+                        if Value.AsValue().AsText() = Marker then
+                            Found := true;
+            end;
+        if Found <> Expected then
+            Error('Unexpected unsupported gift marker %1.', Marker);
+    end;
+
+    [Test]
+    [TransactionModel(TransactionModel::AutoRollback)]
     procedure GuardedPreparationRejectsQuantityChangedDuringSave()
     var
         InvoiceLine: Record "Sales Invoice Line";

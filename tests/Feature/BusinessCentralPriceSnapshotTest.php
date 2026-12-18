@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\AdminSetting;
 use App\Services\BusinessCentralClient;
+use App\Services\BusinessCentralCartQuoteService;
 use App\Services\BusinessCentralPriceSnapshotService;
 use App\Services\BusinessCentralSalesPriceResolver;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -379,6 +380,101 @@ class BusinessCentralPriceSnapshotTest extends TestCase
         $this->assertSame($promotionSetup + ['items' => $items], $service->current($settings)['promotions']);
         $service->synchronize($settings, $client);
         $this->assertSame($this->promotions() + ['items' => []], $service->current($settings)['promotions']);
+    }
+
+    public function test_price_tiers_and_bonus_sync_with_unsupported_gifts_but_require_gift_checkout(): void
+    {
+        $settings = $this->settings();
+        $units = [['id' => 'unit-id', 'itemNumber' => 'ITM017', 'code' => 'LTR', 'qtyPerUnitOfMeasure' => 1]];
+        $client = Mockery::mock(BusinessCentralClient::class);
+        $client->shouldReceive('itemUnits')->once()->andReturn($units);
+        $client->shouldReceive('pricingCapabilities')->twice()->andReturn(['success' => true, 'companyId' => 'company-a', 'extendedPriceCalculation' => false]);
+        $prices = [];
+        foreach ([1 => 17.24138, 5 => 5.17241, 10 => 4.31034, 20 => 4.31034] as $quantity => $price) {
+            $prices[] = array_replace($this->price(), [
+                'id' => 'price-'.$quantity, 'itemNumber' => 'ITM017', 'salesTypeValue' => 2,
+                'salesCode' => '', 'unitOfMeasureCode' => 'LTR', 'minimumQuantity' => $quantity, 'unitPrice' => $price,
+            ]);
+        }
+        $client->shouldReceive('salesPrices')->once()->andReturn($prices);
+        $client->shouldReceive('customerPriceContexts')->once()->andReturn([$this->customer()]);
+        $vat = $this->vatConfiguration();
+        $vat['items'] = [[
+            'number' => 'ITM017', 'productGroup' => 'STD', 'taxGroupCode' => '', 'unitPrice' => 20,
+            'baseUnitOfMeasureCode' => 'LTR', 'priceIncludesVat' => false,
+            'vatBusinessPostingGroupPrice' => '', 'allowInvoiceDiscount' => true,
+        ]];
+        $vat['customers'] = [['number' => 'CUST1', 'businessGroup' => 'LOCAL', 'currencyCode' => '', 'taxAreaCode' => '']];
+        $vat['setups'] = [['businessGroup' => 'LOCAL', 'productGroup' => 'STD', 'rate' => 0,
+            'calculationType' => 'Normal VAT', 'vatIdentifier' => 'ZERO']];
+        $client->shouldReceive('vatConfiguration')->once()->andReturn($vat);
+        $promotions = [
+            'success' => true, 'hasBonusTable' => true, 'hasGiftTable' => true,
+            'bonusRules' => [['itemNumber' => 'ITM017', 'entryNumber' => 1, 'minimumQuantity' => 5,
+                'maximumQuantity' => 0, 'bonusQuantity' => 1, 'unitOfMeasureCode' => 'LTR']],
+            'giftRules' => [['unsupportedType' => 'itemGift'], ['unsupportedType' => 'datedCashGift']],
+        ];
+        $client->shouldReceive('promotionConfiguration')->once()->andReturn($promotions);
+        $client->shouldReceive('itemPromotions')->once()->andReturn([
+            ['id' => 'item-id', 'number' => 'ITM017', 'allowBonus' => true, 'gift' => false],
+        ]);
+        $service = new BusinessCentralPriceSnapshotService();
+        $this->assertSame(4, $service->synchronize($settings, $client));
+        $snapshot = $service->current($settings);
+        $this->assertSame($promotions['giftRules'], $snapshot['promotions']['giftRules']);
+
+        foreach ([1 => 17.24138, 5 => 5.17241, 10 => 4.31034, 20 => 4.31034] as $quantity => $expected) {
+            $quote = app(BusinessCentralCartQuoteService::class)->quote($snapshot, 'CUST1', '2026-12-18', [
+                ['itemNumber' => 'ITM017', 'unit' => 'LTR', 'quantity' => $quantity, 'multiplier' => 1],
+            ]);
+            $this->assertEqualsWithDelta($expected, $quote['lines'][0]['unitPrice'], 0.000001);
+            $this->assertSame($quantity >= 5 ? 1.0 : 0.0, $quote['lines'][0]['bonusQuantity']);
+            $this->assertTrue($quote['giftEligibilityRequired']);
+        }
+    }
+
+    public function test_gift_marker_without_bonus_does_not_require_promotion_item_fields(): void
+    {
+        $settings = $this->settings();
+        $client = Mockery::mock(BusinessCentralClient::class);
+        $client->shouldReceive('pricingCapabilities')->twice()->andReturn(['success' => true, 'companyId' => 'company-a', 'extendedPriceCalculation' => false]);
+        $client->shouldReceive('itemUnits')->once()->andReturn([]);
+        $client->shouldReceive('salesPrices')->once()->andReturn([$this->price()]);
+        $client->shouldReceive('customerPriceContexts')->once()->andReturn([$this->customer()]);
+        $client->shouldReceive('vatConfiguration')->once()->andReturn($this->vatConfiguration());
+        $promotions = $this->promotions();
+        $promotions['hasGiftTable'] = true;
+        $promotions['giftRules'] = [['unsupportedType' => 'itemGift']];
+        $client->shouldReceive('promotionConfiguration')->once()->andReturn($promotions);
+        $client->shouldNotReceive('itemPromotions');
+        $service = new BusinessCentralPriceSnapshotService();
+        $service->synchronize($settings, $client);
+        $this->assertSame($promotions + ['items' => []], $service->current($settings)['promotions']);
+    }
+
+    public function test_invalid_gift_marker_does_not_replace_the_snapshot(): void
+    {
+        $settings = $this->settings();
+        $client = Mockery::mock(BusinessCentralClient::class);
+        $client->shouldReceive('pricingCapabilities')->times(3)->andReturn(['success' => true, 'companyId' => 'company-a', 'extendedPriceCalculation' => false]);
+        $client->shouldReceive('itemUnits')->twice()->andReturn([]);
+        $client->shouldReceive('salesPrices')->twice()->andReturn([$this->price()]);
+        $client->shouldReceive('customerPriceContexts')->twice()->andReturn([$this->customer()]);
+        $client->shouldReceive('vatConfiguration')->twice()->andReturn($this->vatConfiguration());
+        $invalid = $this->promotions();
+        $invalid['hasGiftTable'] = true;
+        $invalid['giftRules'] = [['unsupportedType' => 'unknown']];
+        $client->shouldReceive('promotionConfiguration')->twice()->andReturn($this->promotions(), $invalid);
+        $service = new BusinessCentralPriceSnapshotService();
+        $service->synchronize($settings, $client);
+        $original = $service->current($settings);
+        try {
+            $service->synchronize($settings, $client);
+            $this->fail('Invalid gift markers must not replace the snapshot.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('invalid unsupported gift rule marker', $exception->getMessage());
+        }
+        $this->assertEquals($original, $service->current($settings));
     }
 
     public function test_invalid_promotion_setup_preserves_the_previous_snapshot(): void

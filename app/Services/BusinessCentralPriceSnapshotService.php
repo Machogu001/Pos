@@ -83,8 +83,14 @@ class BusinessCentralPriceSnapshotService
         $this->validateCustomers($customers);
         $this->validateVatConfiguration($vatConfiguration);
         $promotions = $client->promotionConfiguration();
-        $promotions['items'] = (! empty($promotions['bonusRules']) || ! empty($promotions['giftRules']))
-            ? $client->itemPromotions() : [];
+        $needsPromotionItems = ! empty($promotions['bonusRules']);
+        foreach (($promotions['giftRules'] ?? []) as $rule) {
+            if (! is_array($rule) || ! array_key_exists('unsupportedType', $rule)) {
+                $needsPromotionItems = true;
+                break;
+            }
+        }
+        $promotions['items'] = $needsPromotionItems ? $client->itemPromotions() : [];
         $this->validatePromotions($promotions);
         if ($this->priceModel($client->pricingCapabilities(), $companyId) !== $priceModel) {
             throw new RuntimeException('Business Central pricing calculation changed during synchronization. Synchronize again.');
@@ -379,6 +385,14 @@ class BusinessCentralPriceSnapshotService
             }
             $seen = [];
             foreach ($configuration[$rules] as $rule) {
+                if ($name === 'gift' && is_array($rule) && array_key_exists('unsupportedType', $rule)) {
+                    if (count($rule) !== 1 || ! in_array($rule['unsupportedType'], ['itemGift', 'datedCashGift'], true)
+                        || isset($seen['unsupported:'.$rule['unsupportedType']])) {
+                        throw new RuntimeException('Business Central returned an invalid unsupported gift rule marker.');
+                    }
+                    $seen['unsupported:'.$rule['unsupportedType']] = true;
+                    continue;
+                }
                 $numberField = $name === 'bonus' ? 'entryNumber' : 'lineNumber';
                 $lowerField = $name === 'bonus' ? 'minimumQuantity' : 'minimumAmount';
                 $upperField = $name === 'bonus' ? 'maximumQuantity' : 'maximumAmount';
