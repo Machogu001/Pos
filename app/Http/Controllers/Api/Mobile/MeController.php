@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\Mobile;
 
 use App\BusinessLocation;
 use App\CashRegister;
+use App\Services\BusinessCentralMobileCheckout;
 use App\Utils\Util;
 use Illuminate\Http\Request;
 
@@ -33,6 +34,7 @@ class MeController extends BaseMobileController
             return $this->success([
                 'user' => $this->userPayload($user),
                 'business' => $this->businessPayload($business),
+                'native_sale_requires_web_pos' => app(BusinessCentralMobileCheckout::class)->requiresWebPos((int) $user->business_id),
                 'locations' => $locations,
                 'permissions' => [
                     'is_admin' => $this->util->is_admin($user),

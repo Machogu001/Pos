@@ -11,6 +11,7 @@ use App\Services\MobilePricingService;
 use App\Services\MobileStockService;
 use App\Services\BusinessCentralSaleSubmission;
 use App\Services\BusinessCentralSyncService;
+use App\Services\BusinessCentralMobileCheckout;
 use App\Services\RuntimePermissions;
 use App\Transaction;
 use App\Utils\CashRegisterUtil;
@@ -363,7 +364,15 @@ class SaleController extends BaseMobileController
             }
             BusinessLocation::where('business_id', $user->business_id)->findOrFail($data['location_id']);
 
-            return $this->checkStock($user->business_id, (int) $data['location_id'], $data['items']);
+            $response = $this->checkStock($user->business_id, (int) $data['location_id'], $data['items']);
+            if ($response->getStatusCode() === 200) {
+                $payload = $response->getData(true);
+                $payload['data']['native_sale_requires_web_pos'] = app(BusinessCentralMobileCheckout::class)
+                    ->requiresWebPos((int) $user->business_id);
+                $response->setData($payload);
+            }
+
+            return $response;
         } catch (\Throwable $exception) {
             return $this->serverError($exception, ['action' => 'mobile_validate_stock']);
         }

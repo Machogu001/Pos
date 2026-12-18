@@ -119,6 +119,8 @@ throttle.
 - `GET /me` — current user, business, permitted locations, permissions, and open register.
   - `permissions` keys used by the app's menu: `is_admin` (Admin role, opens the full website), `sell_create` (sell.create or direct_sell.access), `view_sales`, `view_products`, `view_customers` (customer.view or customer.view_own), `create_customer`, `view_dashboard`, `close_register` (close_cash_register), `edit_price`, `discount`.
   - Users who can sell may search products and customers even without product.view / customer.view.
+  - `native_sale_requires_web_pos` is true when Business Central pricing checkout is enabled for this business. Use the embedded website POS instead of collecting payment in native Quick sale.
+  - Standalone businesses and businesses without BC pricing checkout continue to use native Quick sale and its existing payment flow.
 
 ### Dashboard
 - `GET /dashboard?location_id=&period=today|week|month|custom&start_date=YYYY-MM-DD&end_date=YYYY-MM-DD` — sales, paid/due totals, expenses, net, and recent sales. `start_date`/`end_date` (inclusive) are required for `period=custom`.
@@ -154,6 +156,7 @@ Products/stock are not aggregated by the Android All locations option.
 
 ### Sales
 - `POST /sales` — creates a POS sale from DB-priced variations, payments, and a required `client_reference` idempotency key. Error codes: `register_closed` (409), `insufficient_stock` (422), `subscription_expired` (403).
+- `POST /sales/validate-stock` returns `native_sale_requires_web_pos` alongside the stock items so current clients can detect a setting change before payment. Older clients do not enforce this flag; update the app before enabling Business Central pricing.
 - `GET /sales?status=&location_id=&q=&page=` — paginated summaries.
 - `GET /sales/{id}` — full sale details with receipt URL/text.
 - `GET /sales/{id}/document` — authenticated PDF document envelope:
@@ -232,6 +235,11 @@ not a reason to repeat a confirmed STK payment.
 
 Web POS and mobile sales share the POS M-Pesa configuration in **Business
 Settings > POS M-Pesa credentials**, separate from subscription credentials.
+When Business Central pricing checkout is enabled, new native STK requests
+return 409 `web_pos_required`; use the embedded website POS. Status checks
+remain available for already initiated payments. Do not charge a customer
+again if an existing paid native sale cannot be completed; reconcile it with
+an administrator.
 Configure the consumer key, secret, shortcode, passkey and a publicly reachable
 callback URL for the POS callback endpoint, then enable the POS M-Pesa
 configuration. Disabling it retains the saved credentials and branch mappings

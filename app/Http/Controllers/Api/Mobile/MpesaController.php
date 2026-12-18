@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\Mobile;
 
 use App\MpesaPayment;
+use App\Services\BusinessCentralMobileCheckout;
 use Illuminate\Http\Request;
 
 class MpesaController extends BaseMobileController
@@ -19,6 +20,13 @@ class MpesaController extends BaseMobileController
             $user = $request->user();
             if (! $this->canAccessLocation($user, (int) $data['location_id'])) {
                 return $this->error('Forbidden.', 403, 'forbidden');
+            }
+            if (app(BusinessCentralMobileCheckout::class)->requiresWebPos((int) $user->business_id)) {
+                return $this->error(
+                    'Business Central pricing requires the website POS. Open POS in the app before collecting payment.',
+                    409,
+                    'web_pos_required'
+                );
             }
 
             $posRequest = Request::create('/mpesa/initiate', 'POST', [

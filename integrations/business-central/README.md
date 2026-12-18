@@ -68,6 +68,12 @@ customer does not change or reuse it on another invoice. Republish the
 extension before using this field; without the sales codeunit, POS rejects a
 sale with a KRA PIN rather than silently omitting it.
 
+Version **1.19.10.0** reports unsupported item-gift and dated cash-gift
+setups without preventing price and bonus snapshots from synchronizing.
+BC pricing checkout remains blocked while either setup contains any rows,
+including expired rows. Update POS first, keep pricing checkout off during the
+upgrade, publish the extension, then synchronize prices again.
+
 The `2026_12_16_000001_create_bc_price_snapshots.php` migration and
 snapshot service provide storage for validated legacy or extended prices, customer
 contexts, default item prices and their VAT settings, item unit conversions, VAT/currency configuration
@@ -121,9 +127,9 @@ unchanged. Refresh the POS price snapshot after publishing promotion changes.
 Reading the custom tables requires the BC integration user to have permission
 to read them.
 
-Non-empty item-gift or dated cash-gift rules are not yet supported and the
-experimental checkout validator rejects configured gifts rather than silently
-omitting them. The pricing checkout remains default-off and is not ready for
+Non-empty item-gift or dated cash-gift rules are not yet supported. They do
+not prevent price synchronization, but the experimental checkout validator
+rejects configured gifts rather than silently omitting them. The pricing checkout remains default-off and is not ready for
 production until mobile repricing, gift handling and live BC posting are
 verified.
 

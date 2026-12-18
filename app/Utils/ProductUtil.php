@@ -3219,8 +3219,15 @@ class ProductUtil extends Util
             'variation_location_details.qty_available as stock',
             'u.short_name as unit'
         )
-                ->groupBy('variation_location_details.id')
-                ->orderBy('stock', 'asc');
+                ->groupBy('variation_location_details.id');
+
+        $sortBy = request()->input('sort_by');
+        if ($sortBy === 'product_name') {
+            $products->orderBy('p.name', 'asc');
+        } else {
+            // Keep qty available as the default dashboard sort for low-stock prioritization.
+            $products->orderBy('stock', 'asc');
+        }
 
         return $products;
     }

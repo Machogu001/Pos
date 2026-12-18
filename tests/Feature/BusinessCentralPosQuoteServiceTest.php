@@ -158,7 +158,7 @@ class BusinessCentralPosQuoteServiceTest extends TestCase
 
     public function test_checkout_rejects_gift_rules_until_eligibility_is_connected(): void
     {
-        $this->snapshot['promotions']['giftRules'] = [['entryNumber' => 1]];
+        $this->snapshot['promotions']['giftRules'] = [['unsupportedType' => 'itemGift']];
         $this->service();
         $this->expectException(BusinessCentralConfigurationException::class);
         $this->expectExceptionMessage('gift eligibility is not yet available');
