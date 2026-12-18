@@ -386,11 +386,19 @@ class BusinessCentralPriceSnapshotService
             $seen = [];
             foreach ($configuration[$rules] as $rule) {
                 if ($name === 'gift' && is_array($rule) && array_key_exists('unsupportedType', $rule)) {
-                    if (count($rule) !== 1 || ! in_array($rule['unsupportedType'], ['itemGift', 'datedCashGift'], true)
-                        || isset($seen['unsupported:'.$rule['unsupportedType']])) {
+                    $type = $rule['unsupportedType'];
+                    $item = $rule['itemNumber'] ?? null;
+                    if (! in_array($type, ['itemGift', 'datedCashGift'], true)
+                        || (array_key_exists('itemNumber', $rule)
+                            && ($type !== 'itemGift' || ! is_string($item) || count($rule) !== 2))
+                        || (! array_key_exists('itemNumber', $rule) && count($rule) !== 1)) {
                         throw new RuntimeException('Business Central returned an invalid unsupported gift rule marker.');
                     }
-                    $seen['unsupported:'.$rule['unsupportedType']] = true;
+                    $key = 'unsupported:'.json_encode([$type, $item === null ? null : mb_strtoupper(trim($item))], JSON_THROW_ON_ERROR);
+                    if (isset($seen[$key])) {
+                        throw new RuntimeException('Business Central returned a duplicate unsupported gift rule marker.');
+                    }
+                    $seen[$key] = true;
                     continue;
                 }
                 $numberField = $name === 'bonus' ? 'entryNumber' : 'lineNumber';

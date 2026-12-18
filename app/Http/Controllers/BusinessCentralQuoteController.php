@@ -80,6 +80,11 @@ class BusinessCentralQuoteController extends Controller
             }
         }
 
-        return response()->json(['success' => true, 'data' => $quote + ['checkoutReady' => $checkoutReady]]);
+        return response()->json(['success' => true, 'data' => $quote + [
+            'checkoutReady' => $checkoutReady,
+            'checkoutBlockReason' => $quote['giftEligibilityRequired']
+                ? 'BC gift eligibility is not yet available for checkout for this sale. Contact an administrator.'
+                : null,
+        ]]);
     }
 }

@@ -78,6 +78,7 @@ codeunit 50601 "BreMac POS Integration"
         Row: JsonObject;
         BonusRules: JsonArray;
         GiftRules: JsonArray;
+        GiftItems: Dictionary of [Text, Boolean];
         Response: Text;
         ItemCode: Text;
         UnitCode: Text;
@@ -163,11 +164,17 @@ codeunit 50601 "BreMac POS Integration"
             CheckPromotionField(ItemGiftTable, 10, 'unit of Measure', FieldType::Code);
             CheckPromotionField(ItemGiftTable, 11, 'start date', FieldType::Date);
             CheckPromotionField(ItemGiftTable, 12, 'end date', FieldType::Date);
-            if not ItemGiftTable.IsEmpty() then begin
-                Clear(Row);
-                Row.Add('unsupportedType', 'itemGift');
-                GiftRules.Add(Row);
-            end;
+            if ItemGiftTable.FindSet() then
+                repeat
+                    ItemCode := ItemGiftTable.Field(1).Value;
+                    if not GiftItems.ContainsKey(ItemCode) then begin
+                        GiftItems.Add(ItemCode, true);
+                        Clear(Row);
+                        Row.Add('unsupportedType', 'itemGift');
+                        Row.Add('itemNumber', ItemCode);
+                        GiftRules.Add(Row);
+                    end;
+                until ItemGiftTable.Next() = 0;
             ItemGiftTable.Close();
         end;
         HasGiftTable := OpenPromotionTable('Cash Sale Gift Item', GiftTable);

@@ -94,6 +94,22 @@ class BusinessCentralCartQuoteServiceTest extends TestCase
         $this->assertCount(1, $quote['lines']);
     }
 
+    public function test_unknown_and_cash_gift_rules_still_block_checkout(): void
+    {
+        foreach ([
+            [['unsupportedType' => 'itemGift']],
+            [['unsupportedType' => 'itemGift', 'itemNumber' => '']],
+            [['unsupportedType' => 'datedCashGift']],
+        ] as $rules) {
+            $snapshot = $this->snapshot();
+            $snapshot['promotions']['giftRules'] = $rules;
+            $quote = $this->service()->quote($snapshot, 'C1', '2026-12-16', [
+                ['itemNumber' => 'ITEM', 'unit' => 'WHL', 'quantity' => 2, 'multiplier' => 1],
+            ]);
+            $this->assertTrue($quote['giftEligibilityRequired']);
+        }
+    }
+
     public function test_quote_keeps_the_sale_unchanged_when_no_promotions_are_configured(): void
     {
         $snapshot = $this->snapshot();

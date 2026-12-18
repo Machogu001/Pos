@@ -158,7 +158,7 @@ class BusinessCentralPosQuoteServiceTest extends TestCase
 
     public function test_checkout_rejects_gift_rules_until_eligibility_is_connected(): void
     {
-        $this->snapshot['promotions']['giftRules'] = [['unsupportedType' => 'itemGift']];
+        $this->snapshot['promotions']['giftRules'] = [['unsupportedType' => 'itemGift', 'itemNumber' => 'item']];
         $this->service();
         $this->expectException(BusinessCentralConfigurationException::class);
         $this->expectExceptionMessage('gift eligibility is not yet available');
@@ -166,6 +166,19 @@ class BusinessCentralPosQuoteServiceTest extends TestCase
             $this->settings, $this->business->id, $this->contact->id, '2026-12-16',
             [$this->checkoutProduct()], 46.4, false, false
         );
+    }
+
+    public function test_checkout_accepts_price_and_bonus_when_gift_rule_is_for_another_item(): void
+    {
+        $this->snapshot['promotions']['giftRules'] = [['unsupportedType' => 'itemGift', 'itemNumber' => 'OTHER']];
+        $this->service();
+        $result = app(BusinessCentralCheckoutQuoteService::class)->validate(
+            $this->settings, $this->business->id, $this->contact->id, '2026-12-16',
+            [$this->checkoutProduct()], 46.4, false, false
+        );
+        $this->assertFalse($result['quote']['giftEligibilityRequired']);
+        $this->assertSame(20.0, $result['quote']['lines'][0]['unitPrice']);
+        $this->assertSame(10.0, $result['pricingLines'][0]['bonusBaseQuantity']);
     }
 
     public function test_checkout_rejects_vat_amounts_that_do_not_match_the_price_snapshot(): void
@@ -346,6 +359,7 @@ class BusinessCentralPosQuoteServiceTest extends TestCase
         $this->owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('sell.create'));
         $this->owner->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate('access_all_locations'));
         $this->actingAs($this->owner);
+        $this->snapshot['promotions']['giftRules'] = [['unsupportedType' => 'itemGift', 'itemNumber' => 'OTHER']];
         $this->service();
 
         $tax = TaxRate::create([
@@ -377,6 +391,12 @@ class BusinessCentralPosQuoteServiceTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.checkoutReady', true)
             ->assertJsonPath('data.lines.0.taxId', $tax->id);
+
+        $this->snapshot['promotions']['giftRules'] = [['unsupportedType' => 'itemGift', 'itemNumber' => 'ITEM']];
+        $this->service();
+        $this->postJson('http://localhost/test-bc-quote', $this->requestData())
+            ->assertOk()->assertJsonPath('data.checkoutReady', false)
+            ->assertJsonPath('data.checkoutBlockReason', 'BC gift eligibility is not yet available for checkout for this sale. Contact an administrator.');
     }
 
     public function test_quote_endpoint_reports_disabled_sync_and_invalid_input(): void

@@ -3138,11 +3138,15 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertTrue(AdminSetting::first()->business_central_price_snapshot_sync_enabled);
         $this->assertFalse(AdminSetting::first()->business_central_pricing_checkout_enabled);
         $snapshot = \Mockery::mock(\App\Services\BusinessCentralPriceSnapshotService::class);
-        $snapshot->shouldReceive('current')->once()->andReturn(['promotions' => ['giftRules' => []]]);
+        $snapshot->shouldReceive('current')->twice()->andReturn(
+            ['promotions' => ['giftRules' => [['unsupportedType' => 'itemGift', 'itemNumber' => 'OTHER']]]],
+            ['promotions' => ['giftRules' => []]]
+        );
         $this->app->instance(\App\Services\BusinessCentralPriceSnapshotService::class, $snapshot);
         $input['business_central_pricing_checkout_enabled'] = 1;
         $this->postJson('http://localhost/test-bc-price-settings', $input)->assertOk()->assertJson(['success' => true]);
         $this->assertTrue(AdminSetting::first()->business_central_pricing_checkout_enabled);
+        $this->postJson('http://localhost/test-bc-price-settings', $input)->assertOk()->assertJson(['success' => true]);
         $template = file_get_contents(resource_path('views/admin/dashboard.blade.php'));
         foreach (['business_central_price_snapshot_sync_enabled', 'business_central_pricing_checkout_enabled'] as $name) {
             $this->assertSame(1, preg_match('/<input class="bc-toggle-input" type="checkbox" name="'.$name.'".*?}}\\s*>/s', $template, $switch));
