@@ -1432,12 +1432,9 @@ class AdminController extends Controller
                 throw ValidationException::withMessages(['business_central_pricing_checkout_enabled' => 'BC pricing checkout requires BC, price sync, VAT, the sale guard and the sales codeunit.']);
             }
             try {
-                $snapshot = app(BusinessCentralPriceSnapshotService::class)->current($pricingSettings);
+                app(BusinessCentralPriceSnapshotService::class)->current($pricingSettings);
             } catch (\RuntimeException|\JsonException $error) {
                 throw ValidationException::withMessages(['business_central_pricing_checkout_enabled' => $error->getMessage()]);
-            }
-            if (! empty($snapshot['promotions']['giftRules'])) {
-                throw ValidationException::withMessages(['business_central_pricing_checkout_enabled' => 'Configured BC gift rules are not supported by pricing checkout.']);
             }
         }
 

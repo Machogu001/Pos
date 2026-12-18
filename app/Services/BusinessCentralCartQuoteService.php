@@ -116,9 +116,26 @@ class BusinessCentralCartQuoteService
 
         return [
             'lines' => $lines, 'subtotal' => $subtotal, 'total' => $rounding->total($subtotal),
-            'giftEligibilityRequired' => $snapshot['promotions']['giftRules'] !== [],
+            'giftEligibilityRequired' => $this->requiresGiftHandling($snapshot['promotions']['giftRules'], $items),
             'syncedAt' => $snapshot['syncedAt'],
         ];
+    }
+
+    private function requiresGiftHandling(array $rules, array $items): bool
+    {
+        foreach ($rules as $rule) {
+            if (($rule['unsupportedType'] ?? null) !== 'itemGift'
+                || ! is_string($rule['itemNumber'] ?? null) || trim($rule['itemNumber']) === '') {
+                return true;
+            }
+            foreach ($items as $item) {
+                if (mb_strtoupper(trim($item['itemNumber'])) === mb_strtoupper(trim($rule['itemNumber']))) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private function find(array $rows, string $field, string $value): ?array

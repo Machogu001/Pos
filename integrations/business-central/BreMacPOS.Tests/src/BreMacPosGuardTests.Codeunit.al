@@ -69,6 +69,43 @@ codeunit 50610 "BreMac POS Guard Tests"
         GiftRules := Value.AsArray();
         AssertGiftMarker(GiftRules, 'itemGift', GiftTableHasRows('Gift Setup', false));
         AssertGiftMarker(GiftRules, 'datedCashGift', GiftTableHasRows('Cash Sale Gift Item', true));
+        AssertItemGiftMarkers(GiftRules);
+    end;
+
+    local procedure AssertItemGiftMarkers(GiftRules: JsonArray)
+    var
+        AllObjWithCaption: Record AllObjWithCaption;
+        GiftTable: RecordRef;
+        Entry: JsonToken;
+        Value: JsonToken;
+        Rule: JsonObject;
+        ItemCode: Text;
+        Found: Boolean;
+    begin
+        AllObjWithCaption.SetRange("Object Type", AllObjWithCaption."Object Type"::Table);
+        AllObjWithCaption.SetRange("Object Name", 'Gift Setup');
+        if not AllObjWithCaption.FindFirst() then
+            exit;
+        GiftTable.Open(AllObjWithCaption."Object ID");
+        if GiftTable.FindSet() then
+            repeat
+                ItemCode := GiftTable.Field(1).Value;
+                Found := false;
+                foreach Entry in GiftRules do
+                    if Entry.IsObject() then begin
+                        Rule := Entry.AsObject();
+                        if Rule.Get('unsupportedType', Value) then
+                            if Value.IsValue() then
+                                if Value.AsValue().AsText() = 'itemGift' then
+                                    if Rule.Get('itemNumber', Value) then
+                                        if Value.IsValue() then
+                                            if Value.AsValue().AsText() = ItemCode then
+                                                Found := true;
+                    end;
+                if not Found then
+                    Error('Promotion configuration did not identify a gift setup item.');
+            until GiftTable.Next() = 0;
+        GiftTable.Close();
     end;
 
     local procedure GiftTableHasRows(TableName: Text; RequireDated: Boolean): Boolean

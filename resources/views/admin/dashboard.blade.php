@@ -2012,7 +2012,7 @@
                                         <div class="bc-toggle-card mt-3">
                                             <div class="bc-toggle-copy">
                                                 <label class="fw-bold mb-1" for="businessCentralPricingCheckout">Apply BC prices at checkout</label>
-                                                <small class="text-muted d-block">Requires BC price sync, VAT, guarded posting and a successful price snapshot. Web checkout refreshes prices for cashier review. This shared setting may reject mobile sales because the mobile app does not yet apply BC quotes. Unsupported gift rules block checkout. Use only after testing your sales workflows.</small>
+                                                <small class="text-muted d-block">Requires BC price sync, VAT, guarded posting and a successful price snapshot. Web checkout refreshes prices for cashier review. Unsupported item-gift rules block affected items; cash-gift rules block checkout. Use only after testing your sales workflows.</small>
                                             </div>
                                             <div class="bc-toggle-control">
                                                 <input class="bc-toggle-input" type="checkbox" name="business_central_pricing_checkout_enabled"

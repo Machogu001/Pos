@@ -66,7 +66,7 @@ class BusinessCentralCheckoutQuoteService
 
         $quote = $this->quotes->quote($settings, $businessId, $contactId, $date, $items);
         if ($quote['giftEligibilityRequired']) {
-            throw new BusinessCentralConfigurationException('BC gift eligibility is not yet available for checkout. Do not enable BC pricing checkout until gift handling is complete.');
+            throw new BusinessCentralConfigurationException('BC gift eligibility is not yet available for checkout for this sale. Contact an administrator.');
         }
         $pricingLines = [];
         foreach ($products as $key => $product) {

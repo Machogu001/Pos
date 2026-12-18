@@ -194,6 +194,8 @@ function bcRefreshPricingQuote(form, requestData, automatic) {
         if (!response || response.success !== true || !response.data || response.data.checkoutReady !== true) {
             throw new Error(response && response.message
                 ? response.message
+                : response && response.data && response.data.checkoutBlockReason
+                ? response.data.checkoutBlockReason
                 : 'Business Central pricing checkout is not ready. Contact an administrator.');
         }
         if (bcPricingCheckoutRequest(form).signature !== requestData.signature) {

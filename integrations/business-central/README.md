@@ -70,9 +70,12 @@ sale with a KRA PIN rather than silently omitting it.
 
 Version **1.19.10.0** reports unsupported item-gift and dated cash-gift
 setups without preventing price and bonus snapshots from synchronizing.
-BC pricing checkout remains blocked while either setup contains any rows,
-including expired rows. Update POS first, keep pricing checkout off during the
-upgrade, publish the extension, then synchronize prices again.
+Version **1.19.11.0** identifies the items with gift setup, so unrelated
+items can use synchronized prices and bonuses at checkout. An item with gift
+setup remains blocked even if its rule has expired; cash-gift rules and older
+unscoped gift markers still block all priced checkout. Update POS first, keep
+pricing checkout off during the upgrade, publish the extension, then
+synchronize prices again.
 
 The `2026_12_16_000001_create_bc_price_snapshots.php` migration and
 snapshot service provide storage for validated legacy or extended prices, customer
@@ -97,7 +100,7 @@ against the same business and rejects changed or invalid unit conversions.
 It reports a failed latest price sync alongside the retained snapshot.
 Authenticated web and mobile quote endpoints require the snapshot-sync
 setting. `checkoutReady` is true only when the checkout gate, BC VAT setup and
-guarded posting are available and no unsupported gift rules are configured.
+guarded posting are available and no unsupported gift rule may affect the sale.
 When the gate is enabled, web POS automatically refreshes the quote after sale
 changes, applies prices and bonus quantities for cashier review, and the server
 re-quotes before saving. The mobile client does not yet apply
@@ -112,8 +115,8 @@ The default-off checkout gate connects the validator to sale-line persistence
 and stock changes. It re-quotes submitted prices, validates BC VAT amounts and
 records the trusted bonus base quantity. Keep the gate off until both web and
 mobile checkout paths and live BC posting have been verified.
-If enabled experimentally, checkout rejects configured gift rules rather than
-silently omitting a gift. This is not the final gift fallback behavior.
+If enabled experimentally, checkout rejects sales that may require unsupported
+gifts rather than silently omitting them. This is not the final gift behavior.
 
 The extension exposes the optional custom Item fields **Allow Bonus** and
 **Gift** through `posItemPromotions`. The dated `Bonus Set up` table is read
@@ -127,11 +130,11 @@ unchanged. Refresh the POS price snapshot after publishing promotion changes.
 Reading the custom tables requires the BC integration user to have permission
 to read them.
 
-Non-empty item-gift or dated cash-gift rules are not yet supported. They do
-not prevent price synchronization, but the experimental checkout validator
-rejects configured gifts rather than silently omitting them. The pricing checkout remains default-off and is not ready for
-production until mobile repricing, gift handling and live BC posting are
-verified.
+Item-gift and cash-gift rules are not yet supported. They do not prevent
+price synchronization. Item-gift setup blocks its item at priced checkout;
+cash-gift setup and unscoped gift markers block all priced checkout. The
+pricing checkout remains default-off and is not ready for production until
+gift handling and live BC posting are verified.
 
 The guarded `PostSaleV8` operation accepts a separate bonus quantity and
 includes it in BC stock and item tracking while preserving the charged line
