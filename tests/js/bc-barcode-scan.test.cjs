@@ -159,6 +159,55 @@ async function scan(page, selector, barcode = '102026') {
     await page.keyboard.press('Enter');
 }
 
+test('POS adds new items at the top and tab focuses the newest quantity', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        for (const [direct, inline, expected] of [
+            [false, false, ['3', '2', '1']],
+            [true, false, ['1', '2', '3']],
+            [true, true, ['3', '2', '1']],
+        ]) {
+            const page = await setup(browser, inline);
+            await page.evaluate((directSale) => {
+                if (directSale) {
+                    $('form').append('<input name="is_direct_sale" value="1">');
+                }
+                window.initializedRows = [];
+                window.scrollTargets = [];
+                window.pos_each_row = row => initializedRows.push(row.find('.row_variation_id').val());
+                $.fn.animate = function(properties) {
+                    scrollTargets.push(properties.scrollTop);
+                    return this;
+                };
+                $.ajax = options => {
+                    const id = options.url.split('/').at(-2);
+                    options.success({
+                        success: true,
+                        enable_sr_no: '0',
+                        html_content: '<tr><td><input class="row_variation_id" value="' + id + '">' +
+                            '<input class="pos_quantity" value="1"><input class="pos_line_total" value="1">' +
+                            '<span class="pos_line_total_text"></span></td></tr>',
+                    });
+                };
+                [1, 2, 3].forEach(id => pos_product_row(id));
+            }, direct);
+            assert.deepEqual(await page.$$eval('.row_variation_id', inputs => inputs.map(input => input.value)), expected);
+            assert.deepEqual(await page.evaluate(() => initializedRows), ['1', '2', '3']);
+            if (!direct || !inline) {
+                await page.focus('#search_product');
+                await page.keyboard.press('Tab');
+                assert.equal(await page.evaluate(() => document.activeElement.closest('tr').querySelector('.row_variation_id').value), '3');
+            }
+            if (!direct || inline) {
+                assert.deepEqual(await page.evaluate(() => scrollTargets), [0, 0, 0]);
+            }
+            await page.close();
+        }
+    } finally {
+        await browser.close();
+    }
+});
+
 test('scale labels accumulate decoded pieces and weights in normal and inline search', async () => {
     const browser = await puppeteer.launch({ headless: true });
     try {
@@ -287,7 +336,7 @@ test('scale popup merges server-decoded quantities but keeps incompatible units 
             }, scenario);
             assert.deepEqual(result, {
                 rows: scenario.merge ? 1 : 2,
-                firstQuantity: scenario.merge ? 1.060 : 0.210,
+                firstQuantity: scenario.merge ? 1.060 : 0.850,
             }, scenario.name);
         }
     } finally {
@@ -327,7 +376,7 @@ test('barcode scans increment one sale line and preserve ordinary selection', as
         await page.waitForFunction(() => window.jQuery('#search_product').autocomplete('instance').menu.active);
         await page.keyboard.press('Enter');
         await page.waitForFunction(() => window.jQuery('#pos_table tbody tr').length === 2);
-        assert.equal(await page.$eval('.pos_quantity', element => element.value), '3');
+        assert.deepEqual(await page.$$eval('.pos_quantity', elements => elements.map(element => element.value)), ['1', '3']);
         await page.close();
 
         const inlinePage = await setup(browser, true);

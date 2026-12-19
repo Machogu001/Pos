@@ -2483,14 +2483,17 @@ $(document).ready(function() {
             .focus();
     });
 
-    //Press enter on search product to jump into last quantty and vice-versa
+    //Press tab on search product to jump to the newest quantity
     $('#search_product').keydown(function(e) {
         var key = e.which;
         if (key == 9) {
             // the tab key code
             e.preventDefault();
             if ($('#pos_table tbody tr').length > 0) {
-                $('#pos_table tbody tr:last')
+                var rowSelector = $('input[name="is_direct_sale"]').val() == 1
+                    ? '#pos_table tbody tr:last'
+                    : '#pos_table tbody tr:first';
+                $(rowSelector)
                     .find('input.pos_quantity')
                     .focus()
                     .select();
@@ -2964,10 +2967,9 @@ function pos_product_row(variation_id = null, purchase_line_id = null, weighing_
                             return;
                         }
                     }
-                    //In BC inline entry mode new rows go in at the top, right
-                    //below the entry row; otherwise they are appended at the bottom
                     var bc_inline_mode = $('#bc_inline_product_search').length > 0;
-                    if (bc_inline_mode) {
+                    var add_at_top = bc_inline_mode || !is_direct_sell;
+                    if (add_at_top) {
                         $('table#pos_table tbody').prepend(result.html_content);
                     } else {
                         $('table#pos_table tbody').append(result.html_content);
@@ -2978,7 +2980,7 @@ function pos_product_row(variation_id = null, purchase_line_id = null, weighing_
                     }
                     //increment row count
                     $('input#product_row_count').val(parseInt(product_row) + 1);
-                    var this_row = bc_inline_mode
+                    var this_row = add_at_top
                         ? $('table#pos_table tbody')
                               .find('tr')
                               .first()
@@ -3016,8 +3018,7 @@ function pos_product_row(variation_id = null, purchase_line_id = null, weighing_
                         this_row.find('td:first').append(result.html_modifier);
                     }
 
-                    if (bc_inline_mode) {
-                        //Keep the entry row and the new line in view at the top
+                    if (add_at_top) {
                         $('.pos_product_div').animate({ scrollTop: 0 }, 1000);
                     } else {
                         //scroll bottom of items list
