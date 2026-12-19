@@ -57,51 +57,6 @@ Installer routes are locked automatically after successful installation.
 
 Legacy endpoint note: `/public/install/index.php` remains only as a redirect shim and forwards to Login when installed, or to `/install-start` when not installed.
 
-### Super Admin Setup
-
-The system uses a two-tier admin model: a **system superuser** has `role='admin'` on the `users` table **and** their username listed in the `ADMINISTRATOR_USERNAMES` env variable (both are required — the app cross-verifies them).
-
-#### Promote an existing user (e.g. the first registered business owner)
-
-Keeps the user's current email and password:
-
-```bash
-# 1. Whitelist the username in .env (comma-separated for multiple)
-#    ADMINISTRATOR_USERNAMES=Admin
-
-# 2. Apply the env change
-php artisan config:cache
-
-# 3. Set the superuser marker on the users table
-php artisan tinker --execute="\App\User::where('username', 'Admin')->update(['role' => 'admin']);"
-```
-
-#### Create (or reset) the superuser from scratch
-
-> **Warning:** this seeder **overwrites the email and password** of the user matching the first `ADMINISTRATOR_USERNAMES` entry with `SUPERADMIN_EMAIL` / `SUPERADMIN_PASSWORD` (defaults: `admin@bremac.co.ke` / `Admin@123`). Use it for fresh installs, not to promote an existing account you want left untouched.
-
-```bash
-# In .env:
-#   ADMINISTRATOR_USERNAMES=Admin
-#   SUPERADMIN_EMAIL=admin@example.com
-#   SUPERADMIN_PASSWORD=ChangeMe123!
-
-php artisan config:cache
-php artisan db:seed --class=SuperAdminSeeder --force
-```
-
-The seeder also demotes any other account holding `role='admin'` and assigns the Spatie `Admin#<business_id>` role when the superuser owns a business.
-
-#### Enforce the policy (optional cleanup)
-
-Demotes every user with `role='admin'` whose username is not in `ADMINISTRATOR_USERNAMES`:
-
-```bash
-php artisan admin:enforce-superuser-policy --force
-```
-
-After promoting a user, they must log out and back in for the new role to take effect.
-
 ## Production Deploy
 
 This repository includes a production deploy script that automatically enforces
