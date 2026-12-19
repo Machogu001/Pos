@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\URL;
 use ReflectionMethod;
 use Tests\TestCase;
 
@@ -21,6 +22,7 @@ class BusinessCentralDuplicateGuardTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        URL::forceRootUrl('http://localhost');
         $this->artisan('migrate:fresh');
         Event::fake([\App\Events\SellCreatedOrModified::class]);
         Http::preventStrayRequests();
