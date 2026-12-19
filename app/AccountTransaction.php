@@ -108,11 +108,12 @@ class AccountTransaction extends Model
         }
 
         if ($transactionType === 'sell') {
+            $isChangeReturn = (bool) $transactionPayment->is_return;
             return array_values(array_filter([
-                self::makePaymentEntry($paymentAccountId, 'debit', 'sell_payment_account', $amount),
+                self::makePaymentEntry($paymentAccountId, $isChangeReturn ? 'credit' : 'debit', 'sell_payment_account', $amount),
                 self::makePaymentEntry(
                     TransactionPayment::resolveDefaultAccountMapping('accounts_receivable', $businessId),
-                    'credit',
+                    $isChangeReturn ? 'debit' : 'credit',
                     'sell_payment_receivable',
                     $amount
                 ),

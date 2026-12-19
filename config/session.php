@@ -31,9 +31,9 @@ return [
     |
     */
 
-    'lifetime' => env('SESSION_LIFETIME', true),
+    'lifetime' => env('SESSION_LIFETIME'),
 
-    'expire_on_close' => env('SESSION_EXPIRE_ON_CLOSE', true),
+    'expire_on_close' => env('SESSION_EXPIRE_ON_CLOSE', false),
 
     'secure' => env('SESSION_SECURE_COOKIE', true),  // forces HTTPS only
 

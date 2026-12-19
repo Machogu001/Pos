@@ -235,14 +235,6 @@ other POS rounding methods are ignored for BC VAT sales.
 
 POS validates the submitted Tax ID, discounted net price, VAT and inclusive
 price. Invoice-level additional tax is rejected to avoid double taxation.
-When Business Central is enabled, POS and Add Sale show an optional **Customer
-KRA PIN** field. Its value belongs to that invoice, is normalized to uppercase,
-must be exactly one letter, nine digits and one final letter, and is sent to the
-BC sales header's **VAT Registration No.** field. The field can be enabled or
-disabled under System > Business Central sync > Automatic synchronization. It is not
-copied from the customer automatically and is not reused for the next sale.
-This requires BreMac POS extension **1.19.9.0 or later**; posting a populated
-PIN through the old standard-API fallback is rejected rather than silently lost.
 `PostSaleV6` sends **net** unit prices, quantity, unit, discounts, expected
 VAT group/rate and the expected gross invoice total; it does not send an extra
 VAT amount for BC to add. BC forces **Prices Including VAT = No**, derives VAT
