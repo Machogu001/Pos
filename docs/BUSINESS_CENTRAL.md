@@ -149,13 +149,6 @@ BC items are created as single-variation POS products. Existing single products 
 
 BC is authoritative. Later changes to the name, unit, cost, selling price, or blocked status overwrite the synchronized POS value.
 
-When a VAT posting combination is missing, the error identifies the item and
-its VAT product group, plus either the customer and VAT business group or the
-POS catalog VAT business-group setting. `(blank)` means an explicitly blank
-BC group, not a missing item. Check the item/customer groups and the exact
-combination in BC VAT Posting Setup, then synchronize VAT; do not assume a
-blank group needs a new setup without confirming the intended tax treatment.
-
 ### Item VAT and customer-specific taxes (optional)
 
 Publish BreMac POS extension **1.12.0.0+**, update the integration user's
@@ -235,14 +228,6 @@ other POS rounding methods are ignored for BC VAT sales.
 
 POS validates the submitted Tax ID, discounted net price, VAT and inclusive
 price. Invoice-level additional tax is rejected to avoid double taxation.
-When Business Central is enabled, POS and Add Sale show an optional **Customer
-KRA PIN** field. Its value belongs to that invoice, is normalized to uppercase,
-must be exactly one letter, nine digits and one final letter, and is sent to the
-BC sales header's **VAT Registration No.** field. The field can be enabled or
-disabled under System > Business Central sync > Automatic synchronization. It is not
-copied from the customer automatically and is not reused for the next sale.
-This requires BreMac POS extension **1.19.9.0 or later**; posting a populated
-PIN through the old standard-API fallback is rejected rather than silently lost.
 `PostSaleV6` sends **net** unit prices, quantity, unit, discounts, expected
 VAT group/rate and the expected gross invoice total; it does not send an extra
 VAT amount for BC to add. BC forces **Prices Including VAT = No**, derives VAT

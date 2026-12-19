@@ -344,80 +344,6 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         );
     }
 
-    public function test_sale_customer_kra_pin_is_sent_to_the_business_central_invoice_header(): void
-    {
-        $business = $this->configureIntegration();
-        AdminSetting::first()->update([
-            'business_central_sales_codeunit_url' => 'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration',
-        ]);
-        $sale = ($this->createSaleFixture($business))('KRA-PIN-1');
-        $sale->update(['customer_kra_pin' => 'p012345678a']);
-        $payload = null;
-        Http::fake(function ($request) use (&$payload) {
-            $operation = substr(strrchr($request->header('SOAPAction')[0], ':'), 1);
-            $xml = simplexml_load_string($request->body());
-            $payload = json_decode((string) $xml->xpath('//*[local-name()="saleJson"]')[0], true);
-
-            return Http::response($this->vatSoapResponse($operation, [
-                'id' => 'kra-pin-invoice',
-                'number' => 'BC-KRA-PIN',
-            ]));
-        });
-
-        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
-        $this->assertSame('P012345678A', $sale->fresh()->customer_kra_pin);
-        $this->assertSame('P012345678A', $payload['customerKraPin']);
-    }
-
-    public function test_customer_kra_pin_requires_exactly_eleven_characters_with_letters_at_both_ends(): void
-    {
-        $business = $this->configureIntegration();
-        $controller = (new \ReflectionClass(\App\Http\Controllers\SellPosController::class))
-            ->newInstanceWithoutConstructor();
-        $method = new \ReflectionMethod($controller, 'validatedCustomerKraPin');
-        $method->setAccessible(true);
-
-        foreach (['a123456789z' => 'A123456789Z', 'a123456789g' => 'A123456789G', 'P012345678A' => 'P012345678A'] as $input => $expected) {
-            $request = \Illuminate\Http\Request::create('/', 'POST', ['customer_kra_pin' => $input]);
-            $this->assertSame($expected, $method->invoke($controller, $request, $business->id));
-        }
-
-        foreach (['A12345678Z', 'A123456789Z1', '1123456789Z', 'A123456789'] as $input) {
-            try {
-                $request = \Illuminate\Http\Request::create('/', 'POST', ['customer_kra_pin' => $input]);
-                $method->invoke($controller, $request, $business->id);
-                $this->fail($input.' must be rejected as an invalid KRA PIN.');
-            } catch (\Illuminate\Validation\ValidationException $exception) {
-                $this->assertArrayHasKey('customer_kra_pin', $exception->errors());
-            }
-        }
-    }
-
-    public function test_disabled_customer_kra_pin_setting_hides_it_from_the_sale_payload(): void
-    {
-        $business = $this->configureIntegration();
-        AdminSetting::first()->update([
-            'business_central_customer_kra_pin_enabled' => false,
-            'business_central_sales_codeunit_url' => 'https://bc.test/BC240/WS/Company/Codeunit/BreMacPOSSalesIntegration',
-        ]);
-        $sale = ($this->createSaleFixture($business))('KRA-PIN-DISABLED');
-        $sale->update(['customer_kra_pin' => 'A123456789Z']);
-        $payload = null;
-        Http::fake(function ($request) use (&$payload) {
-            $operation = substr(strrchr($request->header('SOAPAction')[0], ':'), 1);
-            $xml = simplexml_load_string($request->body());
-            $payload = json_decode((string) $xml->xpath('//*[local-name()="saleJson"]')[0], true);
-
-            return Http::response($this->vatSoapResponse($operation, [
-                'id' => 'kra-pin-disabled-invoice',
-                'number' => 'BC-NO-PIN',
-            ]));
-        });
-
-        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
-        $this->assertSame('', $payload['customerKraPin']);
-    }
-
     public function test_suspended_sales_are_not_posted_or_retried_until_completed(): void
     {
         $business = $this->configureIntegration();
@@ -5563,48 +5489,6 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         }
         $sale->contact->update(['custom_field1' => 'EXPORT']);
         $this->assertEquals(0, $vat->taxFor('ITM00038', $sale->contact_id)['rate']);
-    }
-
-    public function test_bc_vat_missing_setup_identifies_item_customer_or_catalog_and_blank_groups(): void
-    {
-        $business = $this->configureIntegration();
-        $sale = ($this->createSaleFixture($business))('VAT-SETUP-DETAIL');
-        $this->importVatFixture($business);
-        $settings = AdminSetting::first();
-        $configuration = $settings->business_central_vat_configuration;
-        $configuration['items'][0]['productGroup'] = '';
-        $settings->update(['business_central_vat_configuration' => $configuration]);
-        $vat = new \App\Services\BusinessCentralVatService($settings);
-        foreach ([
-            [null, 'POS catalog setting (not a customer) VAT business group LOCAL'],
-            [$sale->contact_id, 'Customer '.$sale->contact->name.' (BC CUS003018) VAT business group LOCAL'],
-        ] as [$customerId, $source]) {
-            try {
-                $vat->taxFor('ITM00038', $customerId);
-                $this->fail('A missing VAT posting combination must identify its source.');
-            } catch (\App\Exceptions\BusinessCentralConfigurationException $error) {
-                $this->assertStringContainsString('Item ITM00038 (Tracked Item): VAT product group (blank)', $error->getMessage());
-                $this->assertStringContainsString($source, $error->getMessage());
-                $this->assertStringContainsString('matching VAT Posting Setup in Business Central', $error->getMessage());
-            }
-        }
-        $configuration['setups'][] = [
-            'businessGroup' => 'LOCAL', 'productGroup' => '', 'rate' => 16,
-            'calculationType' => 'Normal VAT', 'vatIdentifier' => 'VAT16',
-            'taxId' => $configuration['setups'][0]['taxId'],
-        ];
-        $settings->update(['business_central_vat_configuration' => $configuration]);
-        $this->assertEquals(16, (new \App\Services\BusinessCentralVatService($settings))->taxFor('ITM00038', $sale->contact_id)['rate']);
-
-        $configuration['customers'][0]['businessGroup'] = '';
-        $settings->update(['business_central_vat_configuration' => $configuration]);
-        try {
-            (new \App\Services\BusinessCentralVatService($settings))->taxFor('ITM00038', $sale->contact_id);
-            $this->fail('A missing blank-group combination must identify both groups.');
-        } catch (\App\Exceptions\BusinessCentralConfigurationException $error) {
-            $this->assertStringContainsString('VAT product group (blank)', $error->getMessage());
-            $this->assertStringContainsString('VAT business group (blank)', $error->getMessage());
-        }
     }
 
     public function test_bc_vat_missing_changed_or_unsupported_configuration_fails_explicitly(): void
