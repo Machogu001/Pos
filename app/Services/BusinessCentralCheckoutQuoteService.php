@@ -90,7 +90,12 @@ class BusinessCentralCheckoutQuoteService
             if (! is_finite($chargedBase) || ! is_finite($bonusBase)
                 || abs(round($chargedBase, 4) - $chargedBase) > 0.00000001
                 || abs(round($bonusBase, 4) - $bonusBase) > 0.00000001) {
-                throw new BusinessCentralConfigurationException('A BC item quantity cannot be represented in POS stock units.');
+                throw new BusinessCentralConfigurationException(
+                    'BC item '.$line['itemNumber'].' quantity cannot be represented in POS stock units'
+                    .' (quantity: '.$line['quantity'].', unit: '.$line['unit'].', conversion: '.$line['multiplier']
+                    .', bonus: '.$line['bonusQuantity'].'). Quantities must convert to at most four decimal places'
+                    .' in base units. Check the quantity, BC unit conversion and bonus setup.'
+                );
             }
             $pricingLines[$key] = [
                 'multiplier' => $line['multiplier'],

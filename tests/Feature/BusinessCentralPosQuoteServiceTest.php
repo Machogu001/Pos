@@ -273,10 +273,22 @@ class BusinessCentralPosQuoteServiceTest extends TestCase
         $product = $this->checkoutProduct();
         $product['quantity'] = 0.000001;
         $this->expectException(BusinessCentralConfigurationException::class);
-        $this->expectExceptionMessage('cannot be represented in POS stock units');
+        $this->expectExceptionMessage('BC item ITEM quantity cannot be represented in POS stock units (quantity: '.(string) $product['quantity'].', unit: WHL, conversion: 10, bonus: 0)');
         app(BusinessCentralCheckoutQuoteService::class)->validate(
             $this->settings, $this->business->id, $this->contact->id, '2026-12-16',
             [$product], 0, false, false
+        );
+    }
+
+    public function test_checkout_quote_identifies_unrepresentable_bonus_quantity(): void
+    {
+        $this->snapshot['promotions']['bonusRules'][0]['bonusQuantity'] = 0.000001;
+        $this->service();
+        $this->expectException(BusinessCentralConfigurationException::class);
+        $this->expectExceptionMessage('quantity: 2, unit: WHL, conversion: 10, bonus: '.(string) 0.000001);
+        app(BusinessCentralCheckoutQuoteService::class)->validate(
+            $this->settings, $this->business->id, $this->contact->id, '2026-12-16',
+            [$this->checkoutProduct()], 46.4, false, false
         );
     }
 
