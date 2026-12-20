@@ -160,12 +160,13 @@ Any future schema or accounting-related changes should be accompanied by a brief
 
 ## Auto-Close Cash Register
 
-Registers can be automatically closed at midnight by the scheduler:
+Registers can be automatically closed at the configured time:
 
 - Enable the toggle in **Admin Dashboard → System Settings → Cash Register**.
-- Registers that had at least one sale that day are closed at 00:00 with note "Auto-closed by system at midnight."
-- Registers with zero sales are left open (they were never used for selling).
-- Run manually: `php artisan pos:autoCloseRegister`
+- Registers with POS sales since opening, including credit sales, are closed; registers without sales remain open. Automatic closure records the expected full-register cash balance and marks it as an estimate, not a physical count.
+- On the POS close screen, sales and payments cover today for that cashier. The opening float and closing cash amount still cover the entire open register.
+- Run Laravel's scheduler every minute, or, if using a dedicated cron entry instead, run `php artisan pos:autoCloseRegister --scheduled` every minute. Do not configure both.
+- Run manually, regardless of the configured time: `php artisan pos:autoCloseRegister`. The toggle must still be enabled.
 
 ## Remote Version Notifications
 

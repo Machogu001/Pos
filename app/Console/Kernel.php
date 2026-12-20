@@ -95,7 +95,7 @@ class Kernel extends ConsoleKernel
         } catch (\Throwable $e) {
             $closeTime = '00:00';
         }
-        $schedule->command('pos:autoCloseRegister')->dailyAt($closeTime);
+        $schedule->command('pos:autoCloseRegister --scheduled')->dailyAt($closeTime)->withoutOverlapping(10);
 
         // Fetch latest available version from the update server every 6 hours
         $schedule->command('pos:fetchRemoteVersion')->everySixHours();

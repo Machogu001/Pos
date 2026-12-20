@@ -187,22 +187,31 @@ class CashRegisterController extends Controller
         }
 
         $business_id = request()->session()->get('user.business_id');
-        $register_details = $this->cashRegisterUtil->getRegisterDetails($id);
+        $full_register_details = $this->cashRegisterUtil->getRegisterDetails($id);
+        abort_if(empty($full_register_details->user_id), 404, 'No open cash register found.');
+
+        $report_start_time = $full_register_details->open_time;
+        $today_only = $id === null;
+        if ($today_only) {
+            $report_start_time = max($report_start_time, now()->startOfDay()->toDateTimeString());
+            $register_details = $this->cashRegisterUtil->getRegisterDetails(null, $report_start_time);
+        } else {
+            $register_details = $full_register_details;
+        }
 
         $user_id = $register_details->user_id;
-        $open_time = $register_details['open_time'];
         $close_time = \Carbon::now()->toDateTimeString();
 
         $is_types_of_service_enabled = $this->moduleUtil->isModuleEnabled('types_of_service');
 
-        $details = $this->cashRegisterUtil->getRegisterTransactionDetails($user_id, $open_time, $close_time, $is_types_of_service_enabled);
+        $details = $this->cashRegisterUtil->getRegisterTransactionDetails($user_id, $report_start_time, $close_time, $is_types_of_service_enabled);
 
         $payment_types = $this->cashRegisterUtil->payment_types($register_details->location_id, true, $business_id);
 
         $pos_settings = ! empty(request()->session()->get('business.pos_settings')) ? json_decode(request()->session()->get('business.pos_settings'), true) : [];
 
         return view('cash_register.close_register_modal')
-                    ->with(compact('register_details', 'details', 'payment_types', 'pos_settings'));
+                    ->with(compact('register_details', 'full_register_details', 'report_start_time', 'today_only', 'details', 'payment_types', 'pos_settings'));
     }
 
     /**

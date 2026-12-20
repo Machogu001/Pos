@@ -27,6 +27,7 @@ return [
     'total_sales' => 'Total Sales',
     'total_cash' => 'Total Cash',
     'current_register' => 'Current Register',
+    'today_register_note' => "Sales and payments shown are today's for this cashier. Cash in hand is the register's original opening amount; closing amounts include the entire register period.",
     'close_register' => 'Close Register',
     'total_card_slips' => 'Total Card Slips',
     'total_cheques' => 'Total cheques',

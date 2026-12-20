@@ -648,7 +648,7 @@ return [
     'toggle_auto_close_register' => 'Toggle auto-close register',
     'enabled'                    => 'Enabled',
     'disabled'                   => 'Disabled',
-    'auto_close_register_note'   => 'Registers with no sales that day are left untouched.',
+    'auto_close_register_note'   => 'Registers with no sales since opening are left untouched.',
     'close_at'                   => 'Close at',
     'accounting_backfill_schedule' => 'Accounting Backfill Scheduler',
     'accounting_backfill_schedule_hint' => 'Automatically repair missing account transactions on a schedule',

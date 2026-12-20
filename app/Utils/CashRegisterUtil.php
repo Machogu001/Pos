@@ -222,13 +222,19 @@ class CashRegisterUtil extends Util
      * @param $register_id default null
      * @return object
      */
-    public function getRegisterDetails($register_id = null)
+    public function getRegisterDetails($register_id = null, $transactions_from = null)
     {
         $query = CashRegister::leftjoin(
             'cash_register_transactions as ct',
-            'ct.cash_register_id',
-            '=',
-            'cash_registers.id'
+            function ($join) use ($transactions_from) {
+                $join->on('ct.cash_register_id', '=', 'cash_registers.id');
+                if ($transactions_from !== null) {
+                    $join->where(function ($query) use ($transactions_from) {
+                        $query->where('ct.created_at', '>=', $transactions_from)
+                            ->orWhere('ct.transaction_type', 'initial');
+                    });
+                }
+            }
         )
         ->join(
             'users as u',
