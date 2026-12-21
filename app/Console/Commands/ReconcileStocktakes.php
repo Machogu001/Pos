@@ -86,7 +86,13 @@ class ReconcileStocktakes extends Command
                         ->where('variation_id', $item->variation_id)
                         ->exists();
 
-                    $currentQty = $this->productUtil->getStockByVariation($item->variation_id, $st->location_id);
+                    $currentQty = $this->productUtil->getStockByVariation(
+                        $item->variation_id,
+                        $st->location_id,
+                        $item->lot_number,
+                        $item->expiry_date,
+                        false
+                    );
 
                     if (!$exists) {
                         $adjustment = $item->counted_quantity - $currentQty;

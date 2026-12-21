@@ -337,8 +337,8 @@ class StocktakeController extends Controller
 
             foreach ($validated['items'] as $item) {
                 // Get expected quantity using the improved method
-                $expectedQty = $this->getStockByProductVariation(
-                    $item['product_variation_id'],
+                $expectedQty = $this->getStockByVariation(
+                    $item['variation_id'],
                     $validated['location_id'],
                     $item['lot_number'] ?? null,
                     $item['expiry_date'] ?? null
@@ -683,122 +683,99 @@ class StocktakeController extends Controller
 
             $total_variance_value = 0.0;
             $processed_items = 0;
-            $failed_items = 0;
 
             foreach ($stocktake->items as $item) {
-                try {
-                    // Get current system quantity before adjustment
-                    $current_system_qty = $this->getStockByProductVariation(
-                        $item->product_variation_id,
+                // Get current system quantity before adjustment
+                $current_system_qty = $this->getStockByVariation(
+                    $item->variation_id,
+                    $stocktake->location_id,
+                    $item->lot_number,
+                    $item->expiry_date
+                );
+
+                $counted_qty = $item->counted_quantity;
+
+                // Ensure counted quantity is positive
+                if ($counted_qty < 0) {
+                    Log::warning('Negative counted quantity detected, setting to 0', [
+                        'product_id' => $item->product_id,
+                        'counted_qty' => $counted_qty
+                    ]);
+                    $counted_qty = 0;
+                    $item->update(['counted_quantity' => 0]);
+                }
+
+                $adjustment_amount = $this->normalizeVariance($counted_qty - $current_system_qty);
+
+                Log::info('Processing stocktake adjustment', [
+                    'product_id' => $item->product_id,
+                    'variation_id' => $item->variation_id,
+                    'current_system_qty' => $current_system_qty,
+                    'counted_qty' => $counted_qty,
+                    'adjustment_amount' => $adjustment_amount,
+                    'adjustment_type' => $adjustment_amount > 0 ? 'INCREASE' : ($adjustment_amount < 0 ? 'DECREASE' : 'NO_CHANGE')
+                ]);
+
+                if ($adjustment_amount != 0.0) {
+                    $history_success = $this->productUtil->addStockHistory(
+                        $item->product_id,
+                        $item->variation_id,
                         $stocktake->location_id,
+                        $counted_qty,
+                        'stocktake',
+                        $transaction->id,
+                        $item->lot_number,
+                        $item->expiry_date,
+                        $stocktake->reference_no,
+                        $current_system_qty
+                    );
+
+                    if (!$history_success) {
+                        throw new \Exception('Failed to record stock history');
+                    }
+
+                    $update_success = $this->productUtil->updateProductQuantityForStocktake(
+                        $stocktake->location_id,
+                        $item->product_id,
+                        $item->variation_id,
+                        $counted_qty,
                         $item->lot_number,
                         $item->expiry_date
                     );
 
-                    $counted_qty = $item->counted_quantity;
-                    
-                    // Ensure counted quantity is positive
-                    if ($counted_qty < 0) {
-                        Log::warning('Negative counted quantity detected, setting to 0', [
-                            'product_id' => $item->product_id,
-                            'counted_qty' => $counted_qty
-                        ]);
-                        $counted_qty = 0;
-                        $item->update(['counted_quantity' => 0]);
+                    if (!$update_success) {
+                        throw new \Exception('Failed to update product quantity');
                     }
 
-                    $adjustment_amount = $this->normalizeVariance($counted_qty - $current_system_qty);
+                    $processed_items++;
 
-                    Log::info('Processing stocktake adjustment', [
+                    $variation = Variation::find($item->variation_id);
+                    $unit_price = ! empty($variation)
+                        ? ((float) ($variation->dpp_inc_tax ?: $variation->default_purchase_price ?: 0))
+                        : 0;
+                    $adjustment_value = $this->normalizeAmount($adjustment_amount * $unit_price);
+                    $total_variance_value += $adjustment_value;
+
+                    $transaction->stock_adjustment_lines()->create([
                         'product_id' => $item->product_id,
                         'variation_id' => $item->variation_id,
-                        'current_system_qty' => $current_system_qty,
-                        'counted_qty' => $counted_qty,
+                        'quantity' => $adjustment_amount,
+                        'unit_price' => $unit_price,
+                    ]);
+
+                    Log::info('Stocktake item processed successfully', [
+                        'product_id' => $item->product_id,
+                        'variation_id' => $item->variation_id,
                         'adjustment_amount' => $adjustment_amount,
-                        'adjustment_type' => $adjustment_amount > 0 ? 'INCREASE' : ($adjustment_amount < 0 ? 'DECREASE' : 'NO_CHANGE')
+                        'adjustment_value' => $adjustment_value,
+                        'adjustment_type' => $adjustment_amount > 0 ? 'INCREASE' : 'DECREASE'
                     ]);
-
-                    // Only process if there's a difference
-                    if ($adjustment_amount != 0.0) {
-                        // Record stock history FIRST
-                        $history_success = $this->productUtil->addStockHistory(
-                            $item->product_id,
-                            $item->variation_id,
-                            $stocktake->location_id,
-                            $counted_qty,
-                            'stocktake',
-                            $transaction->id,
-                            $item->lot_number,
-                            $item->expiry_date,
-                            $stocktake->reference_no,
-                            $current_system_qty
-                        );
-
-                        if (!$history_success) {
-                            throw new \Exception('Failed to record stock history');
-                        }
-
-                        // Update stock using the dedicated stocktake method
-                        $update_success = $this->productUtil->updateProductQuantityForStocktake(
-                            $stocktake->location_id,
-                            $item->product_id,
-                            $item->variation_id,
-                            $counted_qty,
-                            $item->lot_number,
-                            $item->expiry_date
-                        );
-
-                        if (!$update_success) {
-                            throw new \Exception('Failed to update product quantity');
-                        }
-
-                        $processed_items++;
-                        
-                        // Calculate adjustment value for transaction
-                        $variation = Variation::find($item->variation_id);
-                        $unit_price = ! empty($variation)
-                            ? ((float) ($variation->dpp_inc_tax ?: $variation->default_purchase_price ?: 0))
-                            : 0;
-                        $adjustment_value = $this->normalizeAmount($adjustment_amount * $unit_price);
-                        $total_variance_value += $adjustment_value;
-
-                        // FIX: For stock adjustment lines, use the SIGNED adjustment amount
-                        // This allows the system to properly track increases and decreases
-                        // Positive = Increase, Negative = Decrease
-                        DB::table('stock_adjustment_lines')->insert([
-                            'transaction_id' => $transaction->id,
-                            'product_id' => $item->product_id,
-                            'variation_id' => $item->variation_id,
-                            'quantity' => $adjustment_amount, // Use SIGNED value for proper tracking
-                            'unit_price' => $unit_price,
-                            'removed_purchase_line' => null,
-                            'created_at' => now(),
-                            'updated_at' => now(),
-                        ]);
-
-                        Log::info('Stocktake item processed successfully', [
-                            'product_id' => $item->product_id,
-                            'variation_id' => $item->variation_id,
-                            'adjustment_amount' => $adjustment_amount,
-                            'adjustment_value' => $adjustment_value,
-                            'adjustment_type' => $adjustment_amount > 0 ? 'INCREASE' : 'DECREASE'
-                        ]);
-                    } else {
-                        Log::info('No adjustment needed for stocktake item', [
-                            'product_id' => $item->product_id,
-                            'variation_id' => $item->variation_id
-                        ]);
-                        $processed_items++; // Count as processed since no action needed
-                    }
-
-                } catch (\Exception $e) {
-                    $failed_items++;
-                    Log::error('Error processing stocktake item', [
-                        'error' => $e->getMessage(),
+                } else {
+                    Log::info('No adjustment needed for stocktake item', [
                         'product_id' => $item->product_id,
-                        'variation_id' => $item->variation_id,
-                        'trace' => $e->getTraceAsString()
+                        'variation_id' => $item->variation_id
                     ]);
+                    $processed_items++;
                 }
             }
 
@@ -827,17 +804,8 @@ class StocktakeController extends Controller
                 'stocktake_id' => $stocktake->id,
                 'transaction_id' => $transaction->id,
                 'processed_items' => $processed_items,
-                'failed_items' => $failed_items,
                 'total_adjustment_value' => $total_variance_value
             ]);
-
-            if ($failed_items > 0) {
-                return response()->json([
-                    'success' => true,
-                    'msg' => __('stocktake.completed_with_errors', ['processed' => $processed_items, 'failed' => $failed_items]),
-                    'redirect' => route('stocktakes.show', $stocktake->id),
-                ]);
-            }
 
             return response()->json([
                 'success' => true,
@@ -1888,8 +1856,8 @@ class StocktakeController extends Controller
         $debug_info = [];
         
         foreach ($stocktake->items as $item) {
-            $current_qty = $this->getStockByProductVariation(
-                $item->product_variation_id,
+            $current_qty = $this->getStockByVariation(
+                $item->variation_id,
                 $stocktake->location_id,
                 $item->lot_number,
                 $item->expiry_date
@@ -1955,7 +1923,7 @@ class StocktakeController extends Controller
         $this->authorize('stocktake.view');
 
         try {
-            $current_stock = $this->productUtil->getStockByVariation($variation_id, $location_id);
+            $current_stock = $this->productUtil->getStockByVariation($variation_id, $location_id, null, null, false);
             
             // Get stock history summary
             $summary = $this->productUtil->getStockSummary($product_id, $variation_id, $location_id);
@@ -2159,32 +2127,23 @@ class StocktakeController extends Controller
     }
 
     /**
-     * Get stock quantity by product_variation_id - IMPROVED VERSION
+     * Get stock quantity for a specific variation and lot.
      */
-    private function getStockByProductVariation($product_variation_id, $location_id, $lot_number = null, $expiry_date = null)
+    private function getStockByVariation($variation_id, $location_id, $lot_number = null, $expiry_date = null)
     {
         try {
-            // Get variation_id from product_variation_id
-            $variation = Variation::where('product_variation_id', $product_variation_id)->first();
-            
-            if (!$variation) {
-                Log::warning('Variation not found for product_variation_id', [
-                    'product_variation_id' => $product_variation_id
-                ]);
-                return 0;
-            }
-
             return $this->productUtil->getStockByVariation(
-                $variation->id,
+                $variation_id,
                 $location_id,
                 $lot_number,
-                $expiry_date
+                $expiry_date,
+                false
             );
 
         } catch (\Exception $e) {
-            Log::error('Error in getStockByProductVariation', [
+            Log::error('Error in getStockByVariation', [
                 'error' => $e->getMessage(),
-                'product_variation_id' => $product_variation_id,
+                'variation_id' => $variation_id,
                 'location_id' => $location_id,
                 'trace' => $e->getTraceAsString()
             ]);

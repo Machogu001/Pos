@@ -389,7 +389,8 @@ class StocktakeItem extends Model
                     $this->variation_id,
                     $this->stocktake->location_id,
                     $this->lot_number,
-                    $this->expiry_date
+                    $this->expiry_date,
+                    false
                 );
             }
             

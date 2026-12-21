@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\AccountTransaction;
 use App\Events\StockAdjustmentCreatedOrModified;
+use App\Http\Controllers\ProductController;
 use App\Http\Controllers\StocktakeController;
 use App\Listeners\SyncStockAdjustmentAccountTransaction;
 use App\Product;
@@ -72,6 +73,7 @@ class StocktakeAccountingFeatureTest extends TestCase
             $table->string('sku')->nullable();
             $table->boolean('enable_stock')->default(true);
             $table->timestamps();
+            $table->softDeletes();
         });
 
         Schema::create('units', function (Blueprint $table) {
@@ -224,7 +226,7 @@ class StocktakeAccountingFeatureTest extends TestCase
         });
     }
 
-    public function test_stocktake_completion_creates_signed_adjustment_transaction_and_marks_stocktake_completed()
+    public function test_stocktake_completion_creates_signed_adjustment_lines_and_rolls_back_if_a_line_cannot_be_saved()
     {
         Gate::define('stocktake.complete', fn () => true);
 
@@ -292,6 +294,18 @@ class StocktakeAccountingFeatureTest extends TestCase
             'sell_price_inc_tax' => 4.50,
         ]);
 
+        Variation::create([
+            'id' => 2,
+            'product_id' => $product->id,
+            'product_variation_id' => $productVariation->id,
+            'name' => 'Second variation',
+            'sub_sku' => 'W-1-2',
+            'dpp_inc_tax' => 2.50,
+            'default_purchase_price' => 2.50,
+            'default_sell_price' => 4.00,
+            'sell_price_inc_tax' => 4.50,
+        ]);
+
         $stocktake = Stocktake::create([
             'business_id' => 1,
             'location_id' => 1,
@@ -306,17 +320,17 @@ class StocktakeAccountingFeatureTest extends TestCase
             'stocktake_id' => $stocktake->id,
             'product_id' => $product->id,
             'product_variation_id' => $productVariation->id,
-            'variation_id' => 1,
+            'variation_id' => 2,
             'system_quantity' => 10,
             'counted_quantity' => 7,
             'variance' => -3,
         ]);
 
         $productUtil = \Mockery::mock(ProductUtil::class);
-        $productUtil->shouldReceive('validateStocktakeData')->once()->andReturn([]);
-        $productUtil->shouldReceive('getStockByVariation')->once()->with(1, 1, null, null)->andReturn(10.0);
-        $productUtil->shouldReceive('addStockHistory')->once()->andReturn(true);
-        $productUtil->shouldReceive('updateProductQuantityForStocktake')->once()->andReturn(true);
+        $productUtil->shouldReceive('validateStocktakeData')->twice()->andReturn([]);
+        $productUtil->shouldReceive('getStockByVariation')->twice()->with(2, 1, null, null, false)->andReturn(10.0);
+        $productUtil->shouldReceive('addStockHistory')->twice()->andReturn(true);
+        $productUtil->shouldReceive('updateProductQuantityForStocktake')->twice()->andReturn(true);
 
         $transactionUtil = \Mockery::mock(TransactionUtil::class);
 
@@ -341,11 +355,42 @@ class StocktakeAccountingFeatureTest extends TestCase
         $this->assertEquals(-7.50, (float) $adjustmentTransaction->final_total);
         $this->assertEquals(-7.50, (float) $adjustmentTransaction->total_before_tax);
         $this->assertEquals(-3.0, (float) $adjustmentLine->quantity);
+        $this->assertSame(2, (int) $adjustmentLine->variation_id);
         $this->assertEquals(2.50, (float) $adjustmentLine->unit_price);
 
         Event::assertDispatched(StockAdjustmentCreatedOrModified::class, function ($event) use ($adjustmentTransaction) {
             return $event->stockAdjustment->id === $adjustmentTransaction->id && $event->action === 'added';
         });
+
+        $failedStocktake = Stocktake::create([
+            'business_id' => 1,
+            'location_id' => 1,
+            'reference_no' => 'ST-TEST-ROLLBACK',
+            'status' => 'in_progress',
+            'created_by' => $user->id,
+            'transaction_date' => now(),
+            'started_at' => now(),
+        ]);
+        StocktakeItem::create([
+            'stocktake_id' => $failedStocktake->id,
+            'product_id' => $product->id,
+            'product_variation_id' => $productVariation->id,
+            'variation_id' => 2,
+            'system_quantity' => 10,
+            'counted_quantity' => 7,
+            'variance' => -3,
+        ]);
+
+        Schema::drop('stock_adjustment_lines');
+        $failedResponse = $this->app->make(StocktakeController::class)->complete($failedStocktake->id);
+
+        $this->assertFalse($failedResponse->getData(true)['success']);
+        $failedStocktake->refresh();
+        $this->assertSame('in_progress', $failedStocktake->status);
+        $this->assertNull($failedStocktake->adjustment_transaction_id);
+        $this->assertDatabaseMissing('transactions', [
+            'additional_notes' => 'Stocktake adjustment - ST-TEST-ROLLBACK',
+        ]);
     }
 
     public function test_stocktake_gain_posts_inventory_and_gain_entries()
@@ -424,6 +469,123 @@ class StocktakeAccountingFeatureTest extends TestCase
         $this->assertEquals('credit', $entries['stock_adjustment_inventory_gain']->type);
         $this->assertEquals(12.00, (float) $entries['stock_adjustment_inventory_gain']->amount);
         $this->assertEquals(102, (int) $entries['stock_adjustment_inventory_gain']->account_id);
+    }
+
+    public function test_direct_stocktake_lookup_is_scoped_to_the_variation_and_lot()
+    {
+        Schema::create('variation_location_details', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('product_id');
+            $table->unsignedBigInteger('product_variation_id');
+            $table->unsignedBigInteger('variation_id');
+            $table->unsignedBigInteger('location_id');
+            $table->string('lot_number')->nullable();
+            $table->date('expiry_date')->nullable();
+            $table->decimal('qty_available', 22, 4)->default(0);
+            $table->timestamps();
+        });
+
+        $product = Product::create([
+            'id' => 1,
+            'business_id' => 1,
+            'name' => 'Widget',
+            'enable_stock' => 1,
+        ]);
+        $productVariation = ProductVariation::create([
+            'id' => 1,
+            'product_id' => $product->id,
+        ]);
+        foreach ([2, 3] as $variationId) {
+            Variation::create([
+                'id' => $variationId,
+                'product_id' => $product->id,
+                'product_variation_id' => $productVariation->id,
+                'name' => 'Variation '.$variationId,
+            ]);
+        }
+
+        DB::table('variation_location_details')->insert([
+            ['product_id' => 1, 'product_variation_id' => 1, 'variation_id' => 2, 'location_id' => 1, 'lot_number' => null, 'expiry_date' => null, 'qty_available' => 4],
+            ['product_id' => 1, 'product_variation_id' => 1, 'variation_id' => 2, 'location_id' => 1, 'lot_number' => 'LOT-2', 'expiry_date' => '2027-01-01', 'qty_available' => 9],
+            ['product_id' => 1, 'product_variation_id' => 1, 'variation_id' => 3, 'location_id' => 1, 'lot_number' => null, 'expiry_date' => null, 'qty_available' => 100],
+        ]);
+
+        $productUtil = app(ProductUtil::class);
+
+        $this->assertSame(4.0, $productUtil->getStockByVariation(2, 1, null, null, false));
+        $this->assertSame(9.0, $productUtil->getStockByVariation(2, 1, 'LOT-2', '2027-01-01', false));
+
+        $this->assertTrue($productUtil->updateProductQuantityForStocktake(1, 1, 2, 7, null, null));
+        $this->assertSame(7.0, $productUtil->getStockByVariation(2, 1, null, null, false));
+        $this->assertSame(100.0, $productUtil->getStockByVariation(3, 1, null, null, false));
+        $this->assertSame(9.0, $productUtil->getStockByVariation(2, 1, 'LOT-2', '2027-01-01', false));
+    }
+
+    public function test_viewing_product_stock_history_does_not_change_available_quantity()
+    {
+        Schema::create('variation_location_details', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('variation_id');
+            $table->unsignedBigInteger('location_id');
+            $table->decimal('qty_available', 22, 4)->default(0);
+            $table->timestamps();
+        });
+        DB::table('variation_location_details')->insert([
+            'variation_id' => 2,
+            'location_id' => 1,
+            'qty_available' => 4,
+        ]);
+
+        $user = User::create([
+            'business_id' => 1,
+            'username' => 'history-user',
+            'status' => 'active',
+            'allow_login' => 1,
+        ]);
+        Gate::define('product.view', fn () => true);
+        $stockDetails = [
+            'variation' => 'Widget',
+            'unit' => 'pcs',
+            'second_unit' => null,
+            'total_purchase' => 10,
+            'total_opening_stock' => 0,
+            'total_sell_return' => 0,
+            'total_purchase_transfer' => 0,
+            'total_sold' => 6,
+            'total_adjusted' => 0,
+            'total_purchase_return' => 0,
+            'total_sell_transfer' => 0,
+            'current_stock' => 4,
+        ];
+        $stockHistory = [[
+            'type_label' => 'Purchase',
+            'quantity_change' => 10,
+            'stock' => 10,
+            'date' => now(),
+            'ref_no' => 'PO-1',
+            'additional_notes' => null,
+            'contact_name' => null,
+            'supplier_business_name' => null,
+        ]];
+        $productUtil = \Mockery::mock(ProductUtil::class);
+        $productUtil->shouldReceive('barcode_types')->once()->andReturn([]);
+        $productUtil->shouldReceive('getVariationStockDetails')->once()->with(1, 2, 1)->andReturn($stockDetails);
+        $productUtil->shouldReceive('getVariationStockHistory')->once()->with(1, 2, 1)->andReturn($stockHistory);
+        $this->app->instance(ProductUtil::class, $productUtil);
+        $this->app->instance(ModuleUtil::class, \Mockery::mock(ModuleUtil::class));
+
+        $this->actingAs($user);
+        $request = \Illuminate\Http\Request::create('/products/stock-history/2', 'GET', ['location_id' => 1]);
+        $request->headers->set('X-Requested-With', 'XMLHttpRequest');
+        $session = $this->app['session']->driver();
+        $session->put('user.business_id', 1);
+        $request->setLaravelSession($session);
+        $this->app->instance('request', $request);
+
+        $response = $this->app->make(ProductController::class)->productStockHistory(2);
+        $this->assertSame(4, $response->getData()['stock_details']['current_stock']);
+
+        $this->assertSame(4.0, (float) DB::table('variation_location_details')->value('qty_available'));
     }
 
     public function test_baseline_stocktake_posts_to_opening_stock_equity_before_cutoff()
@@ -515,6 +677,7 @@ class StocktakeAccountingFeatureTest extends TestCase
         Schema::dropIfExists('model_has_permissions');
         Schema::dropIfExists('roles');
         Schema::dropIfExists('permissions');
+        Schema::dropIfExists('variation_location_details');
         Schema::dropIfExists('account_transactions');
         Schema::dropIfExists('accounts');
         Schema::dropIfExists('stock_adjustment_lines');

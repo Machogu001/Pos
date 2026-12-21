@@ -93,13 +93,16 @@ class ProductUtil extends Util
                     $query->where('location_id', $locationId);
                 }
 
-                // Apply same fixed logic for direct variation lookup
                 if ($lotNumber !== null) {
                     $query->where('lot_number', $lotNumber);
+                } else {
+                    $query->whereNull('lot_number');
                 }
 
                 if ($expiryDate !== null) {
                     $query->where('expiry_date', $expiryDate);
+                } else {
+                    $query->whereNull('expiry_date');
                 }
 
                 $totalStock = (float) $query->sum('qty_available');
