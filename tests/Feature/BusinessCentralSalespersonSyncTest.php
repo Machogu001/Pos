@@ -1181,6 +1181,82 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         ]);
     }
 
+    public function test_inventory_sync_commits_each_item_atomically_and_recovers_after_failure(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('STOCK-ATOMIC');
+        $first = $sale->sell_lines()->firstOrFail()->product;
+        $second = Product::create([
+            'business_id' => $business->id, 'unit_id' => $first->unit_id, 'name' => 'Second Item',
+            'sku' => 'SECOND', 'type' => 'single', 'tax_type' => 'exclusive', 'barcode_type' => 'C128',
+            'enable_stock' => true, 'created_by' => $business->owner_id,
+        ]);
+        $productVariation = ProductVariation::create(['product_id' => $second->id, 'name' => 'DUMMY', 'is_dummy' => true]);
+        $variation = Variation::create([
+            'product_id' => $second->id, 'product_variation_id' => $productVariation->id, 'name' => 'DUMMY',
+            'sub_sku' => 'SECOND', 'default_purchase_price' => 10, 'dpp_inc_tax' => 10,
+            'default_sell_price' => 15, 'sell_price_inc_tax' => 15,
+        ]);
+        foreach ([$first, $second] as $product) {
+            BusinessCentralMapping::create([
+                'business_id' => $business->id, 'entity_type' => 'product', 'local_id' => $product->id,
+                'bc_number' => $product->sku, 'status' => 'synced',
+            ]);
+        }
+        AdminSetting::first()->update(['business_central_inventory_url' => 'https://bc.test/odata/inventory']);
+        Http::fake(['https://bc.test/odata/inventory*' => Http::response(['value' => [
+            ['itemNumber' => 'ITM00038', 'locationCode' => 'HQ', 'remainingQuantity' => 10],
+            ['itemNumber' => 'SECOND', 'locationCode' => 'HQ', 'remainingQuantity' => 8],
+        ]])]);
+
+        $service = new class(app(ProductUtil::class), $second->id) extends BusinessCentralSyncService
+        {
+            public function __construct(ProductUtil $products, private int $failingProductId)
+            {
+                parent::__construct($products);
+            }
+
+            protected function ensureInventoryPurchaseLayer(Product $product, $variation, int $locationId, float $inventory, int $creatorId): void
+            {
+                parent::ensureInventoryPurchaseLayer($product, $variation, $locationId, $inventory, $creatorId);
+                if ($product->id === $this->failingProductId) {
+                    throw new \RuntimeException('Simulated inventory failure');
+                }
+            }
+        };
+        try {
+            $service->syncInventory();
+            $this->fail('The inventory failure must be reported.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('Simulated inventory failure', $exception->getMessage());
+        }
+        $this->assertDatabaseHas('variation_location_details', [
+            'product_id' => $first->id, 'location_id' => $sale->location_id, 'qty_available' => 10,
+        ]);
+        $this->assertDatabaseHas('transactions', [
+            'opening_stock_product_id' => $first->id, 'additional_notes' => 'Business Central inventory bridge',
+        ]);
+        $this->assertDatabaseMissing('variation_location_details', [
+            'product_id' => $second->id, 'location_id' => $sale->location_id,
+        ]);
+        $this->assertDatabaseMissing('transactions', [
+            'opening_stock_product_id' => $second->id, 'additional_notes' => 'Business Central inventory bridge',
+        ]);
+        $mapping = BusinessCentralLocationMapping::where('pos_location_id', $sale->location_id)->firstOrFail();
+        $this->assertSame('Simulated inventory failure', $mapping->last_error);
+        $this->assertNull($mapping->last_inventory_sync_at);
+
+        $this->assertSame(2, app(BusinessCentralSyncService::class)->syncInventory());
+        $this->assertDatabaseHas('variation_location_details', [
+            'variation_id' => $variation->id, 'location_id' => $sale->location_id, 'qty_available' => 8,
+        ]);
+        $this->assertDatabaseHas('transactions', [
+            'opening_stock_product_id' => $second->id, 'additional_notes' => 'Business Central inventory bridge',
+        ]);
+        $this->assertNull($mapping->fresh()->last_error);
+        $this->assertNotNull($mapping->fresh()->last_inventory_sync_at);
+    }
+
     public function test_it_imports_bc_vendors_as_pos_suppliers(): void
     {
         $business = $this->configureIntegration();

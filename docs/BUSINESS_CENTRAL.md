@@ -691,10 +691,12 @@ php artisan business-central:sync
 
 Every run after the first synchronizes **changes only**: items, customers, vendors, and purchase invoices are fetched with a `lastModifiedDateTime` filter based on the last successful sync (with a 30-minute overlap for clock differences), so unchanged records are neither downloaded nor reprocessed. Salespeople, inventory, and pending sales are always processed in full because they are small or require complete state. While automatic sync is enabled, a daily full run at the configured EAT time reconciles anything a delta pass cannot see, such as records deleted in BC, and a full item pass also runs automatically after branch mappings change.
 
-Inventory reconciliation retries database deadlocks up to three times. When
-there are multiple locations, a failure is recorded for the affected location
-and other locations are still attempted. Scheduled sync is polling, not an
-immediate BC stock-change notification.
+Inventory reconciliation updates each item's stock and purchase layer together
+in a short transaction, retrying database deadlocks up to three times. If an
+item fails, earlier items remain updated, the location records the error, and
+the next run reconciles it again. With multiple locations, other locations are
+still attempted. Scheduled sync is polling, not an immediate BC stock-change
+notification.
 
 The command synchronizes:
 

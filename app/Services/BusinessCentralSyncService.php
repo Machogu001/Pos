@@ -2394,43 +2394,44 @@ class BusinessCentralSyncService
                         + (float) ($row['remainingQuantity'] ?? $row['inventory'] ?? 0);
                 }
 
-                $locationCount = DB::transaction(function () use ($inventoryByItem, $businessId, $creatorId, $locationMapping) {
-                    $locationCount = 0;
-                    $reserved = DB::table('transaction_sell_lines as lines')
-                        ->join('transactions as sales', 'sales.id', '=', 'lines.transaction_id')
-                        ->where('sales.business_id', $businessId)
-                        ->where('sales.location_id', $locationMapping->pos_location_id)
-                        ->where('sales.type', 'sell')->where('sales.status', 'final')->where('sales.is_suspend', 1)
-                        ->where(function ($query) {
-                            $query->whereNull('lines.parent_sell_line_id')->orWhere('lines.children_type', 'combo');
-                        })
-                        ->whereNotExists(function ($query) {
-                            $query->selectRaw('1')->from('business_central_mappings as mappings')
-                                ->whereColumn('mappings.business_id', 'sales.business_id')
-                                ->whereColumn('mappings.local_id', 'sales.id')
-                                ->where('mappings.entity_type', 'sale')->where('mappings.status', 'synced');
-                        })
-                        ->groupBy('lines.variation_id')
-                        ->selectRaw('lines.variation_id, SUM(lines.quantity + COALESCE(lines.bonus_quantity, 0)) as reserved')
-                        ->pluck('reserved', 'lines.variation_id');
-                    $mappedProductIds = BusinessCentralMapping::where('business_id', $businessId)
-                        ->where('entity_type', 'product')
-                        ->where('status', 'synced')
-                        ->pluck('local_id');
-                    $products = Product::where('business_id', $businessId)
-                        ->whereIn('id', $mappedProductIds)
-                        ->with('variations')
-                        ->get();
+                $locationCount = 0;
+                $reserved = DB::table('transaction_sell_lines as lines')
+                    ->join('transactions as sales', 'sales.id', '=', 'lines.transaction_id')
+                    ->where('sales.business_id', $businessId)
+                    ->where('sales.location_id', $locationMapping->pos_location_id)
+                    ->where('sales.type', 'sell')->where('sales.status', 'final')->where('sales.is_suspend', 1)
+                    ->where(function ($query) {
+                        $query->whereNull('lines.parent_sell_line_id')->orWhere('lines.children_type', 'combo');
+                    })
+                    ->whereNotExists(function ($query) {
+                        $query->selectRaw('1')->from('business_central_mappings as mappings')
+                            ->whereColumn('mappings.business_id', 'sales.business_id')
+                            ->whereColumn('mappings.local_id', 'sales.id')
+                            ->where('mappings.entity_type', 'sale')->where('mappings.status', 'synced');
+                    })
+                    ->groupBy('lines.variation_id')
+                    ->selectRaw('lines.variation_id, SUM(lines.quantity + COALESCE(lines.bonus_quantity, 0)) as reserved')
+                    ->pluck('reserved', 'lines.variation_id');
+                $mappedProductIds = BusinessCentralMapping::where('business_id', $businessId)
+                    ->where('entity_type', 'product')
+                    ->where('status', 'synced')
+                    ->pluck('local_id');
+                $products = Product::where('business_id', $businessId)
+                    ->whereIn('id', $mappedProductIds)
+                    ->with('variations')
+                    ->orderBy('id')
+                    ->get();
 
-                    foreach ($products as $product) {
-                        $variation = $product->variations->first();
-                        if (! $variation) {
-                            continue;
-                        }
-                        $hasInventoryRow = array_key_exists($product->sku, $inventoryByItem);
-                        $inventory = (float) ($inventoryByItem[$product->sku] ?? 0)
-                            - (float) ($reserved[$variation->id] ?? 0);
+                foreach ($products as $product) {
+                    $variation = $product->variations->first();
+                    if (! $variation) {
+                        continue;
+                    }
+                    $hasInventoryRow = array_key_exists($product->sku, $inventoryByItem);
+                    $inventory = (float) ($inventoryByItem[$product->sku] ?? 0)
+                        - (float) ($reserved[$variation->id] ?? 0);
 
+                    DB::transaction(function () use ($product, $variation, $locationMapping, $inventory, $creatorId) {
                         VariationLocationDetails::updateOrCreate(
                             [
                                 'product_id' => $product->id,
@@ -2447,13 +2448,11 @@ class BusinessCentralSyncService
                             $inventory,
                             $creatorId
                         );
-                        if ($hasInventoryRow) {
-                            $locationCount++;
-                        }
+                    }, 3);
+                    if ($hasInventoryRow) {
+                        $locationCount++;
                     }
-
-                    return $locationCount;
-                }, 3);
+                }
                 $count += $locationCount;
                 $locationMapping->update([
                     'last_inventory_sync_at' => now(),
