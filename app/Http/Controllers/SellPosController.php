@@ -1833,6 +1833,13 @@ class SellPosController extends Controller
             ->where('status', 'synced')->exists()) {
             return back()->with('status', ['success' => 0, 'msg' => __('lang_v1.pos_suspended_already_in_bc')]);
         }
+        if (! $this->businessUtil->is_admin(auth()->user())
+            && $transaction->businessCentralSaleMapping()->where('status', 'synced')->exists()) {
+            return back()->with('status', [
+                'success' => 0,
+                'msg' => __('lang_v1.bc_posted_sale_cashier_locked'),
+            ]);
+        }
 
         if (!($can_manage_suspended || auth()->user()->can('superadmin') || auth()->user()->can('sell.update')
             || auth()->user()->can('edit_pos_payment')
@@ -2213,6 +2220,10 @@ class SellPosController extends Controller
         if ($original->is_suspend && $original->businessCentralSaleMapping()
             ->where('status', 'synced')->exists()) {
             return ['success' => 0, 'msg' => __('lang_v1.pos_suspended_already_in_bc')];
+        }
+        if (! $this->businessUtil->is_admin(auth()->user())
+            && $original->businessCentralSaleMapping()->where('status', 'synced')->exists()) {
+            return ['success' => 0, 'msg' => __('lang_v1.bc_posted_sale_cashier_locked')];
         }
         if (!$can_manage_suspended && !auth()->user()->can('sell.update') && !auth()->user()->can('direct_sell.access') &&
             !auth()->user()->can('so.update') && !auth()->user()->can('edit_pos_payment')) {
@@ -3086,6 +3097,13 @@ class SellPosController extends Controller
             $business_id = request()->session()->get('user.business_id');
             $sale = Transaction::where('business_id', $business_id)->findOrFail($id);
             $approvalToken = null;
+            if (! $this->businessUtil->is_admin(auth()->user())
+                && $sale->businessCentralSaleMapping()->where('status', 'synced')->exists()) {
+                return response()->json([
+                    'success' => false,
+                    'msg' => __('lang_v1.bc_posted_sale_cashier_locked'),
+                ], 409);
+            }
             if ($sale->is_suspend) {
                 abort_unless(auth()->user()->canAccessSuspendedSale($sale), 403);
                 if ($sale->businessCentralSaleMapping()->where('status', 'synced')->exists()) {

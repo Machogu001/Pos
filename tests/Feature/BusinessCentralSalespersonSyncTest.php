@@ -601,6 +601,54 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertContains('transactions.business_id', $query->columns);
     }
 
+    public function test_cashier_cannot_edit_or_delete_a_sale_posted_to_business_central(): void
+    {
+        $business = $this->configureIntegration();
+        $sale = ($this->createSaleFixture($business))('BC-POSTED-CASHIER-LOCK');
+        $cashier = User::factory()->create(['business_id' => $business->id, 'status' => 'active']);
+        $sale->update(['is_direct_sale' => 0, 'created_by' => $cashier->id]);
+        BusinessCentralMapping::updateOrCreate([
+            'business_id' => $business->id, 'entity_type' => 'sale', 'local_id' => $sale->id,
+        ], ['status' => 'synced', 'bc_id' => 'posted-cashier-sale', 'bc_number' => 'BC-POSTED-1']);
+        foreach (['sell.view', 'sell.create', 'sell.update', 'sell.delete', 'location.'.$sale->location_id] as $permission) {
+            $cashier->givePermissionTo(\Spatie\Permission\Models\Permission::findOrCreate($permission));
+        }
+
+        $util = \Mockery::mock(\App\Utils\TransactionUtil::class)->makePartial();
+        $util->shouldReceive('isModuleEnabled')->andReturn(false);
+        $util->shouldReceive('getListSells')->andReturnUsing(function ($businessId) {
+            return Transaction::leftJoin('contacts', 'transactions.contact_id', '=', 'contacts.id')
+                ->where('transactions.business_id', $businessId)->where('transactions.type', 'sell')
+                ->select('transactions.id', 'transactions.invoice_no', 'transactions.invoice_no as invoice_no_text',
+                    'transactions.transaction_date', 'transactions.final_total', 'transactions.type',
+                    'contacts.name', 'transactions.created_by', 'transactions.is_direct_sale');
+        });
+        $this->app->instance(\App\Utils\TransactionUtil::class, $util);
+        $module = \Mockery::mock(\App\Utils\ModuleUtil::class)->makePartial();
+        $module->shouldReceive('isModuleInstalled')->andReturn(false);
+        $module->shouldReceive('isModuleEnabled')->andReturn(false);
+        $this->app->instance(\App\Utils\ModuleUtil::class, $module);
+
+        \Illuminate\Support\Facades\Route::middleware('web')->get('/test-bc-posted-sales', [\App\Http\Controllers\SellController::class, 'index']);
+        \Illuminate\Support\Facades\Route::middleware('web')->put('/test-bc-posted-sale/{id}', [\App\Http\Controllers\SellPosController::class, 'update']);
+        \Illuminate\Support\Facades\Route::middleware('web')->delete('/test-bc-posted-sale/{id}', [\App\Http\Controllers\SellPosController::class, 'destroy']);
+        $session = ['user.business_id' => $business->id, 'user.id' => $cashier->id];
+        $headers = ['X-Requested-With' => 'XMLHttpRequest'];
+
+        $response = $this->actingAs($cashier)->withSession($session)
+            ->get('http://localhost/test-bc-posted-sales', $headers)->assertOk();
+        $actions = collect($response->json('data'))->firstWhere('invoice_no_text', 'BC-POSTED-CASHIER-LOCK')['action'];
+        $this->assertStringNotContainsString('fa-edit', $actions);
+        $this->assertStringNotContainsString('delete-sale', $actions);
+        $this->actingAs($cashier)->withSession($session)
+            ->putJson('http://localhost/test-bc-posted-sale/'.$sale->id, [])
+            ->assertOk()->assertJson(['success' => 0, 'msg' => __('lang_v1.bc_posted_sale_cashier_locked')]);
+        $this->actingAs($cashier)->withSession($session)
+            ->deleteJson('http://localhost/test-bc-posted-sale/'.$sale->id, [], $headers)
+            ->assertStatus(409)->assertJson(['success' => false, 'msg' => __('lang_v1.bc_posted_sale_cashier_locked')]);
+        $this->assertDatabaseHas('transactions', ['id' => $sale->id]);
+    }
+
     public function test_all_sales_permission_and_admin_can_see_other_users_pos_and_direct_sales(): void
     {
         $business = $this->configureIntegration();

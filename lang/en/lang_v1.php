@@ -110,6 +110,7 @@ return [
     'pos_supervisor_required' => 'Supervisor approval is required to remove this sale line.',
     'pos_supervisor_unavailable' => 'Supervisor approval is unavailable. Please try again.',
     'pos_suspended_already_in_bc' => 'This suspended sale was already posted to Business Central. Ask an administrator to reconcile it before changing or deleting it.',
+    'bc_posted_sale_cashier_locked' => 'This sale is already posted to Business Central and cannot be edited or deleted by a cashier. Ask an administrator to reconcile it.',
     'go_back' => 'Go Back',
     'disable_pay_checkout' => 'Disable Multiple Pay',
     'disable_draft' => 'Disable Draft',

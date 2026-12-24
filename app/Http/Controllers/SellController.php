@@ -400,16 +400,18 @@ class SellController extends Controller
                             $html .= '<li><a href="#" data-href="'.action([\App\Http\Controllers\SellController::class, 'show'], [$row->id]).'" class="btn-modal" data-container=".view_modal"><i class="fas fa-eye" aria-hidden="true"></i> '.__('messages.view').'</a></li>';
                         }
                         if (! $only_shipments) {
+                            $bc_posted = ! empty($row->business_central_invoice_available);
+                            $can_change_bc_sale = ! $bc_posted || $is_admin;
                             if ($row->is_direct_sale == 0) {
-                                if (auth()->user()->can('sell.update')) {
+                                if ($can_change_bc_sale && auth()->user()->can('sell.update')) {
                                     $html .= '<li><a target="_blank" href="'.action([\App\Http\Controllers\SellPosController::class, 'edit'], [$row->id]).'"><i class="fas fa-edit"></i> '.__('messages.edit').'</a></li>';
                                 }
                             } elseif ($row->type == 'sales_order') {
-                                if (auth()->user()->can('so.update')) {
+                                if ($can_change_bc_sale && auth()->user()->can('so.update')) {
                                     $html .= '<li><a target="_blank" href="'.action([\App\Http\Controllers\SellController::class, 'edit'], [$row->id]).'"><i class="fas fa-edit"></i> '.__('messages.edit').'</a></li>';
                                 }
                             } else {
-                                if (auth()->user()->can('direct_sell.update')) {
+                                if ($can_change_bc_sale && auth()->user()->can('direct_sell.update')) {
                                     $html .= '<li><a target="_blank" href="'.action([\App\Http\Controllers\SellController::class, 'edit'], [$row->id]).'"><i class="fas fa-edit"></i> '.__('messages.edit').'</a></li>';
                                 }
                             }
@@ -419,15 +421,15 @@ class SellController extends Controller
                                 : '';
                             $delete_link = '<li><a href="'.action([\App\Http\Controllers\SellPosController::class, 'destroy'], [$row->id]).'" class="delete-sale'.$suspended_attributes.'"><i class="fas fa-trash"></i> '.__('messages.delete').'</a></li>';
                             if ($row->is_direct_sale == 0) {
-                                if (auth()->user()->can('sell.delete')) {
+                                if ($can_change_bc_sale && auth()->user()->can('sell.delete')) {
                                     $html .= $delete_link;
                                 }
                             } elseif ($row->type == 'sales_order') {
-                                if (auth()->user()->can('so.delete')) {
+                                if ($can_change_bc_sale && auth()->user()->can('so.delete')) {
                                     $html .= $delete_link;
                                 }
                             } else {
-                                if (auth()->user()->can('direct_sell.delete')) {
+                                if ($can_change_bc_sale && auth()->user()->can('direct_sell.delete')) {
                                     $html .= $delete_link;
                                 }
                             }
@@ -1041,6 +1043,13 @@ class SellController extends Controller
 
         if ($transaction->type == 'sales_order' && ! auth()->user()->can('so.update')) {
             abort(403, 'Unauthorized action.');
+        }
+        if (! $this->businessUtil->is_admin(auth()->user())
+            && $transaction->businessCentralSaleMapping()->where('status', 'synced')->exists()) {
+            return back()->with('status', [
+                'success' => 0,
+                'msg' => __('lang_v1.bc_posted_sale_cashier_locked'),
+            ]);
         }
 
         $location_id = $transaction->location_id;
