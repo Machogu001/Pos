@@ -13,6 +13,7 @@
         var leaveApproved = false;
         var leaveConfirmationOpen = false;
         var verifiedCustomer = null;
+        var restoredNotice = null;
         var fields = [
             'location_id', 'bc_routing_location_code', 'price_group', 'hidden_price_group',
             'pay_term_number', 'pay_term_type', 'commission_agent', 'invoice_layout_id',
@@ -147,6 +148,10 @@
             if (restoring) return;
             pending = false;
             unlockForm();
+            if (restoredNotice && window.toastr && typeof toastr.clear === 'function') {
+                toastr.clear(restoredNotice);
+            }
+            restoredNotice = null;
             try {
                 sessionStorage.removeItem(key);
             } catch (error) {
@@ -325,7 +330,7 @@
             if (typeof pos_total_row === 'function') pos_total_row();
             pending = snapshot.pending === true;
             if (pending) showPending(false);
-            else toastr.info(config.data('restored'));
+            else restoredNotice = toastr.info(config.data('restored'));
         }
 
         window.posSaleRecovery = {

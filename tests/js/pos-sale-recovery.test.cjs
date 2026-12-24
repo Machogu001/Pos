@@ -8,6 +8,7 @@ const markup = `
 <form id="add_pos_sell_form">
 <div id="pos_sale_recovery" data-key="recovery-test" data-error="Recovery failed"
  data-conflict="The saved sale changed" data-discard="Discard"
+ data-restored="Your unfinished items were restored."
  data-discard-confirm="Discard this copy?"
  data-pending="Check the sales list" data-review="Review" data-review-url="/sells"
  data-resume="Not saved" data-clear="Saved" data-resume-confirm="Confirm" data-clear-confirm="Clear"></div>
@@ -32,7 +33,16 @@ async function load(page) {
     await page.goto('http://localhost/pos-recovery-test');
     await page.addScriptTag({ path: path.join(publicJs, 'vendor.js') });
     await page.evaluate(() => {
-        window.toastr = { error: message => { window.recoveryError = message; }, info: () => {} };
+        window.restoredNotices = [];
+        window.toastr = {
+            error: message => { window.recoveryError = message; },
+            info: message => {
+                const notice = { message: message };
+                window.restoredNotices.push(notice);
+                return notice;
+            },
+            clear: notice => { notice.cleared = true; }
+        };
         window.pos_total_row = () => {};
         window.posSupervisorRememberQuantity = () => {};
         window.confirm = () => true;
@@ -110,6 +120,23 @@ test('a missing customer leaves the browser copy intact and blocks checkout', as
         assert.equal(await page.evaluate(() => posSaleRecovery.isPending()), true);
         assert.ok(await page.evaluate(() => sessionStorage.getItem('recovery-test')));
         assert.equal(await page.$$('#pos_table tr.product_row').then(rows => rows.length), 0);
+    } finally {
+        await browser.close();
+    }
+});
+
+test('clearing a restored sale also clears its visible recovery notice', async () => {
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+        const page = await setup(browser);
+        await page.evaluate(html => {
+            $('#pos_table tbody').append(html);
+            $('#customer_id').val('2').trigger('change');
+        }, row);
+        await load(page);
+        assert.equal(await page.evaluate(() => window.restoredNotices.length), 1);
+        await page.evaluate(() => posSaleRecovery.clear());
+        assert.equal(await page.evaluate(() => window.restoredNotices[0].cleared), true);
     } finally {
         await browser.close();
     }
