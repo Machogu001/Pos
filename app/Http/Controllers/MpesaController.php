@@ -306,7 +306,7 @@ class MpesaController extends Controller
                 ->first();
         }
 
-        if (! $payment && ! $posCredentials && ! empty($requestedAccountRef)) {
+        if (! $payment && ! $posCredentials && $paymentType !== MpesaPayment::TYPE_SELL && ! empty($requestedAccountRef)) {
             $payment = MpesaPayment::where('account_reference', $requestedAccountRef)
                 ->where(function ($query) use ($paymentType) {
                     $query->whereNull('payment_type')
@@ -319,7 +319,7 @@ class MpesaController extends Controller
                 ->first();
         }
 
-        if (! $payment && ! $posCredentials) {
+        if (! $payment && ! $posCredentials && $paymentType !== MpesaPayment::TYPE_SELL) {
             $payment = MpesaPayment::where('phone_number', $phone)
                 ->whereIn('transaction_status', ['pending', 'failed'])
                 ->where(function ($query) use ($paymentType) {

@@ -868,6 +868,7 @@ class TransactionUtil extends Util
                                       ->orWhere('mpesa_receipt_number', $lookupVal);
                                 })->where('transaction_status', 'paid')
                                   ->whereNull('consumed_by_transaction_id')
+                                  ->lockForUpdate()
                                   ->first();
                             }
 
@@ -883,9 +884,21 @@ class TransactionUtil extends Util
                                 if (! empty($mpesaQuery->mpesa_receipt_number)) {
                                     $payment_data['transaction_no'] = $mpesaQuery->mpesa_receipt_number;
                                 }
+                            } elseif (! empty($lookupVal)) {
+                                $existing = \App\MpesaPayment::where(function ($q) use ($lookupVal) {
+                                    $q->where('checkout_request_id', $lookupVal)
+                                      ->orWhere('mpesa_receipt_number', $lookupVal);
+                                })->first();
+                                $transactionId = is_object($transaction) ? $transaction->id : $transaction;
+                                if (! $existing || (int) $existing->consumed_by_transaction_id !== (int) $transactionId) {
+                                    throw \Illuminate\Validation\ValidationException::withMessages([
+                                        'payment' => __('payment.mpesa_already_used'),
+                                    ]);
+                                }
                             }
                         } catch (\Exception $e) {
                             \Log::error('Error auto-consuming mpesa payment during payment line creation: ' . $e->getMessage());
+                            throw $e;
                         }
                     }
 

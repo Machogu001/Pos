@@ -266,9 +266,43 @@ class PosMpesaSettingsTest extends TestCase
         $this->actingAs($user)->withSession(['user.business_id' => $business->id, 'user.id' => $user->id])
             ->postJson('http://localhost/test-stk-name-retry', [
                 'payment_type' => 'sell', 'phone' => '0712345678', 'amount' => 15, 'location_id' => $first,
-            ])->assertOk()->assertJson(['payment_id' => $payment->id]);
-        $this->assertNull($payment->fresh()->payer_name);
-        $this->assertSame('pending', $payment->fresh()->transaction_status);
+            ])->assertOk();
+        $retry = MpesaPayment::where('checkout_request_id', 'retry-checkout')->firstOrFail();
+        $this->assertNotSame($payment->id, $retry->id);
+        $this->assertSame('Old Name', $payment->fresh()->payer_name);
+        $this->assertSame('failed', $payment->fresh()->transaction_status);
+        $this->assertNull($retry->payer_name);
+        $this->assertSame('pending', $retry->transaction_status);
+    }
+
+    public function test_concurrent_pos_cashiers_with_the_same_phone_get_distinct_stk_payments(): void
+    {
+        [$business, $user, $first] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        config([
+            'mpesa.consumer_key' => 'key', 'mpesa.consumer_secret' => 'secret', 'mpesa.shortcode' => '999999',
+            'mpesa.passkey' => 'passkey', 'mpesa.callback' => 'https://pos.test/mpesa/callback',
+            'mpesa.shortcode_type' => 'paybill',
+        ]);
+        Http::fake([
+            'https://api.safaricom.co.ke/oauth/*' => Http::response(['access_token' => 'token']),
+            'https://api.safaricom.co.ke/mpesa/stkpush/v1/processrequest' => Http::sequence()
+                ->push(['ResponseCode' => '0', 'MerchantRequestID' => 'merchant-a', 'CheckoutRequestID' => 'checkout-a'])
+                ->push(['ResponseCode' => '0', 'MerchantRequestID' => 'merchant-b', 'CheckoutRequestID' => 'checkout-b']),
+        ]);
+        Route::middleware('web')->post('/test-concurrent-stk', [MpesaController::class, 'initiatePayment']);
+        $session = ['user.business_id' => $business->id, 'user.id' => $user->id];
+        $input = ['payment_type' => 'sell', 'phone' => '0712345678', 'amount' => 15, 'location_id' => $first];
+
+        $firstResponse = $this->actingAs($user)->withSession($session)
+            ->postJson('http://localhost/test-concurrent-stk', $input)->assertOk();
+        $secondResponse = $this->actingAs($user)->withSession($session)
+            ->postJson('http://localhost/test-concurrent-stk', $input)->assertOk();
+
+        $this->assertNotSame($firstResponse->json('payment_id'), $secondResponse->json('payment_id'));
+        $this->assertNotSame($firstResponse->json('checkout_request_id'), $secondResponse->json('checkout_request_id'));
+        $this->assertSame(2, MpesaPayment::where('phone_number', '254712345678')
+            ->where('payment_type', 'sell')->count());
     }
 
     public function test_cashier_only_finds_unused_direct_receipts_for_an_authorized_branch(): void
