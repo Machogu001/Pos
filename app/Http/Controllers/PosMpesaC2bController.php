@@ -131,10 +131,13 @@ class PosMpesaC2bController extends Controller
     public function receipts(Request $request)
     {
         abort_unless($request->user()->can('sell.create') || $request->user()->can('direct_sell.access'), 403);
-        $data = $request->validate(['location_id' => 'required|integer', 'search' => 'nullable|string|max:100']);
+        $data = $request->validate([
+            'location_id' => 'required|integer',
+            'amount' => 'required|numeric|min:0.01|max:99999999.99',
+        ]);
         $location = BusinessLocation::findOrFail($data['location_id']);
         $this->authorizeLocation($request, $location);
-        $search = trim($data['search'] ?? '');
+        $amount = number_format((float) $data['amount'], 2, '.', '');
         $receipts = MpesaPayment::where('business_id', $location->business_id)
             ->where(function ($query) use ($location) {
                 $query->where('pos_location_id', $location->id);
@@ -146,13 +149,8 @@ class PosMpesaC2bController extends Controller
             })
             ->where('payment_type', MpesaPayment::TYPE_SELL)->where('transaction_status', 'paid')
             ->whereNotNull('c2b_receipt_id')->whereNull('consumed_by_transaction_id')
-            ->when($search !== '', function ($query) use ($search) {
-                $query->where(function ($query) use ($search) {
-                    $query->where('mpesa_receipt_number', 'like', '%'.$search.'%')
-                        ->orWhere('phone_number', 'like', '%'.$search.'%')
-                        ->orWhere('payer_name', 'like', '%'.$search.'%');
-                });
-            })->orderByDesc('paid_at')->limit(25)
+            ->where('amount', $amount)
+            ->orderByDesc('paid_at')->limit(25)
             ->get(['id', 'mpesa_receipt_number', 'amount', 'phone_number', 'payer_name', 'paid_at']);
         return response()->json(['receipts' => $receipts]);
     }

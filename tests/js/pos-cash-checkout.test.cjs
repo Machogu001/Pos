@@ -946,7 +946,7 @@ test('fractional balance and change remain accurate with zero-decimal display se
     }
 });
 
-test('a partial confirmed M-Pesa receipt opens a blank cash row and calculates change', async () => {
+test('an exact confirmed M-Pesa receipt completes payment without an extra row', async () => {
     const browser = await puppeteer.launch({ headless: true });
     try {
         const page = await setup(browser);
@@ -968,9 +968,12 @@ test('a partial confirmed M-Pesa receipt opens a blank cash row and calculates c
                 row.querySelector('.payment-amount').readOnly = false;
             };
             window.toastr.info = () => {};
-            window.fetch = async () => ({ ok: true, json: async () => ({
-                receipts: [{ id: 1, amount: '10', mpesa_receipt_number: 'RECEIPT1', phone_number: '254700000000' }],
-            }) });
+            window.fetch = async url => {
+                window.receiptRequestUrl = url;
+                return { ok: true, json: async () => ({
+                    receipts: [{ id: 1, amount: '25', mpesa_receipt_number: 'RECEIPT1', phone_number: '254700000000' }],
+                }) };
+            };
         });
         await page.addScriptTag({ path: path.join(publicJs, 'pos-mpesa-receipts.js') });
         await page.evaluate(() => document.dispatchEvent(new Event('DOMContentLoaded')));
@@ -979,14 +982,14 @@ test('a partial confirmed M-Pesa receipt opens a blank cash row and calculates c
         await page.click('.find-mpesa-receipt');
         await page.waitForSelector('.mpesa-receipt-results button');
         await page.click('.mpesa-receipt-results button');
-        assert.equal(await page.$eval('[name="payment[0][amount]"]', input => input.value), '10');
-        assert.equal(await page.$eval('[name="payment[1][amount]"]', input => input.value), '');
-        await page.type('[name="payment[1][amount]"]', '20');
-        assert.equal(await page.$eval('#change_return', input => Number(input.value)), 5);
+        assert.equal(await page.$eval('[name="payment[0][amount]"]', input => input.value), '25');
+        assert.equal(await page.$$eval('.payment_row', rows => rows.length), 1);
+        assert.equal(await page.evaluate(() => new URL(window.receiptRequestUrl).searchParams.get('amount')), '25');
+        assert.equal(await page.$eval('#change_return', input => Number(input.value)), 0);
         await page.click('#pos-save');
         const data = new URLSearchParams(await page.evaluate(() => posts[0]));
-        assert.equal(data.get('payment[1][amount]'), '20');
-        assert.equal(data.get('change_return'), '5');
+        assert.equal(data.get('payment[1][amount]'), null);
+        assert.equal(data.get('change_return'), '0');
     } finally {
         await browser.close();
     }

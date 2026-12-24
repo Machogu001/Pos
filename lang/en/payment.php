@@ -48,7 +48,7 @@ return [
     'c2b_amount_mismatch' => 'The payment amount must match the full confirmed M-Pesa receipt amount.',
     'c2b_balance_required' => 'Complete the remaining balance with multipay. Payments less cash change and approved excess retained in BC must equal the sale total.',
     'c2b_find_receipt' => 'Find received payment',
-    'c2b_search_placeholder' => 'Receipt, phone or payer name',
+    'c2b_search_placeholder' => 'Amount paid',
     'c2b_multipay' => 'Multipay / split payment',
     'c2b_lookup_failed' => 'Unable to load received M-Pesa payments.',
     'c2b_partial' => 'This receipt covers part of the sale. Multipay is enabled; pay the remaining balance.',

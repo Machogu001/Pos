@@ -281,24 +281,27 @@ class PosMpesaSettingsTest extends TestCase
         $this->actingAs($user);
         foreach ([
             ['id' => 'AVAILABLE1', 'location' => $first, 'type' => 'sell', 'used' => null],
+            ['id' => 'AMOUNTDIFF', 'location' => $first, 'type' => 'sell', 'used' => null, 'amount' => 20],
             ['id' => 'USED000001', 'location' => $first, 'type' => 'sell', 'used' => 999],
             ['id' => 'SUB0000001', 'location' => $first, 'type' => 'subscription', 'used' => null],
             ['id' => 'OTHER00001', 'location' => $second, 'type' => 'sell', 'used' => null],
         ] as $item) {
             MpesaPayment::create([
                 'business_id' => $business->id, 'pos_location_id' => $item['location'],
-                'phone_number' => '254712345678', 'amount' => 15,
+                'phone_number' => '254712345678', 'amount' => $item['amount'] ?? 15,
                 'account_reference' => $item['id'], 'c2b_receipt_id' => $item['id'],
                 'mpesa_receipt_number' => $item['id'], 'payment_type' => $item['type'],
                 'transaction_status' => 'paid', 'consumed_by_transaction_id' => $item['used'],
             ]);
         }
-        $this->getJson('http://localhost/test-c2b-receipts?location_id='.$first)
+        $this->getJson('http://localhost/test-c2b-receipts?location_id='.$first.'&amount=15')
             ->assertOk()->assertJsonCount(1, 'receipts')->assertJsonPath('receipts.0.mpesa_receipt_number', 'AVAILABLE1');
-        $this->getJson('http://localhost/test-c2b-receipts?location_id='.$second)->assertForbidden();
-        $this->getJson('http://localhost/test-c2b-receipts?location_id='.$foreign)->assertForbidden();
-        $this->getJson('http://localhost/test-c2b-receipts?location_id='.$first.'&search=notfound')
-            ->assertOk()->assertJsonCount(0, 'receipts');
+        $this->getJson('http://localhost/test-c2b-receipts?location_id='.$first.'&amount=20')
+            ->assertOk()->assertJsonCount(1, 'receipts')->assertJsonPath('receipts.0.mpesa_receipt_number', 'AMOUNTDIFF');
+        $this->getJson('http://localhost/test-c2b-receipts?location_id='.$second.'&amount=15')->assertForbidden();
+        $this->getJson('http://localhost/test-c2b-receipts?location_id='.$foreign.'&amount=15')->assertForbidden();
+        $this->getJson('http://localhost/test-c2b-receipts?location_id='.$first)
+            ->assertUnprocessable()->assertJsonValidationErrors('amount');
     }
 
     public function test_c2b_registration_uses_saved_branch_number_and_authenticated_callback_urls(): void

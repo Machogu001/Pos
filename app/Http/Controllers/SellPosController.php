@@ -1207,10 +1207,16 @@ class SellPosController extends Controller
                                     ->first();
                             }
 
-                            if ($mpesaPayment && $mpesaPayment->pos_location_id
-                                && ($mpesaPayment->business_id != $transaction->business_id || $mpesaPayment->pos_location_id != $transaction->location_id)) {
+                            if ($mpesaPayment && ($mpesaPayment->business_id != $transaction->business_id
+                                || ($mpesaPayment->pos_location_id && $mpesaPayment->pos_location_id != $transaction->location_id))) {
                                 DB::rollBack();
                                 $output = ['success' => 0, 'msg' => __('payment.pos_mpesa_wrong_branch')];
+                                return ! $is_direct_sale ? $output : redirect()->back()->with('status', $output);
+                            }
+                            if ($mpesaPayment && round((float) $mpesaPayment->amount, 2)
+                                !== round((float) $this->transactionUtil->num_uf($pl['amount'] ?? 0), 2)) {
+                                DB::rollBack();
+                                $output = ['success' => 0, 'msg' => __('payment.c2b_amount_mismatch')];
                                 return ! $is_direct_sale ? $output : redirect()->back()->with('status', $output);
                             }
                             $serverConfirmed = false;
@@ -2693,10 +2699,16 @@ class SellPosController extends Controller
                                         ->first();
                                 }
 
-                                if ($mpesaPayment && $mpesaPayment->pos_location_id
-                                    && ($mpesaPayment->business_id != $transaction->business_id || $mpesaPayment->pos_location_id != $transaction->location_id)) {
+                                if ($mpesaPayment && ($mpesaPayment->business_id != $transaction->business_id
+                                    || ($mpesaPayment->pos_location_id && $mpesaPayment->pos_location_id != $transaction->location_id))) {
                                     DB::rollBack();
                                     $output = ['success' => 0, 'msg' => __('payment.pos_mpesa_wrong_branch')];
+                                    return ! $is_direct_sale ? $output : redirect()->back()->with('status', $output);
+                                }
+                                if ($mpesaPayment && round((float) $mpesaPayment->amount, 2)
+                                    !== round((float) $this->transactionUtil->num_uf($pl['amount'] ?? 0), 2)) {
+                                    DB::rollBack();
+                                    $output = ['success' => 0, 'msg' => __('payment.c2b_amount_mismatch')];
                                     return ! $is_direct_sale ? $output : redirect()->back()->with('status', $output);
                                 }
                                 $serverConfirmed = false;

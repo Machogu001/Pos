@@ -5,7 +5,7 @@ const puppeteer = require('puppeteer');
 
 const root = path.resolve(__dirname, '../..');
 
-test('received receipts preserve amounts, enable multipay for a shortage, and calculate cash change', async () => {
+test('received receipts are requested by the exact payment amount and preserve their amount', async () => {
     const browser = await puppeteer.launch({ headless: true });
     try {
         const page = await browser.newPage();
@@ -38,13 +38,17 @@ test('received receipts preserve amounts, enable multipay for a shortage, and ca
             };
             window.toastr = { error: message => { window.lastError = message; }, info: message => { window.lastInfo = message; } };
             window.receiptAmount = 25;
-            window.fetch = async () => ({
-                ok: true,
-                json: async () => ({ receipts: [{
-                    id: 1, amount: String(window.receiptAmount), mpesa_receipt_number: 'TESTRECEIPT1',
-                    payer_name: '<img src=x onerror="window.injected=true">', phone_number: '254712345678',
-                }] }),
-            });
+            window.receiptRequestUrl = '';
+            window.fetch = async url => {
+                window.receiptRequestUrl = url;
+                return {
+                    ok: true,
+                    json: async () => ({ receipts: [{
+                        id: 1, amount: String(window.receiptAmount), mpesa_receipt_number: 'TESTRECEIPT1',
+                        payer_name: '<img src=x onerror="window.injected=true">', phone_number: '254712345678',
+                    }] }),
+                };
+            };
             $('#add-payment-row').on('click', () => {
                 const wrapper = document.createElement('div');
                 wrapper.className = 'col-md-12';
@@ -59,6 +63,7 @@ test('received receipts preserve amounts, enable multipay for a shortage, and ca
             await page.evaluate(amount => {
                 window.receiptAmount = amount;
                 document.getElementById('payment_rows_div').innerHTML = rowHtml;
+                document.querySelector('.payment-amount').value = amount;
                 document.getElementById('mpesa_multipay').checked = false;
             }, amount);
             await page.click('.find-mpesa-receipt');
@@ -72,15 +77,25 @@ test('received receipts preserve amounts, enable multipay for a shortage, and ca
                 change: Number(document.getElementById('change_return').value),
                 rows: document.querySelectorAll('.payment_row').length,
                 injected: !!window.injected,
+                requestedAmount: new URL(window.receiptRequestUrl, window.location.origin).searchParams.get('amount'),
             }));
             assert.equal(state.amount, amount);
             assert.equal(state.locked, true);
             assert.equal(state.id, '1');
             assert.equal(state.injected, false);
-            assert.equal(state.multipay, amount < 25);
-            assert.equal(state.rows, amount < 25 ? 2 : 1);
+            assert.equal(state.multipay, false);
+            assert.equal(state.rows, 1);
             assert.equal(state.change, Math.max(0, amount - 25));
+            assert.equal(state.requestedAmount, String(amount));
         }
+        await page.evaluate(() => {
+            document.getElementById('payment_rows_div').innerHTML = rowHtml;
+            document.querySelector('.mpesa-receipt-search').value = '37.50';
+        });
+        await page.click('.find-mpesa-receipt');
+        assert.equal(await page.evaluate(() =>
+            new URL(window.receiptRequestUrl, window.location.origin).searchParams.get('amount')
+        ), '37.5');
     } finally {
         await browser.close();
     }

@@ -93,11 +93,14 @@ document.addEventListener('DOMContentLoaded', function () {
         var picker = row.querySelector('.mpesa-receipt-picker');
         var results = picker.querySelector('.mpesa-receipt-results');
         var location = document.getElementById('location_id').value;
+        var amountInput = row.querySelector('.payment-amount');
+        var searchedAmount = picker.querySelector('.mpesa-receipt-search').value.trim();
+        var amount = searchedAmount || amountInput.value;
         results.textContent = messages.loading;
         try {
             var url = new URL(picker.dataset.url, window.location.origin);
             url.searchParams.set('location_id', location);
-            url.searchParams.set('search', picker.querySelector('.mpesa-receipt-search').value.trim());
+            url.searchParams.set('amount', String(__read_number($('<input>').val(amount))));
             var response = await fetch(url, { headers: { Accept: 'application/json' } });
             var data = await response.json();
             if (!response.ok) throw new Error(data.message || messages.failed);
@@ -129,10 +132,6 @@ document.addEventListener('DOMContentLoaded', function () {
                     row.querySelector('.mpesa-status-badge').textContent = messages.confirmed + ' - ' + receipt.mpesa_receipt_number;
                     picker.classList.add('hide');
                     calculate_balance_due();
-                    if (__read_number($('#in_balance_due')) > 0.001) {
-                        $('#mpesa_multipay').prop('checked', true).trigger('change');
-                        toastr.info(messages.partial);
-                    }
                 });
                 results.appendChild(button);
             });

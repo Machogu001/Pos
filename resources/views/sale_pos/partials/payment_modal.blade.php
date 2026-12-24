@@ -846,14 +846,14 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (data && data.success && (data.transaction_status === 'success' || data.transaction_status === 'paid')) {
                     // Only mark paid if we have a MPESA receipt number from the query; otherwise treat as pending
                     const mpesaReceipt = data.mpesa_receipt_number || data.receipt_number || '';
-                    if (mpesaReceipt) {
-                        statusInput.value = 'paid';
-                        receiptInput.value = mpesaReceipt;
-                        setMpesaStatusBadge(statusBadge, 'success', resolveMpesaStatusMessage(data, mpesaI18n.paymentConfirmed) + ' - ' + mpesaReceipt);
-                    } else {
+                    if (!mpesaReceipt) {
                         statusInput.value = 'pending';
                         setMpesaStatusBadge(statusBadge, 'warning', resolveMpesaStatusMessage(data, mpesaI18n.pending));
+                        return;
                     }
+                    statusInput.value = 'paid';
+                    receiptInput.value = mpesaReceipt;
+                    setMpesaStatusBadge(statusBadge, 'success', resolveMpesaStatusMessage(data, mpesaI18n.paymentConfirmed) + ' - ' + mpesaReceipt);
                     try {
                         if (typeof calculate_balance_due === 'function') {
                             calculate_balance_due();
@@ -945,9 +945,21 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
 
                 if (data && data.success && (data.transaction_status === 'success' || data.transaction_status === 'paid')) {
+                    const mpesaReceipt = data.mpesa_receipt_number || data.receipt_number || '';
+                    if (!mpesaReceipt) {
+                        row.querySelector('.mpesa_status').value = 'pending';
+                        setMpesaStatusBadge(statusBadge, 'warning', resolveMpesaStatusMessage(data, mpesaI18n.pendingConfirmation));
+                        if (attempts >= maxAttempts) {
+                            setMpesaStatusBadge(statusBadge, 'warning', mpesaI18n.statusCheckTimeout);
+                            stop();
+                        } else if (!stopped) {
+                            timeoutId = setTimeout(poll, delayFor(attempts));
+                        }
+                        return;
+                    }
                     row.querySelector('.mpesa_status').value = 'paid';
-                    row.querySelector('.mpesa_receipt_number').value = data.mpesa_receipt_number || data.receipt_number || '';
-                    const paidReceipt = data.mpesa_receipt_number || data.receipt_number || '';
+                    row.querySelector('.mpesa_receipt_number').value = mpesaReceipt;
+                    const paidReceipt = mpesaReceipt;
                     const paidMessage = resolveMpesaStatusMessage(data, mpesaI18n.paymentConfirmed);
                     setMpesaStatusBadge(statusBadge, 'success', paidReceipt ? `${paidMessage} - ${paidReceipt}` : paidMessage);
                     // Recalculate balance and auto-finalize if balance is zero

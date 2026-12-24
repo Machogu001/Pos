@@ -98,7 +98,7 @@
 					<button type="button" class="btn btn-default find-mpesa-receipt">@lang('payment.c2b_find_receipt')</button>
 					<div class="mpesa-receipt-picker hide" data-url="{{ route('pos.mpesa.receipts') }}">
 						<div class="input-group" style="margin-top:10px;">
-							<input type="text" class="form-control mpesa-receipt-search" placeholder="@lang('payment.c2b_search_placeholder')">
+							<input type="number" min="0.01" step="0.01" class="form-control mpesa-receipt-search input_number" placeholder="@lang('payment.c2b_search_placeholder')">
 							<span class="input-group-btn"><button type="button" class="btn btn-default search-mpesa-receipts">@lang('lang_v1.search')</button></span>
 						</div>
 						<div class="mpesa-receipt-results" role="status" aria-live="polite"></div>
