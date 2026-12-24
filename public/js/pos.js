@@ -1831,6 +1831,10 @@ $(document).ready(function() {
         submitHandler: function(form) {
             if (checkoutConfirmationPending) return false;
             if (window.posSaleRecovery && window.posSaleRecovery.isPending()) return false;
+            if (typeof window.posEnsureMpesaCheckout === 'function'
+                && !window.posEnsureMpesaCheckout(form)) {
+                return false;
+            }
             if (bcPricingCheckoutConfig(form).length) {
                 var quoteRequest = bcPricingCheckoutRequest(form);
                 if ($(form).data('bc-pricing-quote-signature') !== quoteRequest.signature) {

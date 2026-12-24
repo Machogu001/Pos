@@ -17,7 +17,7 @@ test('received receipts are requested by the exact payment amount and preserve t
         await page.goto('http://pos-test.local/');
         await page.addScriptTag({ path: path.join(root, 'public/js/vendor.js') });
         await page.evaluate(() => {
-            window.rowHtml = '<div class="col-md-12"><div class="payment_row"><input class="payment-amount" value="25"><input class="mpesa_payment_id"><input class="mpesa_receipt_number"><input class="mpesa_status"><input class="checkout_request_id"><input class="mpesa-phone"><button type="button" class="check-mpesa-status">Check</button><span class="mpesa-status-badge"></span><button type="button" class="find-mpesa-receipt">Find</button><div class="mpesa-receipt-picker hide" data-url="/receipts"><input class="mpesa-receipt-search"><div class="mpesa-receipt-results"></div></div></div></div>';
+            window.rowHtml = '<div class="col-md-12"><div class="payment_row"><select class="payment_types_dropdown"><option value="mpesa">M-Pesa</option></select><input class="payment-amount" value="25"><input class="mpesa_payment_id"><input class="mpesa_receipt_number"><input class="mpesa_status"><input class="checkout_request_id"><input class="mpesa-phone" value="0712345678"><button type="button" class="send-mpesa-stk">Send</button><button type="button" class="check-mpesa-status">Check</button><span class="mpesa-status-badge"></span><button type="button" class="find-mpesa-receipt">Find</button><div class="mpesa-receipt-picker hide" data-url="/receipts"><input class="mpesa-receipt-search"><div class="mpesa-receipt-results"></div></div></div></div>';
             document.getElementById('payment_rows_div').innerHTML = rowHtml;
             document.getElementById('modal_payment').dataset.receiptMessages = JSON.stringify({
                 loading: 'Loading', failed: 'Failed', used: 'Used', confirmed: 'Confirmed',
@@ -96,6 +96,28 @@ test('received receipts are requested by the exact payment amount and preserve t
         assert.equal(await page.evaluate(() =>
             new URL(window.receiptRequestUrl, window.location.origin).searchParams.get('amount')
         ), '37.5');
+
+        await page.evaluate(() => {
+            document.getElementById('payment_rows_div').innerHTML = rowHtml;
+            document.querySelector('.send-mpesa-stk').addEventListener('click', () => {
+                window.stkSent = (window.stkSent || 0) + 1;
+            });
+        });
+        assert.equal(await page.evaluate(() => posEnsureMpesaCheckout(document.getElementById('payment_rows_div'))), false);
+        assert.equal(await page.evaluate(() => window.stkSent), 1);
+        assert.equal(await page.evaluate(() => posEnsureMpesaCheckout(document.getElementById('payment_rows_div'))), false);
+        assert.equal(await page.evaluate(() => window.stkSent), 1);
+        await page.evaluate(() => {
+            document.querySelector('.checkout_request_id').value = 'pending-checkout';
+            document.querySelector('.mpesa_status').value = 'pending';
+        });
+        assert.equal(await page.evaluate(() => posEnsureMpesaCheckout(document.getElementById('payment_rows_div'))), false);
+        assert.equal(await page.evaluate(() => window.stkSent), 1);
+        await page.evaluate(() => {
+            document.querySelector('.mpesa_status').value = 'paid';
+            document.querySelector('.mpesa_receipt_number').value = 'CONFIRMED1';
+        });
+        assert.equal(await page.evaluate(() => posEnsureMpesaCheckout(document.getElementById('payment_rows_div'))), true);
     } finally {
         await browser.close();
     }

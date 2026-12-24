@@ -89,6 +89,38 @@ document.addEventListener('DOMContentLoaded', function () {
         return false;
     };
 
+    window.posEnsureMpesaCheckout = function (form) {
+        var pendingRows = Array.from(form.querySelectorAll('.payment_row')).filter(function (row) {
+            var method = row.querySelector('.payment_types_dropdown');
+            var amount = row.querySelector('.payment-amount');
+            if (!method || method.value !== 'mpesa' || !amount || __read_number($(amount)) <= 0) return false;
+            var selectedReceipt = row.querySelector('.mpesa_payment_id')?.value
+                && row.querySelector('.mpesa_receipt_number')?.value;
+            var confirmedStk = row.querySelector('.checkout_request_id')?.value
+                && row.querySelector('.mpesa_status')?.value === 'paid'
+                && row.querySelector('.mpesa_receipt_number')?.value;
+            return !selectedReceipt && !confirmedStk;
+        });
+        if (pendingRows.length === 0) return true;
+
+        var initiated = false;
+        pendingRows.forEach(function (row) {
+            var send = row.querySelector('.send-mpesa-stk');
+            var checkout = row.querySelector('.checkout_request_id')?.value;
+            var status = row.querySelector('.mpesa_status')?.value;
+            if (send && (!checkout || ['failed', 'error'].includes(status)) && !send.disabled
+                && row.dataset.mpesaFinalizeInitiated !== '1') {
+                row.dataset.mpesaFinalizeInitiated = '1';
+                initiated = true;
+                send.click();
+            }
+        });
+        if (!initiated) {
+            toastr.info(messages.waiting || 'Wait for M-Pesa payment confirmation before finalizing.');
+        }
+        return false;
+    };
+
     async function searchReceipts(row) {
         var picker = row.querySelector('.mpesa-receipt-picker');
         var results = picker.querySelector('.mpesa-receipt-results');

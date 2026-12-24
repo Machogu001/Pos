@@ -110,6 +110,7 @@ return [
     'sending_stk' => 'Sending STK...',
     'payment_confirmed_plain' => 'Payment confirmed',
     'pending_confirmation' => 'Pending - awaiting confirmation',
+    'wait_for_mpesa_confirmation' => 'An M-Pesa request is pending. Wait for the customer to confirm payment before finalizing.',
     'stk_initiation_error' => 'Error initiating STK',
     'status_lookup_requires_phone_or_checkout' => 'Provide phone or checkout id to check status',
     'checking' => 'Checking...',

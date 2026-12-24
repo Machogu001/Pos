@@ -25,6 +25,7 @@
         'giveChange' => __('payment.c2b_give_change_confirm'),
         'approvalChanged' => __('payment.c2b_change_approval_changed'),
         'approvalUnavailable' => __('lang_v1.pos_supervisor_unavailable'),
+        'waiting' => __('payment.wait_for_mpesa_confirmation'),
         'yes' => __('messages.yes'), 'no' => __('messages.no'),
     ]) }}">
     <div class="modal-dialog modal-lg" role="document" style="margin-top:20px;margin-bottom:20px;">
@@ -513,6 +514,7 @@ document.addEventListener('DOMContentLoaded', function() {
         if (!row) {
             return;
         }
+        setMpesaCheckoutPending(row, false);
 
         const settings = options || {};
         const checkoutInput = row.querySelector('.checkout_request_id');
@@ -569,6 +571,20 @@ document.addEventListener('DOMContentLoaded', function() {
 
         const responseCheckout = data && (data.checkout_request_id || data.checkoutRequestId || '');
         return responseCheckout === expectedCheckout;
+    }
+
+    function setMpesaCheckoutPending(row, pending) {
+        if (!row) return;
+        row.dataset.mpesaRequestActive = pending ? '1' : '0';
+        const sendBtn = row.querySelector('.send-mpesa-stk');
+        const checkBtn = row.querySelector('.check-mpesa-status');
+        if (sendBtn) sendBtn.disabled = pending;
+        if (checkBtn) checkBtn.disabled = pending;
+        const finalize = document.getElementById('pos-save');
+        if (finalize) {
+            finalize.disabled = pending || Array.from(document.querySelectorAll('.payment_row'))
+                .some(paymentRow => paymentRow !== row && paymentRow.dataset.mpesaRequestActive === '1');
+        }
     }
 
     // Delegate click for sending STK and checking status
@@ -684,6 +700,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
         if (sendBtn) {
             const row = sendBtn.closest('.payment_row');
+            if (row.dataset.mpesaRequestActive === '1') return;
+            delete row.dataset.mpesaFinalizeInitiated;
             const phoneInput = row.querySelector('.mpesa-phone');
             const amountInput = row.querySelector('.payment-amount');
             const checkoutInput = row.querySelector('.checkout_request_id');
@@ -712,7 +730,7 @@ document.addEventListener('DOMContentLoaded', function() {
             let retryCountdownStarted = false;
 
             try {
-                sendBtn.disabled = true;
+                setMpesaCheckoutPending(row, true);
                 setMpesaStatusBadge(statusBadge, 'info', mpesaI18n.sendingStk);
 
                 const res = await fetch("{{ route('mpesa.initiate') }}", {
@@ -750,6 +768,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         receiptInput.value = mpesaReceipt;
                         statusInput.value = 'paid';
                         setMpesaStatusBadge(statusBadge, 'success', resolveMpesaStatusMessage(data, mpesaI18n.paymentConfirmed) + ' - ' + mpesaReceipt);
+                        setMpesaCheckoutPending(row, false);
                         // Recalculate and auto-finalize when paid
                         try {
                             if (typeof calculate_balance_due === 'function') {
@@ -784,11 +803,13 @@ document.addEventListener('DOMContentLoaded', function() {
                 } else {
                     setMpesaFailedState(statusBadge, statusInput, resolveMpesaStatusMessage(data, mpesaI18n.stkInitiationError));
                     setMpesaRetryButton(sendBtn);
+                    setMpesaCheckoutPending(row, false);
                 }
             } catch (err) {
                 console.error(err);
                 setMpesaFailedState(statusBadge, statusInput, err.message || mpesaI18n.stkInitiationError);
                 setMpesaRetryButton(sendBtn);
+                setMpesaCheckoutPending(row, false);
             } finally {
                 if (!retryCountdownStarted && !sendBtn.dataset.retryUntil) {
                     sendBtn.disabled = false;
@@ -840,6 +861,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     setMpesaStatusBadge(statusBadge, 'warning', mismatchMessage);
                     notifyMpesaWarning(mismatchMessage);
                     setMpesaRetryButton(sendBtn);
+                    setMpesaCheckoutPending(row, false);
                     return;
                 }
 
@@ -854,6 +876,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     statusInput.value = 'paid';
                     receiptInput.value = mpesaReceipt;
                     setMpesaStatusBadge(statusBadge, 'success', resolveMpesaStatusMessage(data, mpesaI18n.paymentConfirmed) + ' - ' + mpesaReceipt);
+                    setMpesaCheckoutPending(row, false);
                     try {
                         if (typeof calculate_balance_due === 'function') {
                             calculate_balance_due();
@@ -884,6 +907,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 } else {
                     setMpesaFailedState(statusBadge, statusInput, resolveMpesaStatusMessage(data, data.status || mpesaI18n.notFound));
                     setMpesaRetryButton(sendBtn);
+                    setMpesaCheckoutPending(row, false);
                 }
             } catch (err) {
                 console.error(err);
@@ -940,6 +964,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     setMpesaStatusBadge(statusBadge, 'warning', mismatchMessage);
                     notifyMpesaWarning(mismatchMessage);
                     setMpesaRetryButton(sendBtn);
+                    setMpesaCheckoutPending(row, false);
                     stop();
                     return;
                 }
@@ -959,6 +984,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     }
                     row.querySelector('.mpesa_status').value = 'paid';
                     row.querySelector('.mpesa_receipt_number').value = mpesaReceipt;
+                    setMpesaCheckoutPending(row, false);
                     const paidReceipt = mpesaReceipt;
                     const paidMessage = resolveMpesaStatusMessage(data, mpesaI18n.paymentConfirmed);
                     setMpesaStatusBadge(statusBadge, 'success', paidReceipt ? `${paidMessage} - ${paidReceipt}` : paidMessage);
@@ -1002,6 +1028,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (data && data.transaction_status === 'failed') {
                     setMpesaFailedState(statusBadge, row.querySelector('.mpesa_status'), resolveMpesaStatusMessage(data, mpesaI18n.paymentFailed));
                     setMpesaRetryButton(sendBtn);
+                    setMpesaCheckoutPending(row, false);
                     stop();
                     return;
                 }
@@ -1010,6 +1037,8 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
                 if (attempts >= maxAttempts) {
                     setMpesaStatusBadge(statusBadge, 'warning', mpesaI18n.statusCheckTimeout);
+                    setMpesaCheckoutPending(row, false);
+                    setMpesaRetryButton(sendBtn);
                     stop();
                     return;
                 }
@@ -1017,6 +1046,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 console.error(err);
                 setMpesaFailedState(statusBadge, row.querySelector('.mpesa_status'), err.message || mpesaI18n.pollingError);
                 setMpesaRetryButton(sendBtn);
+                setMpesaCheckoutPending(row, false);
                 stop();
                 return;
             }
