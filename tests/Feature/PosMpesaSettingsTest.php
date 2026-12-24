@@ -500,6 +500,57 @@ class PosMpesaSettingsTest extends TestCase
             $request->hasHeader('Authorization', 'Basic '.base64_encode('pos-key:pos-secret')));
     }
 
+    public function test_successful_stk_query_waits_for_callback_receipt_and_callback_repairs_early_paid_record(): void
+    {
+        [$business, $user, $first] = $this->fixture();
+        config([
+            'mpesa.consumer_key' => 'key', 'mpesa.consumer_secret' => 'secret',
+            'mpesa.shortcode' => '174379', 'mpesa.passkey' => 'passkey',
+            'mpesa.callback' => 'https://pos.test/callback',
+        ]);
+        $payment = MpesaPayment::create([
+            'business_id' => $business->id, 'user_id' => $user->id, 'pos_location_id' => $first,
+            'phone_number' => '254712345678', 'amount' => 12, 'payment_type' => 'sell',
+            'account_reference' => 'QUERY-RECEIPT', 'merchant_request_id' => 'merchant-query-receipt',
+            'checkout_request_id' => 'checkout-query-receipt', 'transaction_status' => 'pending',
+        ]);
+        Http::fake([
+            'https://api.safaricom.co.ke/oauth/*' => Http::response(['access_token' => 'token']),
+            'https://api.safaricom.co.ke/mpesa/stkpushquery/v1/query' => Http::response([
+                'ResultCode' => '0', 'ResultDesc' => 'The service request is processed successfully.',
+            ]),
+        ]);
+
+        $status = app(MpesaController::class)->queryMpesaPaymentStatus('checkout-query-receipt');
+        $this->assertSame('pending', $status['status']);
+        $this->assertNull($status['mpesa_receipt_number']);
+        $this->assertSame('pending', $payment->fresh()->transaction_status);
+
+        $payment->update(['transaction_status' => 'paid']);
+        $callback = [
+            'Body' => ['stkCallback' => [
+                'MerchantRequestID' => 'merchant-query-receipt',
+                'CheckoutRequestID' => 'checkout-query-receipt',
+                'ResultCode' => 0,
+                'ResultDesc' => 'The service request is processed successfully.',
+                'CallbackMetadata' => ['Item' => [
+                    ['Name' => 'Amount', 'Value' => 12],
+                    ['Name' => 'PhoneNumber', 'Value' => 254712345678],
+                    ['Name' => 'MpesaReceiptNumber', 'Value' => 'QUERY12345'],
+                ]],
+            ]],
+        ];
+        $request = \Illuminate\Http\Request::create('/api/mpesa/callback', 'POST', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+        ], json_encode($callback));
+        $response = app(\App\Http\Controllers\MpesaCallbackController::class)->handleCallback($request);
+        $this->assertSame(200, $response->getStatusCode());
+
+        $this->assertSame('paid', $payment->fresh()->transaction_status);
+        $this->assertSame('QUERY12345', $payment->fresh()->mpesa_receipt_number);
+        $this->assertEquals(12, $payment->fresh()->amount);
+    }
+
     public function test_unconfigured_sales_use_environment_and_paybill_uses_its_shortcode(): void
     {
         [$business, $user, $first] = $this->fixture();

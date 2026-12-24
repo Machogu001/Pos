@@ -83,17 +83,19 @@ class MpesaCallbackController extends Controller
         return response()->json(['error' => 'Payment not found'], 404);
     }
 
-    if ($payment->transaction_status !== 'pending') {
+    $items = $callback['CallbackMetadata']['Item'] ?? [];
+    $items = is_array($items) ? $items : [];
+    $callbackReceipt = collect($items)->firstWhere('Name', 'MpesaReceiptNumber')['Value'] ?? null;
+    $needsReceiptMetadata = $resultCode == 0
+        && in_array($payment->transaction_status, ['paid', 'success'], true)
+        && empty($payment->mpesa_receipt_number);
+
+    if ($payment->transaction_status !== 'pending' && ! $needsReceiptMetadata) {
         if (in_array($payment->transaction_status, ['paid', 'success'], true)
             && MpesaPayment::normalizePaymentType($payment) === MpesaPayment::TYPE_SELL
             && $resultCode == 0
             && (string) $payment->merchant_request_id === (string) $merchantRequestID
             && (string) $payment->checkout_request_id === (string) $checkoutRequestID) {
-            $items = $callback['CallbackMetadata']['Item'] ?? [];
-            if (! is_array($items)) {
-                Log::warning('Invalid Safaricom callback metadata for payer name.', ['payment_id' => $payment->id]);
-                $items = [];
-            }
             $receipt = collect($items)->firstWhere('Name', 'MpesaReceiptNumber')['Value'] ?? null;
             $payerName = MpesaPayment::safaricomPayerName($items);
             if ($payerName !== null && ! empty($receipt) && $receipt === $payment->mpesa_receipt_number) {
@@ -114,17 +116,34 @@ class MpesaCallbackController extends Controller
         return response()->json(['status' => 'Already processed'], 200);
     }
 
+    if ($needsReceiptMetadata) {
+        Log::info('Repairing M-Pesa payment from callback metadata after an early status query.', [
+            'payment_id' => $payment->id,
+            'checkout_request_id' => $checkoutRequestID,
+        ]);
+    }
+
     $payment->result_code = $resultCode;
     $payment->result_desc = $resultDesc;
 
     $shouldSendResumeSms = false;
 
     if ($resultCode == 0) {
-        $metadata = collect($callback['CallbackMetadata']['Item'] ?? []);
+        $metadata = collect($items);
 
         $amount   = $metadata->firstWhere('Name', 'Amount')['Value'] ?? null;
         $receipt  = $metadata->firstWhere('Name', 'MpesaReceiptNumber')['Value'] ?? null;
         $phone    = $metadata->firstWhere('Name', 'PhoneNumber')['Value'] ?? null;
+        if (empty($receipt) || ! is_numeric($amount) || (float) $amount <= 0) {
+            Log::warning('M-Pesa success callback is missing required receipt metadata.', [
+                'payment_id' => $payment->id,
+                'checkout_request_id' => $checkoutRequestID,
+                'has_receipt' => ! empty($receipt),
+                'has_amount' => is_numeric($amount),
+            ]);
+
+            return response()->json(['status' => 'Receipt metadata missing'], 422);
+        }
         if (MpesaPayment::normalizePaymentType($payment) === MpesaPayment::TYPE_SELL) {
             $payerName = (string) $payment->merchant_request_id === (string) $merchantRequestID
                 && (string) $payment->checkout_request_id === (string) $checkoutRequestID && ! empty($receipt)

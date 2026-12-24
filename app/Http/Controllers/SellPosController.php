@@ -1221,8 +1221,10 @@ class SellPosController extends Controller
                             }
                             $serverConfirmed = false;
 
-                            // If we have a matching DB record and it's already marked paid, trust it only if it's not consumed by another transaction
-                            if ($mpesaPayment && strtolower($mpesaPayment->transaction_status) === 'paid') {
+                            // A successful STK status query does not include the receipt. Only the
+                            // callback's receipt metadata is authoritative for finalization.
+                            if ($mpesaPayment && strtolower($mpesaPayment->transaction_status) === 'paid'
+                                && ! empty($mpesaPayment->mpesa_receipt_number)) {
                                 if (empty($mpesaPayment->consumed_by_transaction_id) || $mpesaPayment->consumed_by_transaction_id == $transaction->id) {
                                     $serverConfirmed = true;
                                 } else {
@@ -2724,8 +2726,9 @@ class SellPosController extends Controller
                                 }
                                 $serverConfirmed = false;
 
-                                // If we have a matching DB record and it's already marked paid, trust it only if not consumed by another transaction
-                                if ($mpesaPayment && strtolower($mpesaPayment->transaction_status) === 'paid') {
+                                // Require callback receipt metadata before treating an STK payment as paid.
+                                if ($mpesaPayment && strtolower($mpesaPayment->transaction_status) === 'paid'
+                                    && ! empty($mpesaPayment->mpesa_receipt_number)) {
                                     if (empty($mpesaPayment->consumed_by_transaction_id) || $mpesaPayment->consumed_by_transaction_id == $transaction->id) {
                                         $serverConfirmed = true;
                                     } else {

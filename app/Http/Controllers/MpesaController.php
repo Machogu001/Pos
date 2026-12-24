@@ -1160,6 +1160,14 @@ public function queryMpesaPaymentStatus($requestOrCheckoutId = null)
         $payment = MpesaPayment::where('phone_number', $normalized)->latest()->first();
     }
 
+    if ($payment && $payment->transaction_status === 'paid' && empty($payment->mpesa_receipt_number)) {
+        $payment->update(['transaction_status' => 'pending']);
+        Log::warning('M-Pesa payment marked paid without callback receipt; waiting for confirmation metadata.', [
+            'payment_id' => $payment->id,
+            'checkout_request_id' => $checkoutRequestId,
+        ]);
+    }
+
     if ($payment && in_array($payment->transaction_status, ['paid', 'failed'], true)) {
         $resultDescription = $payment->result_desc ?: ('Payment status: ' . $payment->transaction_status);
 
@@ -1268,6 +1276,25 @@ public function queryMpesaPaymentStatus($requestOrCheckoutId = null)
             // ResultCode 0 means success
             if ($resultCode === '0') {
                 $resultDescription = $responseData['ResultDesc'] ?? 'Payment confirmed';
+                if ($payment && empty($payment->mpesa_receipt_number)) {
+                    $payment->update([
+                        'transaction_status' => 'pending',
+                        'result_code' => $responseData['ResultCode'],
+                        'result_desc' => $resultDescription,
+                    ]);
+
+                    return [
+                        'success' => false,
+                        'status' => 'pending',
+                        'transaction_status' => 'pending',
+                        'checkout_request_id' => $payment->checkout_request_id ?? $checkoutRequestId,
+                        'result_code' => $responseData['ResultCode'],
+                        'result_desc' => $resultDescription,
+                        'message' => __('payment.pending_confirmation'),
+                        'mpesa_receipt_number' => null,
+                        'payment_id' => $payment->id,
+                    ];
+                }
                 if ($payment) {
                     $payment->update([
                         'transaction_status' => 'paid',
