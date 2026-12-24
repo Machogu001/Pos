@@ -4400,6 +4400,51 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         $this->assertSame('paid', $payment->fresh()->transaction_status);
     }
 
+    public function test_manually_selected_mpesa_receipt_is_applied_to_bc_with_its_transaction_code(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update([
+            'business_central_sales_codeunit_url' => 'https://bc.test/soap',
+            'business_central_mpesa_payment_method' => 'MPESA',
+            'business_central_mpesa_auto_post_enabled' => true,
+        ]);
+        $sale = ($this->createSaleFixture($business))('MANUAL-MPESA-BC');
+        $sale->update(['is_direct_sale' => false]);
+        $receipt = \App\MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $sale->location_id,
+            'phone_number' => '254712345678', 'amount' => 15, 'payment_type' => 'sell',
+            'transaction_status' => 'paid', 'mpesa_receipt_number' => 'MANUAL12345',
+            'c2b_receipt_id' => 'MANUAL12345', 'account_reference' => 'C2B-MANUAL12345',
+            'consumed_by_transaction_id' => $sale->id, 'consumed_at' => now(),
+        ]);
+        $operations = [];
+        Http::fake(function ($request) use (&$operations) {
+            $operation = substr(strrchr($request->header('SOAPAction')[0], ':'), 1);
+            $operations[] = $operation;
+
+            return Http::response(
+                '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><'.$operation.'_Result xmlns="urn:microsoft-dynamics-schemas/codeunit/BreMacPOSSalesIntegration"><return_value>{"success":true,"id":"manual-invoice-id","number":"BC-MANUAL"}</return_value></'.$operation.'_Result></soap:Body></soap:Envelope>',
+                200, ['Content-Type' => 'text/xml']
+            );
+        });
+
+        $this->assertTrue(app(BusinessCentralSyncService::class)->syncSale($sale));
+        $this->assertSame(['PostSaleV4', 'ApplyConfirmedMpesaPayment'], $operations);
+        Http::assertSent(function ($request) {
+            if (! str_contains($request->header('SOAPAction')[0], ':ApplyConfirmedMpesaPayment')) {
+                return false;
+            }
+            $xml = simplexml_load_string($request->body());
+            $payload = json_decode((string) $xml->xpath('//*[local-name()="paymentJson"]')[0], true);
+
+            return $payload['invoiceId'] === 'manual-invoice-id'
+                && $payload['receiptNumber'] === 'MANUAL12345'
+                && $payload['amount'] === 15
+                && $payload['paymentMethodCode'] === 'MPESA';
+        });
+        $this->assertSame($sale->id, $receipt->fresh()->consumed_by_transaction_id);
+    }
+
     public function test_pending_mpesa_is_not_applied_and_confirmed_payment_requires_bc_settings(): void
     {
         $business = $this->configureIntegration();

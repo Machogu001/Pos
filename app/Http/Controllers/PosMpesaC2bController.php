@@ -150,6 +150,9 @@ class PosMpesaC2bController extends Controller
             ->where('payment_type', MpesaPayment::TYPE_SELL)->where('transaction_status', 'paid')
             ->whereNotNull('c2b_receipt_id')->whereNull('consumed_by_transaction_id')
             ->where('amount', $amount)
+            ->when(! $request->user()->hasRole('Admin#'.$location->business_id), function ($query) {
+                $query->whereDate('paid_at', now()->toDateString());
+            })
             ->orderByDesc('paid_at')->limit(25)
             ->get(['id', 'mpesa_receipt_number', 'amount', 'phone_number', 'payer_name', 'paid_at']);
         return response()->json(['receipts' => $receipts]);

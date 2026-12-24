@@ -154,7 +154,7 @@ class PosMpesaSettingsTest extends TestCase
         ]);
         $data = [
             'TransID' => 'SHARED0001', 'TransAmount' => '15.00', 'BusinessShortCode' => '600123',
-            'TransTime' => '20261207065000', 'MSISDN' => '2547 ***** 126',
+            'TransTime' => now()->format('YmdHis'), 'MSISDN' => '2547 ***** 126',
         ];
         $url = \Illuminate\Support\Facades\URL::signedRoute('pos.c2b.confirmation', ['location' => $first]);
         $this->postJson($url, $data)->assertOk();
@@ -163,10 +163,10 @@ class PosMpesaSettingsTest extends TestCase
         $this->assertTrue((bool) $receipt->c2b_shared);
         Route::middleware('web')->get('/test-shared-c2b-receipts', [\App\Http\Controllers\PosMpesaC2bController::class, 'receipts']);
         $this->actingAs($user);
-        $this->getJson('http://localhost/test-shared-c2b-receipts?location_id='.$first)->assertJsonCount(1, 'receipts');
-        $this->getJson('http://localhost/test-shared-c2b-receipts?location_id='.$second)->assertJsonCount(1, 'receipts');
+        $this->getJson('http://localhost/test-shared-c2b-receipts?location_id='.$first.'&amount=15')->assertJsonCount(1, 'receipts');
+        $this->getJson('http://localhost/test-shared-c2b-receipts?location_id='.$second.'&amount=15')->assertJsonCount(1, 'receipts');
         $receipt->update(['pos_location_id' => $second]);
-        $this->getJson('http://localhost/test-shared-c2b-receipts?location_id='.$first)->assertJsonCount(0, 'receipts');
+        $this->getJson('http://localhost/test-shared-c2b-receipts?location_id='.$first.'&amount=15')->assertJsonCount(0, 'receipts');
         $this->postJson($url, $data)->assertOk();
         $this->assertSame(1, MpesaPayment::where('mpesa_receipt_number', 'SHARED0001')->count());
     }
@@ -280,11 +280,12 @@ class PosMpesaSettingsTest extends TestCase
         Route::middleware('web')->get('/test-c2b-receipts', [\App\Http\Controllers\PosMpesaC2bController::class, 'receipts']);
         $this->actingAs($user);
         foreach ([
-            ['id' => 'AVAILABLE1', 'location' => $first, 'type' => 'sell', 'used' => null],
-            ['id' => 'AMOUNTDIFF', 'location' => $first, 'type' => 'sell', 'used' => null, 'amount' => 20],
-            ['id' => 'USED000001', 'location' => $first, 'type' => 'sell', 'used' => 999],
-            ['id' => 'SUB0000001', 'location' => $first, 'type' => 'subscription', 'used' => null],
-            ['id' => 'OTHER00001', 'location' => $second, 'type' => 'sell', 'used' => null],
+            ['id' => 'AVAILABLE1', 'location' => $first, 'type' => 'sell', 'used' => null, 'paid_at' => now()],
+            ['id' => 'OLD0000001', 'location' => $first, 'type' => 'sell', 'used' => null, 'paid_at' => now()->subDay()],
+            ['id' => 'AMOUNTDIFF', 'location' => $first, 'type' => 'sell', 'used' => null, 'amount' => 20, 'paid_at' => now()],
+            ['id' => 'USED000001', 'location' => $first, 'type' => 'sell', 'used' => 999, 'paid_at' => now()],
+            ['id' => 'SUB0000001', 'location' => $first, 'type' => 'subscription', 'used' => null, 'paid_at' => now()],
+            ['id' => 'OTHER00001', 'location' => $second, 'type' => 'sell', 'used' => null, 'paid_at' => now()],
         ] as $item) {
             MpesaPayment::create([
                 'business_id' => $business->id, 'pos_location_id' => $item['location'],
@@ -292,6 +293,7 @@ class PosMpesaSettingsTest extends TestCase
                 'account_reference' => $item['id'], 'c2b_receipt_id' => $item['id'],
                 'mpesa_receipt_number' => $item['id'], 'payment_type' => $item['type'],
                 'transaction_status' => 'paid', 'consumed_by_transaction_id' => $item['used'],
+                'paid_at' => $item['paid_at'],
             ]);
         }
         $this->getJson('http://localhost/test-c2b-receipts?location_id='.$first.'&amount=15')
@@ -302,6 +304,11 @@ class PosMpesaSettingsTest extends TestCase
         $this->getJson('http://localhost/test-c2b-receipts?location_id='.$foreign.'&amount=15')->assertForbidden();
         $this->getJson('http://localhost/test-c2b-receipts?location_id='.$first)
             ->assertUnprocessable()->assertJsonValidationErrors('amount');
+        $role = \Spatie\Permission\Models\Role::findOrCreate('Admin#'.$business->id);
+        $user->assignRole($role);
+        $this->actingAs($user->fresh())
+            ->getJson('http://localhost/test-c2b-receipts?location_id='.$first.'&amount=15')
+            ->assertOk()->assertJsonCount(2, 'receipts');
     }
 
     public function test_c2b_registration_uses_saved_branch_number_and_authenticated_callback_urls(): void
