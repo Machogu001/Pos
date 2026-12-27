@@ -182,6 +182,8 @@
                     showCancelButton: true,
                     confirmButtonText: @json(__('messages.yes')),
                     cancelButtonText: @json(__('messages.cancel')),
+                    timer: 15000,
+                    timerProgressBar: true,
                     topLayer: typeof HTMLElement.prototype.showPopover === 'function'
                 }).then(function (result) {
                     if (!result.isConfirmed) {

@@ -869,10 +869,6 @@
 					timerProgressBar: true,
 					customClass: {
 						popup: 'swal2-toast-custom'
-					},
-					didOpen: function(toast) {
-						toast.addEventListener('mouseenter', Swal.stopTimer);
-						toast.addEventListener('mouseleave', Swal.resumeTimer);
 					}
 				}).then(function(result) {
 					if (result.isConfirmed) {

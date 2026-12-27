@@ -529,6 +529,11 @@ payments made during the transition. The Daraja app must be approved for C2B and
 the receiving number. Enabled business POS credentials are used; otherwise the
 default `.env` credentials apply. This does not change STK or subscription URLs.
 Only new confirmations are captured; historical statements are not imported.
+If registration fails, the server log includes Safaricom's error code, request
+ID and error message when supplied. URLs and sensitive parameters in the error
+message are redacted; the full response body is not logged.
+Registration recognizes Safaricom success response codes `0` and `00000000`.
+Confirmation of registration does not itself verify callback delivery.
 
 The callbacks use signed HTTPS URLs. Keep them private and re-register if the
 POS host or application signing key changes. Validation alone does not record
@@ -537,11 +542,19 @@ branch idempotently. Register the same receiving number only once.
 Subscriptions and payments already consumed by another sale never appear in
 the cashier's receipt search.
 
-On the POS payment screen, select **M-Pesa → Find received payment** and search
-by receipt, phone or payer name. Only unused receipts for the authorized sale
-branch and unclaimed shared PayBill receipts are available. Selecting one fixes the payment line to its confirmed
-amount. A smaller receipt enables **Multipay / split payment** and adds a row
-for the remainder; the remaining payment can use the same or another method.
+On the POS payment screen, a single unused direct M-Pesa receipt with a payer
+name and an amount matching the entire sale is selected automatically. The
+cashier must verify the payer name with the customer and click **Finalize**;
+matching does not submit the sale. Multiple matches require a selection, and a
+receipt without a payer name must be verified and selected manually. Use **Find
+received payment** to search using the full amount paid, the transaction code,
+or at least its last four characters. Results update as the cashier types; a
+four-digit number can match either the exact amount or the beginning or end of
+a code. Use
+**Clear selected payment** to choose another receipt. Only unused receipts for
+the authorized sale branch and unclaimed shared PayBill receipts are available.
+Selecting one fixes the payment line to its confirmed amount. For a smaller
+receipt, use **Multipay / split payment** for the remaining balance.
 An overpayment produces cash change when change posting is enabled (or BC
 automatic payment posting is disabled). With automatic posting enabled and the
 M-Pesa change switch off, excess is retained in BC instead. Finalization requires
@@ -549,6 +562,44 @@ payments minus actual cash change and retained M-Pesa excess to equal the sale
 total exactly to the cent. Receipt consumption is
 locked inside the sale transaction and rolled back if the sale fails. A receipt
 cannot be split across different sales or reused after successful finalization.
+
+#### Optional parent Till callbacks
+
+**Business Settings → Parent Till C2B callbacks** is separate from the existing
+PayBill and STK settings. Add each approved parent shortcode with its own Daraja
+consumer key and secret; the credentials are encrypted and never used for STK.
+Register a parent only after confirming the change with Safaricom and the owner
+of any existing callbacks. Registration is an explicit action and can replace
+another system's URLs. PayBill registration and routing remain unchanged.
+
+An administrator with access to every mapped branch can delete a parent only
+when it has no recorded confirmations. Deletion also removes its branch mappings
+but does not unregister Safaricom callback URLs. Remove those URLs through
+Safaricom first; otherwise later payments sent to them cannot be received here.
+Parents with payment history must be retained for reconciliation.
+
+Parent-to-child forwarding and the value of `BusinessShortCode` are not
+guaranteed by this application. Confirm them with Safaricom and inspect actual
+callbacks before mapping a recipient number to a branch. Map only verified
+child recipient values. A new receipt reporting the parent shortcode itself, an
+unmapped recipient or an inactive branch is held for an administrator; it is not
+shown to cashiers. After independently verifying the payment and its receiving
+branch, an authorized administrator can assign a held receipt. If its transaction
+code already exists, the parent callback is marked duplicate instead of being
+held or creating a second payment, regardless of the recipient or amount. The
+original payment retains its existing used or unused status.
+
+The receipt-number database constraint protects against simultaneous STK and
+C2B callbacks creating separate usable payments. One payment cannot fund
+multiple lines on the same sale, even when one line uses its checkout ID and
+another uses its receipt number. If C2B arrives first, a later
+STK callback with the same receipt is rejected and logged for reconciliation;
+the cashier can use the existing eligible C2B receipt. If Safaricom omits the
+phone number, no number is invented; the cashier must enter one at finalization.
+Before applying the migrations, reconcile any existing duplicate or repeated
+blank M-Pesa receipt numbers; the migration stops instead of deleting records.
+No registration, migration, or real payment is initiated by these settings
+until an authorized operator takes the corresponding action.
 
 For automatic BC posting of M-Pesa change, enable the M-Pesa change switch and
 configure the Cash Payment Method Code as described under Automatic POS payments.

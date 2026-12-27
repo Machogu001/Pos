@@ -3,6 +3,14 @@
 
 @section('css')
 <link rel="stylesheet" href="{{ asset('css/sweetalert2.min.css?v=' . filemtime(public_path('css/sweetalert2.min.css'))) }}">
+<style>
+    .parent-c2b-action { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0 0 8px; }
+    .parent-c2b-link { display: inline-flex; align-items: center; gap: 9px; min-height: 40px; padding: 9px 15px; border: 1px solid #146e5b; border-radius: 9px; background: linear-gradient(120deg, #116653, #16866a); color: #fff; font-weight: 600; text-decoration: none; box-shadow: 0 3px 8px rgba(17, 102, 83, .18); }
+    .parent-c2b-link:hover, .parent-c2b-link:focus { background: #105947; color: #fff; text-decoration: none; }
+    .parent-c2b-link:focus-visible { outline: 3px solid #67c8aa; outline-offset: 3px; }
+    .parent-c2b-help { color: #16866a; }
+    @media (max-width: 480px) { .parent-c2b-action { margin-left: 0; } }
+</style>
 @endsection
 
 @section('content')
@@ -64,6 +72,18 @@
                 <div class="pos-tab-content">
                     <h4>@lang('payment.pos_mpesa_settings') @show_tooltip(__('payment.pos_mpesa_settings_help'))</h4>
                     <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#pos_mpesa_settings_modal">@lang('payment.pos_mpesa_configure')</button>
+                    @if(\Illuminate\Support\Facades\Route::has('business.pos-c2b-parents.index'))
+                        <span class="parent-c2b-action">
+                            <a class="parent-c2b-link" href="{{ route('business.pos-c2b-parents.index') }}">
+                                <i class="fas fa-store" aria-hidden="true"></i> @lang('payment.c2b_parent_title')
+                                <i class="fas fa-arrow-right" aria-hidden="true"></i>
+                            </a>
+                            <button type="button" class="btn btn-link btn-sm p-0 parent-c2b-help help-tooltip-trigger"
+                                data-toggle="tooltip" data-placement="auto top" data-container="body" data-trigger="hover focus"
+                                title="{{ __('payment.c2b_parent_button_help') }}"
+                                aria-label="{{ __('payment.c2b_parent_button_help') }}"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
+                        </span>
+                    @endif
                 </div>
                 <!-- tab 4 end -->
                 <!-- tab 5 start -->

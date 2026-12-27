@@ -270,6 +270,14 @@ Route::middleware(['setData', 'auth', 'SetSessionData', 'language', 'timezone', 
     Route::post('/business/update', [BusinessController::class, 'postBusinessSettings'])->name('business.postBusinessSettings');
     Route::post('/business/pos-mpesa', [\App\Http\Controllers\PosMpesaSettingsController::class, 'update'])->name('business.pos-mpesa.update');
     Route::post('/business/pos-mpesa/c2b/{location}', [\App\Http\Controllers\PosMpesaC2bController::class, 'register'])->name('business.pos-mpesa.c2b');
+    Route::get('/business/pos-c2b-parents', [\App\Http\Controllers\PosC2bParentController::class, 'index'])->name('business.pos-c2b-parents.index');
+    Route::post('/business/pos-c2b-parents', [\App\Http\Controllers\PosC2bParentController::class, 'store'])->name('business.pos-c2b-parents.store');
+    Route::post('/business/pos-c2b-parents/{parent}/credentials', [\App\Http\Controllers\PosC2bParentController::class, 'credentials'])->name('business.pos-c2b-parents.credentials');
+    Route::delete('/business/pos-c2b-parents/{parent}', [\App\Http\Controllers\PosC2bParentController::class, 'destroy'])->name('business.pos-c2b-parents.destroy');
+    Route::post('/business/pos-c2b-parents/{parent}/mappings', [\App\Http\Controllers\PosC2bParentController::class, 'map'])->name('business.pos-c2b-parents.map');
+    Route::delete('/business/pos-c2b-parents/{parent}/mappings/{mapping}', [\App\Http\Controllers\PosC2bParentController::class, 'deleteMapping'])->name('business.pos-c2b-parents.mapping.delete');
+    Route::post('/business/pos-c2b-parents/{parent}/register', [\App\Http\Controllers\PosC2bParentController::class, 'register'])->name('business.pos-c2b-parents.register');
+    Route::post('/business/pos-c2b-confirmations/{confirmation}/assign', [\App\Http\Controllers\PosC2bParentController::class, 'assign'])->name('business.pos-c2b-parents.assign');
     Route::get('/pos/mpesa/receipts', [\App\Http\Controllers\PosMpesaC2bController::class, 'receipts'])->name('pos.mpesa.receipts');
     Route::get('/user/profile', [UserController::class, 'getProfile'])->name('user.getProfile');
     Route::post('/user/update', [UserController::class, 'updateProfile'])->name('user.updateProfile');
@@ -978,6 +986,10 @@ Route::post('/c2b/{location}/validation', [\App\Http\Controllers\PosMpesaC2bCont
     ->middleware('signed')->name('pos.c2b.validation');
 Route::post('/c2b/{location}/confirmation', [\App\Http\Controllers\PosMpesaC2bController::class, 'confirmIncoming'])
     ->middleware('signed')->name('pos.c2b.confirmation');
+Route::post('/c2b/parent/{parent}/validation', [\App\Http\Controllers\PosC2bParentController::class, 'validateIncoming'])
+    ->middleware('signed')->name('pos.c2b.parent.validation');
+Route::post('/c2b/parent/{parent}/confirmation', [\App\Http\Controllers\PosC2bParentController::class, 'confirmIncoming'])
+    ->middleware('signed')->name('pos.c2b.parent.confirmation');
 Route::post('/payment/check-status', [MpesaController::class, 'checkPaymentStatus'])->name('payment.checkStatus');
 // MPESA log viewer for POS
 Route::get('/mpesa/logs', [MpesaLogController::class, 'paymentLogs'])->name('mpesa.logs');

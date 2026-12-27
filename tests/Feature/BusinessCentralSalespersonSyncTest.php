@@ -4528,6 +4528,58 @@ class BusinessCentralSalespersonSyncTest extends TestCase
         Http::assertSentCount($before);
     }
 
+    public function test_stk_receipt_cannot_be_used_twice_on_one_sale(): void
+    {
+        $business = $this->configureIntegration();
+        AdminSetting::first()->update(['business_central_enabled' => false]);
+        $sale = ($this->createSaleFixture($business))('STK-DUPLICATE-LINES');
+        $sale->update(['is_direct_sale' => false]);
+        $receipt = \App\MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $sale->location_id,
+            'phone_number' => '254712345678', 'amount' => 15, 'payment_type' => 'sell',
+            'transaction_status' => 'paid', 'mpesa_receipt_number' => 'STKONCE001',
+            'checkout_request_id' => 'stk-checkout-once', 'account_reference' => 'STK-ONCE',
+        ]);
+        DB::statement('PRAGMA ignore_check_constraints = ON');
+        try {
+            $existing = $sale->payment_lines()->create([
+                'business_id' => $business->id, 'method' => 'mpesa', 'amount' => 15,
+                'transaction_no' => 'STKONCE001', 'paid_on' => now(), 'created_by' => $business->owner_id,
+            ]);
+        } finally {
+            DB::statement('PRAGMA ignore_check_constraints = OFF');
+        }
+        $receiptLine = ['method' => 'mpesa', 'amount' => 15, 'mpesa_receipt_number' => 'STKONCE001'];
+        $checkoutLine = ['method' => 'mpesa', 'amount' => 15, 'checkout_request_id' => 'stk-checkout-once'];
+        $idLine = ['method' => 'mpesa', 'amount' => 15, 'mpesa_payment_id' => $receipt->id];
+        $existingLine = ['method' => 'mpesa', 'amount' => 15, 'payment_id' => $existing->id];
+        $service = app(\App\Services\PosMpesaReceiptService::class);
+        $service->validateUniquePayments($sale, [$receiptLine]);
+        $other = $receipt->replicate();
+        $other->fill([
+            'mpesa_receipt_number' => 'STKOTHER01', 'checkout_request_id' => 'stk-checkout-other',
+            'account_reference' => 'STK-OTHER',
+        ])->save();
+        $service->validateUniquePayments($sale, [$receiptLine, [
+            'method' => 'mpesa', 'amount' => 15, 'mpesa_receipt_number' => 'STKOTHER01',
+        ]]);
+        foreach ([
+            [$receiptLine, $receiptLine], [$receiptLine, $checkoutLine],
+            [$existingLine, $checkoutLine], [$idLine, $receiptLine],
+        ] as $lines) {
+            try {
+                DB::transaction(fn () => app(\App\Utils\TransactionUtil::class)->createOrUpdatePaymentLines(
+                    $sale, $lines, $business->id, $business->owner_id, false
+                ));
+                $this->fail('The same M-Pesa payment must not fund multiple payment lines.');
+            } catch (\Illuminate\Validation\ValidationException $exception) {
+                $this->assertSame(__('payment.mpesa_already_used'), $exception->errors()['payment'][0]);
+            }
+        }
+        $this->assertNull($receipt->fresh()->consumed_by_transaction_id);
+        $this->assertSame(1, $sale->payment_lines()->count());
+    }
+
     public function test_direct_receipts_use_trusted_amounts_and_are_consumed_once_with_split_payments_and_change(): void
     {
         $business = $this->configureIntegration();

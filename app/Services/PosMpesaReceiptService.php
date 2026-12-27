@@ -12,6 +12,60 @@ use Illuminate\Validation\ValidationException;
 
 class PosMpesaReceiptService
 {
+    public function validateUniquePayments(Transaction $transaction, array $payments): void
+    {
+        $payments = array_filter($payments, fn ($payment) => ($payment['method'] ?? '') === 'mpesa');
+        if (empty($payments)) {
+            return;
+        }
+        $paymentIds = array_filter(array_column($payments, 'payment_id'));
+        $existing = empty($paymentIds) ? collect() : $transaction->payment_lines()
+            ->whereIn('id', $paymentIds)->get(['id', 'method', 'transaction_no'])->keyBy('id');
+        $references = [];
+        $ids = [];
+        $lines = [];
+        foreach ($payments as $payment) {
+            $stored = $existing->get($payment['payment_id'] ?? null);
+            $reference = $payment['mpesa_receipt_number'] ?? '';
+            $checkout = $payment['checkout_request_id'] ?? '';
+            $id = $payment['mpesa_payment_id'] ?? null;
+            if (empty($reference) && empty($checkout) && empty($id) && $stored && $stored->method === 'mpesa') {
+                $reference = $stored->transaction_no;
+            }
+            $references = array_merge($references, array_filter([$reference, $checkout]));
+            if (! empty($id)) {
+                $ids[] = $id;
+            }
+            $lines[] = [$id, $reference, $checkout];
+        }
+        if (empty($references) && empty($ids)) {
+            return;
+        }
+        $records = MpesaPayment::where(function ($query) use ($ids, $references) {
+            $query->whereIn('id', $ids)->orWhereIn('mpesa_receipt_number', $references)
+                ->orWhereIn('checkout_request_id', $references);
+        })->get();
+        $seen = [];
+        foreach ($lines as [$id, $reference, $checkout]) {
+            $record = ! empty($id) ? $records->firstWhere('id', $id) : null;
+            if (! $record && ! empty($reference)) {
+                $record = $records->first(fn ($item) => (! empty($item->mpesa_receipt_number)
+                    && strcasecmp($item->mpesa_receipt_number, $reference) === 0)
+                    || (! empty($item->checkout_request_id) && strcasecmp($item->checkout_request_id, $reference) === 0));
+            }
+            if (! $record && ! empty($checkout)) {
+                $record = $records->first(fn ($item) => ! empty($item->checkout_request_id)
+                    && strcasecmp($item->checkout_request_id, $checkout) === 0);
+            }
+            if ($record && isset($seen[$record->id])) {
+                $this->fail(__('payment.mpesa_already_used'));
+            }
+            if ($record) {
+                $seen[$record->id] = true;
+            }
+        }
+    }
+
     public function validateAndConsume(Transaction $transaction, array $payments, bool $unformat = true): void
     {
         $context = $this->approvalContext($transaction, $payments, $unformat);

@@ -21,6 +21,11 @@
         'loading' => __('messages.loading'), 'failed' => __('payment.c2b_lookup_failed'),
         'used' => __('payment.mpesa_already_used'), 'confirmed' => __('payment.payment_confirmed'),
         'partial' => __('payment.c2b_partial'), 'empty' => __('payment.c2b_no_receipts'),
+        'payerName' => __('payment.c2b_payer_name'), 'payerUnknown' => __('payment.c2b_payer_unknown'),
+        'autoMatched' => __('payment.c2b_auto_matched'), 'multipleMatches' => __('payment.c2b_multiple_matches'),
+        'searchInvalid' => __('payment.c2b_search_invalid'),
+        'amountMatch' => __('payment.c2b_amount_match'), 'codeMatch' => __('payment.c2b_code_match'),
+        'stkInProgress' => __('payment.c2b_stk_in_progress'),
         'removeExtra' => __('payment.c2b_remove_extra'),
         'giveChange' => __('payment.c2b_give_change_confirm'),
         'approvalChanged' => __('payment.c2b_change_approval_changed'),
@@ -527,6 +532,12 @@ document.addEventListener('DOMContentLoaded', function() {
         if (paymentIdInput) {
             paymentIdInput.value = '';
         }
+        delete row.dataset.c2bAutoSelected;
+        const payerDetails = row.querySelector('.mpesa-payer-details');
+        if (payerDetails) {
+            payerDetails.textContent = '';
+        }
+        row.querySelector('.clear-mpesa-receipt')?.classList.add('hide');
         row.querySelector('.mpesa-receipt-picker')?.classList.add('hide');
         row.querySelector('.payment-amount')?.removeAttribute('readonly');
         const checkStatusButton = row.querySelector('.check-mpesa-status');
@@ -585,6 +596,11 @@ document.addEventListener('DOMContentLoaded', function() {
             finalize.disabled = pending || Array.from(document.querySelectorAll('.payment_row'))
                 .some(paymentRow => paymentRow !== row && paymentRow.dataset.mpesaRequestActive === '1');
         }
+    }
+
+    function hasSelectedDirectMpesaReceipt() {
+        return Array.from(document.querySelectorAll('#payment_rows_div .mpesa_payment_id'))
+            .some(input => input.value);
     }
 
     // Delegate click for sending STK and checking status
@@ -743,6 +759,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     body: JSON.stringify({ phone: normalizedPhone, amount: amount, payment_type: 'sell', location_id: document.getElementById('location_id')?.value || '' })
                 });
                 const data = await readMpesaJsonResponse(res, 'mpesa.initiate sell');
+                if (row.dataset.mpesaRequestActive !== '1' || row.querySelector('.mpesa_payment_id')?.value) return;
                 if (data && data.checkout_request_id) {
                     checkoutInput.value = data.checkout_request_id;
                     statusInput.value = 'pending';
@@ -777,7 +794,7 @@ document.addEventListener('DOMContentLoaded', function() {
                                 // Guard: ensure there are product rows and this payment row hasn't been used yet
                                 var productRowsExist = document.querySelectorAll('table#pos_table tbody .product_row').length > 0;
                                 var alreadyUsed = row.dataset.mpesaUsed && row.dataset.mpesaUsed === '1';
-                                if (!isNaN(bal) && bal <= 0.001 && productRowsExist && !alreadyUsed) {
+                                if (!isNaN(bal) && bal <= 0.001 && productRowsExist && !alreadyUsed && !hasSelectedDirectMpesaReceipt()) {
                                     // mark as used to prevent reuse
                                     row.dataset.mpesaUsed = '1';
                                     let usedInput = row.querySelector('.mpesa_used');
@@ -789,7 +806,9 @@ document.addEventListener('DOMContentLoaded', function() {
                                         row.appendChild(usedInput);
                                     }
                                     usedInput.value = '1';
-                                    setTimeout(function() { document.getElementById('pos-save').click(); }, 200);
+                                    setTimeout(function() {
+                                        if (!hasSelectedDirectMpesaReceipt()) document.getElementById('pos-save').click();
+                                    }, 200);
                                 }
                             }
                         } catch (err) {
@@ -807,6 +826,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
             } catch (err) {
                 console.error(err);
+                if (row.dataset.mpesaRequestActive !== '1' || row.querySelector('.mpesa_payment_id')?.value) return;
                 setMpesaFailedState(statusBadge, statusInput, err.message || mpesaI18n.stkInitiationError);
                 setMpesaRetryButton(sendBtn);
                 setMpesaCheckoutPending(row, false);
@@ -850,6 +870,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     body: JSON.stringify({ checkout_request_id: checkout, phone: normalizedPhoneCheck })
                 });
                 const data = await readMpesaJsonResponse(res, 'mpesa.queryStatus sell');
+                if ((checkoutInput ? checkoutInput.value : '') !== checkout || row.querySelector('.mpesa_payment_id')?.value) return;
 
                 if (isMpesaFinalResponse(data)) {
                     stopMpesaRetryCountdown(sendBtn);
@@ -884,7 +905,7 @@ document.addEventListener('DOMContentLoaded', function() {
                             // Guard: ensure there are product rows and this payment row hasn't been used yet
                             var productRowsExist = document.querySelectorAll('table#pos_table tbody .product_row').length > 0;
                             var alreadyUsed = row.dataset.mpesaUsed && row.dataset.mpesaUsed === '1';
-                            if (!isNaN(bal) && bal <= 0.001 && productRowsExist && !alreadyUsed) {
+                            if (!isNaN(bal) && bal <= 0.001 && productRowsExist && !alreadyUsed && !hasSelectedDirectMpesaReceipt()) {
                                 row.dataset.mpesaUsed = '1';
                                 let usedInput = row.querySelector('.mpesa_used');
                                 if (!usedInput) {
@@ -895,7 +916,9 @@ document.addEventListener('DOMContentLoaded', function() {
                                     row.appendChild(usedInput);
                                 }
                                 usedInput.value = '1';
-                                setTimeout(function() { document.getElementById('pos-save').click(); }, 200);
+                                setTimeout(function() {
+                                    if (!hasSelectedDirectMpesaReceipt()) document.getElementById('pos-save').click();
+                                }, 200);
                             }
                         }
                     } catch (err) {
@@ -911,10 +934,11 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
             } catch (err) {
                 console.error(err);
+                if ((checkoutInput ? checkoutInput.value : '') !== checkout || row.querySelector('.mpesa_payment_id')?.value) return;
                 setMpesaFailedState(statusBadge, statusInput, err.message || mpesaI18n.statusCheckError);
                 setMpesaRetryButton(sendBtn);
             } finally {
-                checkBtn.disabled = false;
+                checkBtn.disabled = !!row.querySelector('.mpesa_payment_id')?.value;
             }
         }
     });
@@ -953,6 +977,11 @@ document.addEventListener('DOMContentLoaded', function() {
                     body: JSON.stringify({ checkout_request_id: checkoutRequestId, phone: phone })
                 });
                 const data = await readMpesaJsonResponse(res, 'mpesa.queryStatus sell poll');
+                if (row.querySelector('.checkout_request_id')?.value !== checkoutRequestId
+                    || row.querySelector('.mpesa_payment_id')?.value) {
+                    stop();
+                    return;
+                }
 
                 if (isMpesaFinalResponse(data)) {
                     stopMpesaRetryCountdown(sendBtn);
@@ -997,7 +1026,7 @@ document.addEventListener('DOMContentLoaded', function() {
                             // Guard: ensure there are product rows and this payment row hasn't been used yet
                             var productRowsExist = document.querySelectorAll('table#pos_table tbody .product_row').length > 0;
                             var alreadyUsed = row.dataset.mpesaUsed && row.dataset.mpesaUsed === '1';
-                            if (!isNaN(bal) && bal <= 0.001 && productRowsExist && !alreadyUsed) {
+                            if (!isNaN(bal) && bal <= 0.001 && productRowsExist && !alreadyUsed && !hasSelectedDirectMpesaReceipt()) {
                                 // trigger finalize just like other payment methods
                                 // mark as used to prevent reuse
                                 row.dataset.mpesaUsed = '1';
@@ -1013,9 +1042,13 @@ document.addEventListener('DOMContentLoaded', function() {
                                 var finalizeBtn = document.getElementById('pos-save');
                                 if (finalizeBtn) {
                                     // give a tiny delay to let ui update
-                                    setTimeout(function() { finalizeBtn.click(); }, 200);
+                                    setTimeout(function() {
+                                        if (!hasSelectedDirectMpesaReceipt()) finalizeBtn.click();
+                                    }, 200);
                                 } else if (window.pos_form_obj && typeof window.pos_form_obj.submit === 'function') {
-                                    setTimeout(function() { window.pos_form_obj.submit(); }, 200);
+                                    setTimeout(function() {
+                                        if (!hasSelectedDirectMpesaReceipt()) window.pos_form_obj.submit();
+                                    }, 200);
                                 }
                             }
                         }
@@ -1044,6 +1077,11 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
             } catch (err) {
                 console.error(err);
+                if (row.querySelector('.checkout_request_id')?.value !== checkoutRequestId
+                    || row.querySelector('.mpesa_payment_id')?.value) {
+                    stop();
+                    return;
+                }
                 setMpesaFailedState(statusBadge, row.querySelector('.mpesa_status'), err.message || mpesaI18n.pollingError);
                 setMpesaRetryButton(sendBtn);
                 setMpesaCheckoutPending(row, false);

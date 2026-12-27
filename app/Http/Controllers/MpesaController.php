@@ -97,6 +97,17 @@ class MpesaController extends Controller
         $this->storeNumber    = $storeNumber ?: $shortCode;
     }
 
+    public function setC2bCredentials(string $consumerKey, string $consumerSecret, string $shortCode): void
+    {
+        if ($consumerKey === '' || $consumerSecret === '' || $shortCode === '') {
+            throw new \InvalidArgumentException('C2B credentials are incomplete.');
+        }
+
+        $this->consumerKey = $consumerKey;
+        $this->consumerSecret = $consumerSecret;
+        $this->shortCode = $shortCode;
+    }
+
     private function hasStkConfiguration(): bool
     {
         return ! empty($this->consumerKey) && ! empty($this->consumerSecret)
@@ -455,14 +466,19 @@ class MpesaController extends Controller
         if (empty($token)) {
             throw new \RuntimeException('Unable to authenticate the M-Pesa C2B registration.');
         }
-        $result = Http::withToken($token)->timeout(30)
+        $response = Http::withToken($token)->timeout(30)
             ->post('https://api.safaricom.co.ke/mpesa/c2b/v2/registerurl', [
                 'ShortCode' => $number,
                 'ResponseType' => 'Completed',
                 'ValidationURL' => $validationUrl,
                 'ConfirmationURL' => $confirmationUrl,
-            ])->throw()->json();
-        if (! is_array($result) || (string) ($result['ResponseCode'] ?? '') !== '0') {
+            ])->throw();
+        $result = $response->json();
+        if (! is_array($result) || ! in_array((string) ($result['ResponseCode'] ?? ''), ['0', '00000000'], true)) {
+            Log::warning('Safaricom C2B registration returned an unconfirmed response.', [
+                'status' => $response->status(),
+                'response_is_json_structured' => is_array($result),
+            ] + app(\App\Services\SafaricomErrorContext::class)->fromResponse($response));
             throw new \RuntimeException($result['errorMessage'] ?? $result['ResponseDescription'] ?? 'M-Pesa C2B URL registration was not confirmed.');
         }
     }
@@ -589,7 +605,10 @@ class MpesaController extends Controller
                         $paymentData['payer_name'] = $payerName;
                     }
                 }
-                $payment->update($paymentData);
+                $payment->fill($paymentData);
+                if (! app(\App\Services\MpesaReceiptGuard::class)->save($payment)) {
+                    return response()->json(['error' => 'Receipt already recorded; manual reconciliation required.'], 409);
+                }
 
                 if (MpesaPayment::normalizePaymentType($payment) === MpesaPayment::TYPE_SUBSCRIPTION) {
                     $activated = app(SubscriptionController::class)->activateSubscription($payment);

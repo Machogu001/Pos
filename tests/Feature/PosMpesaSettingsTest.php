@@ -46,6 +46,463 @@ class PosMpesaSettingsTest extends TestCase
         return [$business, $user, $first, $second];
     }
 
+    public function test_parent_settings_shows_empty_states_when_no_accounts_or_payments_exist(): void
+    {
+        [$business, $user, $location] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('business_settings.access'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$location));
+        Route::middleware('web')->get('/test-empty-parent-settings', [\App\Http\Controllers\PosC2bParentController::class, 'index']);
+
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id])
+            ->get('/test-empty-parent-settings')->assertOk()
+            ->assertSee(__('payment.c2b_parent_empty'))
+            ->assertSee(__('payment.c2b_parent_none_held'));
+    }
+
+    public function test_parent_registration_uses_each_parents_own_encrypted_credentials(): void
+    {
+        [$business, $user, $location] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('business_settings.access'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$location));
+        $first = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'First', 'shortcode' => '7056023',
+            'consumer_key' => 'first-key', 'consumer_secret' => 'first-secret', 'manually_registered_at' => now(),
+        ]);
+        $second = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'Second', 'shortcode' => '7056024',
+            'consumer_key' => 'second-key', 'consumer_secret' => 'second-secret',
+        ]);
+        $first->mappings()->create(['location_id' => $location, 'shortcode' => '7573199']);
+        \App\PosC2bParentConfirmation::create([
+            'parent_id' => $first->id, 'receipt' => 'HELDTEST01', 'recipient' => '7056023',
+            'amount' => 150, 'paid_at' => now(), 'status' => 'held',
+        ]);
+        $this->assertNotSame('first-key', DB::table('pos_c2b_parents')->where('id', $first->id)->value('consumer_key'));
+        config(['mpesa.consumer_key' => 'default-key', 'mpesa.consumer_secret' => 'default-secret']);
+        \Illuminate\Support\Facades\URL::forceScheme('https');
+        Route::middleware('web')->post('/test-parent-register/{parent}', [\App\Http\Controllers\PosC2bParentController::class, 'register']);
+        Route::middleware('web')->get('/test-parent-settings', [\App\Http\Controllers\PosC2bParentController::class, 'index']);
+        Http::fake([
+            'https://api.safaricom.co.ke/oauth/*' => Http::response(['access_token' => 'test-token']),
+            'https://api.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::sequence()
+                ->push(['ResponseCode' => '0'])
+                ->push(['ResponseCode' => '00000000', 'ResponseDescription' => 'Success']),
+        ]);
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id]);
+        $this->get('https://localhost/test-parent-settings')->assertOk()
+            ->assertSee('7056023')->assertSee('7573199')->assertSee('HELDTEST01')
+            ->assertSee(__('payment.c2b_parent_manual_registration'))
+            ->assertSee(__('payment.c2b_parent_not_registered'))
+            ->assertSee(__('payment.c2b_parent_delete'))
+            ->assertSee(__('payment.c2b_parent_delete_confirm'))
+            ->assertDontSee('first-secret')->assertDontSee('first-key');
+        $this->post('https://localhost/test-parent-register/'.$first->id)->assertRedirect();
+        $this->post('https://localhost/test-parent-register/'.$second->id)->assertRedirect();
+        foreach ([$first, $second] as $parent) {
+            Http::assertSent(fn ($request) => str_contains($request->url(), '/oauth/')
+                && $request->hasHeader('Authorization', 'Basic '.base64_encode($parent->consumer_key.':'.$parent->consumer_secret)));
+            Http::assertSent(fn ($request) => str_contains($request->url(), '/registerurl')
+                && $request['ShortCode'] === $parent->shortcode
+                && $request['ResponseType'] === 'Completed'
+                && str_contains($request['ConfirmationURL'], '/c2b/parent/'.$parent->id.'/confirmation')
+                && str_contains($request['ConfirmationURL'], 'signature='));
+            $this->assertNotNull($parent->fresh()->registered_at);
+        }
+        $this->get('https://localhost/test-parent-settings')->assertOk()
+            ->assertSee(__('payment.c2b_parent_registered_at'))
+            ->assertDontSee(__('payment.c2b_parent_manual_registration'));
+        $third = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'Third', 'shortcode' => '7056025',
+            'consumer_key' => 'third-key', 'consumer_secret' => 'third-secret',
+        ]);
+        Http::swap(new \Illuminate\Http\Client\Factory());
+        Http::fake([
+            'https://api.safaricom.co.ke/oauth/*' => Http::response(['access_token' => 'test-token']),
+            'https://api.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::response([
+                'errorCode' => '400.003.02', 'requestId' => 'request-123',
+                'errorMessage' => 'Bad Request - Kindly use your own ShortCode https://example.test/?signature=secret',
+            ], 400),
+        ]);
+        \Illuminate\Support\Facades\Log::shouldReceive('warning')->once()->with(
+            'Safaricom parent C2B registration failed.',
+            [
+                'parent_id' => $third->id, 'exception' => \Illuminate\Http\Client\RequestException::class,
+                'status' => 400, 'safaricom_error_code' => '400.003.02',
+                'safaricom_request_id' => 'request-123',
+                'safaricom_error_message' => 'Bad Request - Kindly use your own ShortCode [redacted URL]',
+            ]
+        );
+        $this->postJson('https://localhost/test-parent-register/'.$third->id)
+            ->assertUnprocessable()->assertJsonValidationErrors('registration');
+        $this->assertNull($third->fresh()->registered_at);
+        \Illuminate\Support\Facades\URL::forceScheme(null);
+    }
+
+    public function test_parent_registration_accepts_safaricom_eight_digit_success_code_only(): void
+    {
+        [$business, $user, $location] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('business_settings.access'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$location));
+        $parent = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'HO', 'shortcode' => '7056023',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        $other = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'Other', 'shortcode' => '7056024',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        \Illuminate\Support\Facades\URL::forceScheme('https');
+        Route::middleware('web')->post('/test-parent-response/{parent}', [\App\Http\Controllers\PosC2bParentController::class, 'register']);
+        Http::fake([
+            'https://api.safaricom.co.ke/oauth/*' => Http::response(['access_token' => 'test-token']),
+            'https://api.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::sequence()
+                ->push(['ResponseCode' => '00000000', 'ResponseDescription' => 'Success'])
+                ->push(['ResponseCode' => '00000001', 'ResponseDescription' => 'Success']),
+        ]);
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id]);
+        $this->post('https://localhost/test-parent-response/'.$parent->id)->assertRedirect()
+            ->assertSessionHas('status.success', 1);
+        $this->assertNotNull($parent->fresh()->registered_at);
+        $this->postJson('https://localhost/test-parent-response/'.$other->id)
+            ->assertUnprocessable()->assertJsonValidationErrors('registration');
+        $this->assertNull($other->fresh()->registered_at);
+        \Illuminate\Support\Facades\URL::forceScheme(null);
+    }
+
+    public function test_unconfirmed_parent_registration_logs_safe_response_details_without_marking_it_registered(): void
+    {
+        [$business, $user, $location] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('business_settings.access'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$location));
+        $parent = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'HO', 'shortcode' => '7056023',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        \Illuminate\Support\Facades\URL::forceScheme('https');
+        Route::middleware('web')->post('/test-parent-unconfirmed/{parent}', [\App\Http\Controllers\PosC2bParentController::class, 'register']);
+        Http::fake([
+            'https://api.safaricom.co.ke/oauth/*' => Http::response(['access_token' => 'test-token']),
+            'https://api.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::response([
+                'ConversationID' => 'AG_123', 'OriginatorCoversationID' => '123-456-1',
+                'ResponseDescription' => 'Unconfirmed https://example.test/?signature=secret token=secret',
+            ]),
+        ]);
+        \Illuminate\Support\Facades\Log::shouldReceive('warning')->once()->with(
+            'Safaricom C2B registration returned an unconfirmed response.',
+            [
+                'status' => 200, 'response_is_json_structured' => true,
+                'safaricom_conversation_id' => 'AG_123', 'safaricom_originator_conversation_id' => '123-456-1',
+                'safaricom_response_description' => 'Unconfirmed [redacted URL] token=[redacted]',
+            ]
+        );
+        \Illuminate\Support\Facades\Log::shouldReceive('warning')->once()->with(
+            'Safaricom did not confirm parent C2B registration.', ['parent_id' => $parent->id]
+        );
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id])
+            ->postJson('https://localhost/test-parent-unconfirmed/'.$parent->id)
+            ->assertUnprocessable()
+            ->assertJsonPath('errors.registration.0', __('payment.c2b_parent_registration_unconfirmed'));
+        $this->assertNull($parent->fresh()->registered_at);
+        \Illuminate\Support\Facades\URL::forceScheme(null);
+    }
+
+    public function test_unused_parent_can_be_deleted_only_with_access_to_all_mapped_branches(): void
+    {
+        [$business, $user, $first, $second] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('business_settings.access'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        $parent = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'HO', 'shortcode' => '7056023',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        $parent->mappings()->create(['location_id' => $first, 'shortcode' => '7573199']);
+        $parent->mappings()->create(['location_id' => $second, 'shortcode' => '7573201']);
+        Route::middleware('web')->delete('/test-delete-parent/{parent}', [\App\Http\Controllers\PosC2bParentController::class, 'destroy']);
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id]);
+
+        $this->deleteJson('/test-delete-parent/'.$parent->id)
+            ->assertUnprocessable()->assertJsonValidationErrors('parent');
+        $this->assertDatabaseHas('pos_c2b_parents', ['id' => $parent->id]);
+        $this->assertSame(2, $parent->mappings()->count());
+
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$second));
+        $this->delete('/test-delete-parent/'.$parent->id)->assertRedirect(route('business.pos-c2b-parents.index'));
+        $this->assertDatabaseMissing('pos_c2b_parents', ['id' => $parent->id]);
+        $this->assertDatabaseMissing('pos_c2b_parent_mappings', ['parent_id' => $parent->id]);
+    }
+
+    public function test_parent_with_payment_history_or_from_another_business_cannot_be_deleted(): void
+    {
+        [$business, $user, $location] = $this->fixture();
+        [$otherBusiness] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('business_settings.access'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$location));
+        $parent = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'HO', 'shortcode' => '7056023',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        $parent->mappings()->create(['location_id' => $location, 'shortcode' => '7573199']);
+        \App\PosC2bParentConfirmation::create([
+            'parent_id' => $parent->id, 'receipt' => 'HELDTEST02', 'recipient' => '7056023',
+            'amount' => 1, 'paid_at' => now(), 'status' => 'held',
+        ]);
+        $other = \App\PosC2bParent::create([
+            'business_id' => $otherBusiness->id, 'name' => 'Other', 'shortcode' => '7056024',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        Route::middleware('web')->delete('/test-delete-parent/{parent}', [\App\Http\Controllers\PosC2bParentController::class, 'destroy']);
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id]);
+
+        $this->deleteJson('/test-delete-parent/'.$parent->id)
+            ->assertUnprocessable()->assertJsonValidationErrors('parent');
+        $this->deleteJson('/test-delete-parent/'.$other->id)->assertForbidden();
+        $this->assertDatabaseHas('pos_c2b_parents', ['id' => $parent->id]);
+        $this->assertDatabaseHas('pos_c2b_parent_mappings', ['parent_id' => $parent->id]);
+        $this->assertDatabaseHas('pos_c2b_parent_confirmations', ['parent_id' => $parent->id, 'receipt' => 'HELDTEST02']);
+        $this->assertDatabaseHas('pos_c2b_parents', ['id' => $other->id]);
+    }
+
+    public function test_parent_callbacks_route_mapped_receipts_and_hold_unknown_or_parent_recipients(): void
+    {
+        [$business, $user, $first, $second] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('business_settings.access'));
+        $user->givePermissionTo(Permission::findOrCreate('sell.create'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$second));
+        $parent = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'HO', 'shortcode' => '7056023',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        $parent->mappings()->create(['location_id' => $first, 'shortcode' => '7579199']);
+        $url = \Illuminate\Support\Facades\URL::signedRoute('pos.c2b.parent.confirmation', ['parent' => $parent->id]);
+        $data = [
+            'TransID' => 'PARENT001', 'TransAmount' => '150.00', 'BusinessShortCode' => '7579199',
+            'TransTime' => now()->format('YmdHis'), 'MSISDN' => '2547 ***** 126', 'FirstName' => 'Jane',
+        ];
+        $this->postJson(route('pos.c2b.parent.confirmation', $parent->id), $data)->assertForbidden();
+        $this->postJson($url, $data)->assertOk();
+        $this->postJson($url, $data)->assertOk();
+        $this->assertDatabaseHas('mpesa_payments', [
+            'business_id' => $business->id, 'pos_location_id' => $first,
+            'c2b_receipt_id' => 'PARENT001', 'phone_number' => '2547 ***** 126',
+        ]);
+        $this->assertSame(1, MpesaPayment::where('mpesa_receipt_number', 'PARENT001')->count());
+        $data['TransAmount'] = '151.00';
+        $this->postJson($url, $data)->assertOk();
+        $data['TransAmount'] = '150.00';
+        $data['TransID'] = 'PARENT002';
+        $data['BusinessShortCode'] = '7056023';
+        unset($data['MSISDN']);
+        $this->postJson($url, $data)->assertOk();
+        $held = \App\PosC2bParentConfirmation::where('receipt', 'PARENT002')->firstOrFail();
+        $this->assertSame('held', $held->status);
+        $this->assertDatabaseMissing('mpesa_payments', ['mpesa_receipt_number' => 'PARENT002']);
+        Route::middleware('web')->get('/test-parent-receipts', [\App\Http\Controllers\PosMpesaC2bController::class, 'receipts']);
+        Route::middleware('web')->post('/test-parent-assign/{confirmation}', [\App\Http\Controllers\PosC2bParentController::class, 'assign']);
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id]);
+        $this->getJson('/test-parent-receipts?location_id='.$second.'&amount=150')->assertJsonCount(0, 'receipts');
+        $this
+            ->post('/test-parent-assign/'.$held->id, ['location_id' => $second])->assertRedirect();
+        $this->assertDatabaseHas('pos_c2b_parent_confirmations', [
+            'id' => $held->id, 'status' => 'matched', 'location_id' => $second, 'assigned_by' => $user->id,
+        ]);
+        $this->assertDatabaseHas('mpesa_payments', [
+            'mpesa_receipt_number' => 'PARENT002', 'pos_location_id' => $second, 'phone_number' => '',
+        ]);
+        $this->getJson('/test-parent-receipts?location_id='.$second.'&amount=150')->assertJsonCount(1, 'receipts');
+    }
+
+    public function test_parent_mapping_and_held_assignment_respect_branch_authorization_and_conflicts(): void
+    {
+        [$business, $user, $first, $second] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('business_settings.access'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        $parent = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'HO', 'shortcode' => '7056023',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        Route::middleware('web')->post('/test-parent-map/{parent}', [\App\Http\Controllers\PosC2bParentController::class, 'map']);
+        Route::middleware('web')->post('/test-parent-assign/{confirmation}', [\App\Http\Controllers\PosC2bParentController::class, 'assign']);
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id]);
+        $this->postJson('/test-parent-map/'.$parent->id, [
+            'location_id' => $first, 'shortcode' => '7056023',
+        ])->assertUnprocessable()->assertJsonValidationErrors('shortcode');
+        $this->postJson('/test-parent-map/'.$parent->id, [
+            'location_id' => $second, 'shortcode' => '7573201',
+        ])->assertNotFound();
+        $this->postJson('/test-parent-map/'.$parent->id, [
+            'location_id' => $first, 'shortcode' => '7579199',
+        ])->assertRedirect();
+        $url = \Illuminate\Support\Facades\URL::signedRoute('pos.c2b.parent.confirmation', ['parent' => $parent->id]);
+        $data = [
+            'TransID' => 'CONFLICT001', 'TransAmount' => '150.00', 'BusinessShortCode' => '9999999',
+            'TransTime' => now()->format('YmdHis'), 'MSISDN' => '254712345678',
+        ];
+        $this->postJson($url, $data)->assertOk();
+        $held = \App\PosC2bParentConfirmation::where('receipt', 'CONFLICT001')->firstOrFail();
+        $this->postJson('/test-parent-assign/'.$held->id, ['location_id' => $second])->assertNotFound();
+        $existing = MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $second,
+            'phone_number' => '254712345678', 'amount' => 150, 'payment_type' => 'sell',
+            'account_reference' => 'OTHER-BRANCH', 'transaction_status' => 'paid',
+            'mpesa_receipt_number' => 'CONFLICT001',
+        ]);
+        $this->postJson('/test-parent-assign/'.$held->id, ['location_id' => $first])
+            ->assertRedirect();
+        $this->assertSame('duplicate', $held->fresh()->status);
+        $this->assertSame($existing->id, $held->fresh()->mpesa_payment_id);
+        $this->assertSame(1, MpesaPayment::where('mpesa_receipt_number', 'CONFLICT001')->count());
+    }
+
+    public function test_parent_duplicate_is_not_held_even_for_unmapped_or_conflicting_details(): void
+    {
+        [$business, , $first] = $this->fixture();
+        $parent = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'HO', 'shortcode' => '7056023',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        $existing = MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $first, 'phone_number' => '254712345678',
+            'amount' => 150, 'payment_type' => 'sell', 'account_reference' => 'EXISTING-STK',
+            'transaction_status' => 'paid', 'mpesa_receipt_number' => 'EXISTING001',
+        ]);
+        $url = \Illuminate\Support\Facades\URL::signedRoute('pos.c2b.parent.confirmation', ['parent' => $parent->id]);
+        $data = [
+            'TransID' => 'EXISTING001', 'TransAmount' => '151.00', 'BusinessShortCode' => '7056023',
+            'TransTime' => now()->format('YmdHis'), 'MSISDN' => '254712345678',
+        ];
+        $this->postJson($url, $data)->assertOk();
+        $this->postJson($url, $data)->assertOk();
+        $this->assertDatabaseHas('pos_c2b_parent_confirmations', [
+            'receipt' => 'EXISTING001', 'status' => 'duplicate', 'mpesa_payment_id' => $existing->id,
+        ]);
+        $this->assertSame(1, MpesaPayment::where('mpesa_receipt_number', 'EXISTING001')->count());
+        $this->assertNull($existing->fresh()->consumed_by_transaction_id);
+    }
+
+    public function test_held_parent_callback_becomes_duplicate_when_stk_arrives_later(): void
+    {
+        [$business, $user, $first] = $this->fixture();
+        $parent = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'HO', 'shortcode' => '7056023',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        $url = \Illuminate\Support\Facades\URL::signedRoute('pos.c2b.parent.confirmation', ['parent' => $parent->id]);
+        foreach ([MpesaController::class, \App\Http\Controllers\MpesaCallbackController::class] as $index => $controller) {
+            $receipt = 'HELDSTK00'.$index;
+            $this->postJson($url, [
+                'TransID' => $receipt, 'TransAmount' => '150.00', 'BusinessShortCode' => '7056023',
+                'TransTime' => now()->format('YmdHis'), 'MSISDN' => '254712345678',
+            ])->assertOk();
+            $payment = MpesaPayment::create([
+                'business_id' => $business->id, 'user_id' => $user->id, 'pos_location_id' => $first,
+                'phone_number' => '254712345678', 'amount' => 150, 'payment_type' => 'sell',
+                'account_reference' => 'HELD-STK-'.$index, 'transaction_status' => 'pending',
+                'merchant_request_id' => 'held-merchant-'.$index, 'checkout_request_id' => 'held-checkout-'.$index,
+            ]);
+            $body = ['Body' => ['stkCallback' => [
+                'MerchantRequestID' => 'held-merchant-'.$index, 'CheckoutRequestID' => 'held-checkout-'.$index,
+                'ResultCode' => 0, 'ResultDesc' => 'Success', 'CallbackMetadata' => ['Item' => [
+                    ['Name' => 'Amount', 'Value' => 150], ['Name' => 'PhoneNumber', 'Value' => '254712345678'],
+                    ['Name' => 'MpesaReceiptNumber', 'Value' => $receipt],
+                ]],
+            ]]];
+            $request = \Illuminate\Http\Request::create('/test', 'POST', [], [], [],
+                ['CONTENT_TYPE' => 'application/json'], json_encode($body));
+            $this->assertSame(200, app($controller)->handleCallback($request)->getStatusCode());
+            $this->assertDatabaseHas('pos_c2b_parent_confirmations', [
+                'receipt' => $receipt, 'status' => 'duplicate', 'mpesa_payment_id' => $payment->id,
+            ]);
+            $this->assertNull($payment->fresh()->consumed_by_transaction_id);
+        }
+    }
+
+    public function test_held_parent_callback_becomes_duplicate_when_branch_callback_arrives_later(): void
+    {
+        [$business, , $first] = $this->fixture();
+        $parent = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'HO', 'shortcode' => '7056023',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        DB::table('business_locations')->where('id', $first)->update(['pos_mpesa_c2b_shortcode' => '5426425']);
+        $data = [
+            'TransID' => 'HELDBRANCH01', 'TransAmount' => '150.00', 'BusinessShortCode' => '7056023',
+            'TransTime' => now()->format('YmdHis'), 'MSISDN' => '254712345678',
+        ];
+        $parentUrl = \Illuminate\Support\Facades\URL::signedRoute('pos.c2b.parent.confirmation', ['parent' => $parent->id]);
+        $this->postJson($parentUrl, $data)->assertOk();
+        $this->assertDatabaseHas('pos_c2b_parent_confirmations', ['receipt' => 'HELDBRANCH01', 'status' => 'held']);
+        $data['BusinessShortCode'] = '5426425';
+        $branchUrl = \Illuminate\Support\Facades\URL::signedRoute('pos.c2b.confirmation', ['location' => $first]);
+        $this->postJson($branchUrl, $data)->assertOk();
+        $payment = MpesaPayment::where('mpesa_receipt_number', 'HELDBRANCH01')->firstOrFail();
+        $this->assertDatabaseHas('pos_c2b_parent_confirmations', [
+            'receipt' => 'HELDBRANCH01', 'status' => 'duplicate', 'mpesa_payment_id' => $payment->id,
+        ]);
+        $this->assertNull($payment->consumed_by_transaction_id);
+    }
+
+    public function test_parent_and_stk_receipts_cannot_be_recorded_twice_in_either_order(): void
+    {
+        [$business, $user, $first] = $this->fixture();
+        $parent = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'HO', 'shortcode' => '7056023',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        $parent->mappings()->create(['location_id' => $first, 'shortcode' => '7579199']);
+        $url = \Illuminate\Support\Facades\URL::signedRoute('pos.c2b.parent.confirmation', ['parent' => $parent->id]);
+        $data = [
+            'TransID' => 'PARENTSTK01', 'TransAmount' => '150.00', 'BusinessShortCode' => '7579199',
+            'TransTime' => now()->format('YmdHis'), 'MSISDN' => '254712345678',
+        ];
+        $this->postJson($url, $data)->assertOk();
+        foreach ([MpesaController::class, \App\Http\Controllers\MpesaCallbackController::class] as $index => $controller) {
+            $payment = MpesaPayment::create([
+                'business_id' => $business->id, 'user_id' => $user->id, 'pos_location_id' => $first,
+                'phone_number' => '254712345678', 'amount' => 150, 'payment_type' => 'sell',
+                'account_reference' => 'PARENT-DUP-'.$index, 'transaction_status' => 'pending',
+                'merchant_request_id' => 'dup-merchant-'.$index, 'checkout_request_id' => 'dup-checkout-'.$index,
+            ]);
+            $body = ['Body' => ['stkCallback' => [
+                'MerchantRequestID' => 'dup-merchant-'.$index, 'CheckoutRequestID' => 'dup-checkout-'.$index,
+                'ResultCode' => 0, 'ResultDesc' => 'Success', 'CallbackMetadata' => ['Item' => [
+                    ['Name' => 'Amount', 'Value' => 150],
+                    ['Name' => 'PhoneNumber', 'Value' => '254712345678'],
+                    ['Name' => 'MpesaReceiptNumber', 'Value' => 'PARENTSTK01'],
+                ]],
+            ]]];
+            $request = \Illuminate\Http\Request::create('/test', 'POST', [], [], [],
+                ['CONTENT_TYPE' => 'application/json'], json_encode($body));
+            $this->assertSame(409, app($controller)->handleCallback($request)->getStatusCode());
+            $this->assertSame('pending', $payment->fresh()->transaction_status);
+        }
+        $this->assertSame(1, MpesaPayment::where('mpesa_receipt_number', 'PARENTSTK01')->count());
+        $sale = \App\Transaction::create([
+            'business_id' => $business->id, 'location_id' => $first, 'type' => 'sell',
+            'status' => 'final', 'payment_status' => 'paid', 'transaction_date' => now(),
+            'total_before_tax' => 150, 'final_total' => 150, 'created_by' => $user->id,
+        ]);
+        $stk = MpesaPayment::create([
+            'business_id' => $business->id, 'user_id' => $user->id, 'pos_location_id' => $first,
+            'phone_number' => '254712345678', 'amount' => 150, 'payment_type' => 'sell',
+            'account_reference' => 'STK-BEFORE-PARENT', 'transaction_status' => 'paid',
+            'mpesa_receipt_number' => 'PARENTSTK02', 'consumed_by_transaction_id' => $sale->id,
+            'consumed_at' => now(),
+        ]);
+        $data['TransID'] = 'PARENTSTK02';
+        $this->postJson($url, $data)->assertOk();
+        $this->assertDatabaseHas('pos_c2b_parent_confirmations', [
+            'receipt' => 'PARENTSTK02', 'status' => 'duplicate', 'mpesa_payment_id' => $stk->id,
+        ]);
+        $this->assertSame(1, MpesaPayment::where('mpesa_receipt_number', 'PARENTSTK02')->count());
+        $this->assertEquals($sale->id, $stk->fresh()->consumed_by_transaction_id);
+        $user->givePermissionTo(Permission::findOrCreate('sell.create'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        Route::middleware('web')->get('/test-stk-duplicate-receipts', [\App\Http\Controllers\PosMpesaC2bController::class, 'receipts']);
+        $this->actingAs($user)->getJson('/test-stk-duplicate-receipts?location_id='.$first.'&search=PARENTSTK02')
+            ->assertOk()->assertJsonCount(0, 'receipts');
+    }
+
     public function test_c2b_callbacks_require_signed_urls_and_store_branch_receipts_once(): void
     {
         [$business, , $first, $second] = $this->fixture();
@@ -84,7 +541,8 @@ class PosMpesaSettingsTest extends TestCase
                 'merchant_request_id' => 'merchant-'.$index, 'checkout_request_id' => 'checkout-'.$index,
                 'transaction_status' => 'pending',
             ]);
-            $callback = function (array $additionalItems, string $receipt = 'TESTRECEIPT') use ($controller, $index) {
+            $callback = function (array $additionalItems, ?string $receipt = null) use ($controller, $index) {
+                $receipt = $receipt ?? 'TESTRECEIPT'.$index;
                 $body = ['Body' => ['stkCallback' => [
                     'MerchantRequestID' => 'merchant-'.$index, 'CheckoutRequestID' => 'checkout-'.$index,
                     'ResultCode' => 0, 'ResultDesc' => 'Success',
@@ -102,7 +560,7 @@ class PosMpesaSettingsTest extends TestCase
             };
             $this->assertSame(200, $callback([])->getStatusCode());
             $this->assertNull($payment->fresh()->payer_name);
-            $this->assertSame('TESTRECEIPT', $payment->fresh()->mpesa_receipt_number);
+            $this->assertSame('TESTRECEIPT'.$index, $payment->fresh()->mpesa_receipt_number);
             $name = [
                 ['Name' => 'FirstName', 'Value' => '  Jane '],
                 ['Name' => 'MiddleName', 'Value' => 'A'],
@@ -114,7 +572,7 @@ class PosMpesaSettingsTest extends TestCase
             $this->assertSame('Jane A Doe', $payment->fresh()->payer_name);
             $callback([['Name' => 'FirstName', 'Value' => 'Other']], 'WRONGRECEIPT');
             $this->assertSame('Jane A Doe', $payment->fresh()->payer_name);
-            $this->assertSame('TESTRECEIPT', $payment->fresh()->mpesa_receipt_number);
+            $this->assertSame('TESTRECEIPT'.$index, $payment->fresh()->mpesa_receipt_number);
         }
     }
 
@@ -165,8 +623,10 @@ class PosMpesaSettingsTest extends TestCase
         $this->actingAs($user);
         $this->getJson('http://localhost/test-shared-c2b-receipts?location_id='.$first.'&amount=15')->assertJsonCount(1, 'receipts');
         $this->getJson('http://localhost/test-shared-c2b-receipts?location_id='.$second.'&amount=15')->assertJsonCount(1, 'receipts');
+        $this->getJson('http://localhost/test-shared-c2b-receipts?location_id='.$second.'&search=0001')->assertJsonCount(1, 'receipts');
         $receipt->update(['pos_location_id' => $second]);
         $this->getJson('http://localhost/test-shared-c2b-receipts?location_id='.$first.'&amount=15')->assertJsonCount(0, 'receipts');
+        $this->getJson('http://localhost/test-shared-c2b-receipts?location_id='.$first.'&search=0001')->assertJsonCount(0, 'receipts');
         $this->postJson($url, $data)->assertOk();
         $this->assertSame(1, MpesaPayment::where('mpesa_receipt_number', 'SHARED0001')->count());
     }
@@ -326,14 +786,24 @@ class PosMpesaSettingsTest extends TestCase
                 'phone_number' => '254712345678', 'amount' => $item['amount'] ?? 15,
                 'account_reference' => $item['id'], 'c2b_receipt_id' => $item['id'],
                 'mpesa_receipt_number' => $item['id'], 'payment_type' => $item['type'],
+                'payer_name' => 'Jane Customer',
                 'transaction_status' => 'paid', 'consumed_by_transaction_id' => $item['used'],
                 'paid_at' => $item['paid_at'],
             ]);
         }
         $this->getJson('http://localhost/test-c2b-receipts?location_id='.$first.'&amount=15')
-            ->assertOk()->assertJsonCount(1, 'receipts')->assertJsonPath('receipts.0.mpesa_receipt_number', 'AVAILABLE1');
+            ->assertOk()->assertJsonCount(1, 'receipts')->assertJsonPath('receipts.0.mpesa_receipt_number', 'AVAILABLE1')
+            ->assertJsonPath('receipts.0.payer_name', 'Jane Customer');
         $this->getJson('http://localhost/test-c2b-receipts?location_id='.$first.'&amount=20')
             ->assertOk()->assertJsonCount(1, 'receipts')->assertJsonPath('receipts.0.mpesa_receipt_number', 'AMOUNTDIFF');
+        $this->getJson('http://localhost/test-c2b-receipts?location_id='.$first.'&receipt=available1')
+            ->assertOk()->assertJsonCount(1, 'receipts')->assertJsonPath('receipts.0.mpesa_receipt_number', 'AVAILABLE1');
+        foreach (['OTHER00001', 'USED000001', 'OLD0000001', 'SUB0000001'] as $receipt) {
+            $this->getJson('http://localhost/test-c2b-receipts?location_id='.$first.'&receipt='.$receipt)
+                ->assertOk()->assertJsonCount(0, 'receipts');
+        }
+        $this->getJson('http://localhost/test-c2b-receipts?location_id='.$first.'&receipt=bad')
+            ->assertUnprocessable()->assertJsonValidationErrors('receipt');
         $this->getJson('http://localhost/test-c2b-receipts?location_id='.$second.'&amount=15')->assertForbidden();
         $this->getJson('http://localhost/test-c2b-receipts?location_id='.$foreign.'&amount=15')->assertForbidden();
         $this->getJson('http://localhost/test-c2b-receipts?location_id='.$first)
@@ -343,6 +813,47 @@ class PosMpesaSettingsTest extends TestCase
         $this->actingAs($user->fresh())
             ->getJson('http://localhost/test-c2b-receipts?location_id='.$first.'&amount=15')
             ->assertOk()->assertJsonCount(2, 'receipts');
+    }
+
+    public function test_combined_receipt_search_matches_full_amount_or_code_without_exposing_unavailable_payments(): void
+    {
+        [$business, $user, $first, $second] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('sell.create'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        Route::middleware('web')->get('/test-c2b-search', [\App\Http\Controllers\PosMpesaC2bController::class, 'receipts']);
+        foreach ([
+            ['id' => 'ABCDEF9999', 'amount' => 180, 'location' => $first],
+            ['id' => 'AMOUNTTEST', 'amount' => 1800, 'location' => $first],
+            ['id' => 'CODEXX1800', 'amount' => 25, 'location' => $first],
+            ['id' => 'USEDXX1800', 'amount' => 25, 'location' => $first, 'used' => 999],
+            ['id' => 'OTHERX1800', 'amount' => 1800, 'location' => $second],
+            ['id' => 'UNPAID1800', 'amount' => 1800, 'location' => $first, 'status' => 'pending'],
+        ] as $item) {
+            MpesaPayment::create([
+                'business_id' => $business->id, 'pos_location_id' => $item['location'],
+                'phone_number' => '254712345678', 'amount' => $item['amount'],
+                'account_reference' => $item['id'], 'c2b_receipt_id' => $item['id'],
+                'mpesa_receipt_number' => $item['id'], 'payment_type' => 'sell',
+                'transaction_status' => $item['status'] ?? 'paid',
+                'consumed_by_transaction_id' => $item['used'] ?? null, 'paid_at' => now(),
+            ]);
+        }
+        $this->actingAs($user);
+        $this->getJson('/test-c2b-search?location_id='.$first.'&search=180')
+            ->assertOk()->assertJsonCount(1, 'receipts')->assertJsonPath('receipts.0.mpesa_receipt_number', 'ABCDEF9999');
+        $this->getJson('/test-c2b-search?location_id='.$first.'&search=1800')
+            ->assertOk()->assertJsonCount(2, 'receipts')
+            ->assertJsonFragment(['mpesa_receipt_number' => 'AMOUNTTEST'])
+            ->assertJsonFragment(['mpesa_receipt_number' => 'CODEXX1800']);
+        foreach (['codexx1800', 'code', 'xx1800', '1800'] as $term) {
+            $this->getJson('/test-c2b-search?location_id='.$first.'&search='.$term)
+                ->assertOk()->assertJsonFragment(['mpesa_receipt_number' => 'CODEXX1800']);
+        }
+        foreach (['abc', '12%25', '0.00'] as $invalid) {
+            $this->getJson('/test-c2b-search?location_id='.$first.'&search='.$invalid)
+                ->assertUnprocessable()->assertJsonValidationErrors('search');
+        }
+        $this->getJson('/test-c2b-search?location_id='.$second.'&search=1800')->assertForbidden();
     }
 
     public function test_c2b_registration_uses_saved_branch_number_and_authenticated_callback_urls(): void
@@ -359,7 +870,9 @@ class PosMpesaSettingsTest extends TestCase
         Route::middleware('web')->post('/test-c2b-register/{location}', [\App\Http\Controllers\PosMpesaC2bController::class, 'register']);
         Http::fake([
             'https://api.safaricom.co.ke/oauth/*' => Http::response(['access_token' => 'test-token']),
-            'https://api.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::response(['ResponseCode' => '0']),
+            'https://api.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::sequence()
+                ->push(['ResponseCode' => '0'])
+                ->push(['ResponseCode' => '00000000', 'ResponseDescription' => 'Success']),
         ]);
         $input = ['type' => 'till', 'number' => '5426425', 'shared' => false];
         $this->actingAs($user)->postJson('https://localhost/test-c2b-register/'.$first, $input)->assertOk();
@@ -382,8 +895,38 @@ class PosMpesaSettingsTest extends TestCase
         Http::swap(new \Illuminate\Http\Client\Factory());
         Http::fake([
             'https://api.safaricom.co.ke/oauth/*' => Http::response(['access_token' => 'test-token']),
-            'https://api.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::response(['errorMessage' => 'C2B not enabled'], 403),
+            'https://api.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::response([
+                'errorCode' => '400.002.02', 'requestId' => 'request-123',
+                'errorMessage' => 'Bad Request - Invalid ValidationURL - URL has the word MPESA: https://example.test/?signature=secret',
+            ], 400),
         ]);
+        \Illuminate\Support\Facades\Log::shouldReceive('warning')->once()->with(
+            'Safaricom C2B registration request failed.',
+            [
+                'location_id' => $first, 'exception' => \Illuminate\Http\Client\RequestException::class,
+                'status' => 400, 'safaricom_error_code' => '400.002.02', 'safaricom_request_id' => 'request-123',
+                'safaricom_error_message' => 'Bad Request - Invalid ValidationURL - URL has the word MPESA: [redacted URL]',
+            ]
+        );
+        $this->postJson('https://localhost/test-c2b-register/'.$first, $input)
+            ->assertUnprocessable()->assertJsonValidationErrors('c2b');
+        Http::swap(new \Illuminate\Http\Client\Factory());
+        Http::fake([
+            'https://api.safaricom.co.ke/oauth/*' => Http::response(['access_token' => 'test-token']),
+            'https://api.safaricom.co.ke/mpesa/c2b/v2/registerurl' => Http::response([
+                'errorCode' => 'https://example.test/callback?signature=secret',
+                'requestId' => ['unexpected'],
+                'errorMessage' => "Invalid ValidationURL signature=secret-token\npassword:pass-secret Bearer access-token",
+            ], 400),
+        ]);
+        \Illuminate\Support\Facades\Log::shouldReceive('warning')->once()->with(
+            'Safaricom C2B registration request failed.',
+            [
+                'location_id' => $first, 'exception' => \Illuminate\Http\Client\RequestException::class,
+                'status' => 400,
+                'safaricom_error_message' => 'Invalid ValidationURL signature=[redacted] password=[redacted] Bearer [redacted]',
+            ]
+        );
         $this->postJson('https://localhost/test-c2b-register/'.$first, $input)
             ->assertUnprocessable()->assertJsonValidationErrors('c2b');
         \Illuminate\Support\Facades\URL::forceScheme(null);

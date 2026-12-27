@@ -62,10 +62,14 @@ class PosMpesaC2bController extends Controller
         try {
             $controller->registerC2bUrls($number, $validationUrl, $confirmationUrl);
         } catch (\Illuminate\Http\Client\ConnectionException | \Illuminate\Http\Client\RequestException $e) {
-            Log::warning('Safaricom C2B registration request failed.', [
+            $context = [
                 'location_id' => $location->id, 'exception' => get_class($e),
                 'status' => $e instanceof \Illuminate\Http\Client\RequestException ? $e->response->status() : null,
-            ]);
+            ];
+            if ($e instanceof \Illuminate\Http\Client\RequestException) {
+                $context += app(\App\Services\SafaricomErrorContext::class)->fromResponse($e->response);
+            }
+            Log::warning('Safaricom C2B registration request failed.', $context);
             throw ValidationException::withMessages(['c2b' => __('payment.c2b_registration_failed')]);
         } catch (\RuntimeException $e) {
             Log::warning('Safaricom did not confirm C2B registration.', ['location_id' => $location->id]);
@@ -103,6 +107,7 @@ class PosMpesaC2bController extends Controller
                 if ($payerName !== '' && empty($existing->payer_name)) {
                     $existing->update(['payer_name' => $payerName]);
                 }
+                app(\App\Services\PosC2bParentReceiptService::class)->markHeldDuplicates($existing);
                 return;
             }
             $attributes = [
@@ -123,7 +128,8 @@ class PosMpesaC2bController extends Controller
             if ($shared) {
                 $attributes['c2b_shared'] = true;
             }
-            MpesaPayment::create($attributes);
+            $payment = MpesaPayment::create($attributes);
+            app(\App\Services\PosC2bParentReceiptService::class)->markHeldDuplicates($payment);
         });
         return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Received']);
     }
@@ -133,11 +139,19 @@ class PosMpesaC2bController extends Controller
         abort_unless($request->user()->can('sell.create') || $request->user()->can('direct_sell.access'), 403);
         $data = $request->validate([
             'location_id' => 'required|integer',
-            'amount' => 'required|numeric|min:0.01|max:99999999.99',
+            'amount' => 'nullable|required_without_all:receipt,search|numeric|min:0.01|max:99999999.99',
+            'receipt' => ['nullable', 'required_without_all:amount,search', 'regex:/^[A-Za-z0-9]{5,20}$/'],
+            'search' => ['nullable', 'required_without_all:amount,receipt', 'string',
+                'regex:/^(?:[A-Za-z0-9]{4,20}|\d{1,8}(?:\.\d{1,2})?)$/'],
         ]);
+        $search = strtoupper($data['search'] ?? '');
+        $amountSearch = preg_match('/^\d{1,8}(?:\.\d{1,2})?$/', $search) && (float) $search > 0;
+        $codeSearch = preg_match('/^[A-Z0-9]{4,20}$/', $search);
+        if ($search !== '' && ! $amountSearch && ! $codeSearch) {
+            throw ValidationException::withMessages(['search' => __('payment.c2b_search_invalid')]);
+        }
         $location = BusinessLocation::findOrFail($data['location_id']);
         $this->authorizeLocation($request, $location);
-        $amount = number_format((float) $data['amount'], 2, '.', '');
         $receipts = MpesaPayment::where('business_id', $location->business_id)
             ->where(function ($query) use ($location) {
                 $query->where('pos_location_id', $location->id);
@@ -149,7 +163,26 @@ class PosMpesaC2bController extends Controller
             })
             ->where('payment_type', MpesaPayment::TYPE_SELL)->where('transaction_status', 'paid')
             ->whereNotNull('c2b_receipt_id')->whereNull('consumed_by_transaction_id')
-            ->where('amount', $amount)
+            ->when(! empty($data['amount']), function ($query) use ($data) {
+                $query->where('amount', number_format((float) $data['amount'], 2, '.', ''));
+            })
+            ->when(! empty($data['receipt']), function ($query) use ($data) {
+                $query->where('mpesa_receipt_number', strtoupper($data['receipt']));
+            })
+            ->when($search !== '', function ($query) use ($search, $amountSearch, $codeSearch) {
+                $query->where(function ($matches) use ($search, $amountSearch, $codeSearch) {
+                    if ($amountSearch) {
+                        $matches->where('amount', number_format((float) $search, 2, '.', ''));
+                    }
+                    if ($codeSearch) {
+                        $method = $amountSearch ? 'orWhere' : 'where';
+                        $matches->$method(function ($codes) use ($search) {
+                            $codes->where('mpesa_receipt_number', 'like', $search.'%')
+                                ->orWhere('mpesa_receipt_number', 'like', '%'.$search);
+                        });
+                    }
+                });
+            })
             ->when(! $request->user()->hasRole('Admin#'.$location->business_id), function ($query) {
                 $query->whereDate('paid_at', now()->toDateString());
             })

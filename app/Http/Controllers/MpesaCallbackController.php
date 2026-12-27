@@ -193,7 +193,9 @@ class MpesaCallbackController extends Controller
         Log::warning("❌ M-Pesa Payment Failed | Reason: $resultDesc | ID: $merchantRequestID");
     }
 
-    $payment->save();
+    if (! app(\App\Services\MpesaReceiptGuard::class)->save($payment)) {
+        return response()->json(['error' => 'Receipt already recorded; manual reconciliation required.'], 409);
+    }
 
     if ($shouldSendResumeSms) {
         try {
