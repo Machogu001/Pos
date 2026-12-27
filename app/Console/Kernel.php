@@ -46,6 +46,7 @@ class Kernel extends ConsoleKernel
         $email = config('mail.username');
 
         $schedule->command('business-central:sync --scheduled')->everyMinute()->withoutOverlapping(10);
+        $schedule->command('mpesa:prune-failed')->everyFiveMinutes()->withoutOverlapping(10);
         // Delta runs skip BC records deleted or missed between syncs; one
         // nightly full pass reconciles everything.
         $fullSyncTime = '03:15';

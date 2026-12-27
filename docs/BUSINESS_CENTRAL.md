@@ -596,6 +596,32 @@ another uses its receipt number. If C2B arrives first, a later
 STK callback with the same receipt is rejected and logged for reconciliation;
 the cashier can use the existing eligible C2B receipt. If Safaricom omits the
 phone number, no number is invented; the cashier must enter one at finalization.
+Under **Sale → M-Pesa transactions**, business admins and roles granted
+**View M-Pesa transactions** can search the business's recorded STK and C2B
+payments, including subscription and purchase payments, and see their sale
+links. Non-admin users see only their permitted branches; business admins also
+see branchless payments and held parent confirmations. Records without a
+business ID cannot be attributed safely and are not listed. The date range
+defaults to today and uses day/month/year; the confirmed total follows the
+filters across all pages, includes held C2B confirmations, and excludes failed
+and pending attempts. The page is
+read-only unless a business admin or a role with both **View M-Pesa transactions**
+and **Delete failed M-Pesa transactions** selects failed records for permanent
+deletion. Select all applies only to the current page. Records with a receipt,
+payment, sale, or other linked record cannot be deleted. Deleting a failed
+request prevents later callbacks from updating it; verify its outcome first.
+The **Hide failed** status filter hides failed records without deleting them.
+Business admins can configure **Automatic failed-transaction cleanup** on the
+M-Pesa transactions page. The minimum retention is 30 minutes, measured from
+the record's last update while failed. When enabled, cleanup runs about every
+five minutes and applies the same receipt and linked-record protections as
+manual deletion. When disabled, manual deletion remains available. A late
+callback cannot update a deleted request, so choose the period with care.
+Each deployment must run Laravel's scheduler (`schedule:run`) every minute, or
+set up a dedicated cron job to run `php artisan mpesa:prune-failed` every five
+minutes from that deployment's application directory. Use the deployment's
+PHP binary and web application user, and retain errors in a writable log.
+No domain or URL is needed. The command uses a lock if both schedules are active.
 Before applying the migrations, reconcile any existing duplicate or repeated
 blank M-Pesa receipt numbers; the migration stops instead of deleting records.
 No registration, migration, or real payment is initiated by these settings

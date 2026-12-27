@@ -279,6 +279,9 @@ Route::middleware(['setData', 'auth', 'SetSessionData', 'language', 'timezone', 
     Route::post('/business/pos-c2b-parents/{parent}/register', [\App\Http\Controllers\PosC2bParentController::class, 'register'])->name('business.pos-c2b-parents.register');
     Route::post('/business/pos-c2b-confirmations/{confirmation}/assign', [\App\Http\Controllers\PosC2bParentController::class, 'assign'])->name('business.pos-c2b-parents.assign');
     Route::get('/pos/mpesa/receipts', [\App\Http\Controllers\PosMpesaC2bController::class, 'receipts'])->name('pos.mpesa.receipts');
+    Route::get('/mpesa/transactions', [\App\Http\Controllers\MpesaTransactionsController::class, 'index'])->name('mpesa.transactions');
+    Route::post('/mpesa/transactions/cleanup-settings', [\App\Http\Controllers\MpesaTransactionsController::class, 'updateCleanupSettings'])->name('mpesa.transactions.cleanup-settings');
+    Route::delete('/mpesa/transactions/failed', [\App\Http\Controllers\MpesaTransactionsController::class, 'deleteFailed'])->name('mpesa.transactions.delete-failed');
     Route::get('/user/profile', [UserController::class, 'getProfile'])->name('user.getProfile');
     Route::post('/user/update', [UserController::class, 'updateProfile'])->name('user.updateProfile');
     Route::post('/user/update-password', [UserController::class, 'updatePassword'])->name('user.updatePassword');

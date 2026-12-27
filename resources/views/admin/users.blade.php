@@ -164,9 +164,18 @@
     </div>
 
     <div class="card users-table-card shadow-sm rounded-3 border-0">
-        <div class="users-table-heading"><h2>{{ __('payment.users_management') }}</h2></div>
+        <div class="users-table-heading">
+            <div>
+                <h2>{{ __('payment.users_management') }}</h2>
+                <p>{{ __('payment.total_users', ['count' => $users->total()]) }}</p>
+            </div>
+            <button type="button" class="users-table-filter" onclick="$('#filtersModal').modal('show')">
+                <i class="fas fa-filter" aria-hidden="true"></i> {{ __('payment.filters') }}
+            </button>
+        </div>
         <div class="card-body p-0">
             <!-- Users Table -->
+            <p class="users-scroll-hint">{{ __('payment.users_scroll_hint') }}</p>
             <div class="table-responsive">
                 <table class="table table-hover align-middle mb-0">
                     <thead class="table-light">
@@ -190,11 +199,11 @@
                                 <input type="checkbox" class="form-check-input user-checkbox" value="{{ $user->id }}" aria-label="{{ __('payment.select_user') }}: {{ $user->username }}">
                             </td>
                             <td>
-                                <div class="d-flex align-items-center gap-3">
-                                    <div class="tw-inline-flex tw-items-center tw-justify-center tw-w-10 tw-h-10 tw-rounded-full tw-bg-blue-100 tw-text-blue-600 tw-font-semibold tw-text-sm tw-shrink-0">
+                                <div class="users-identity">
+                                    <div class="users-avatar">
                                         {{ substr($user->name ?? 'U', 0, 1) }}
                                     </div>
-                                    <div class="tw-min-w-0 tw-flex-1">
+                                    <div class="users-identity-details">
                                         <div class="tw-font-medium tw-text-gray-900 tw-truncate">{{ $user->name }}</div>
                                         <div class="tw-text-sm tw-text-gray-500 tw-truncate">{{ $user->email }}</div>
                                         <div class="tw-text-xs tw-text-gray-400">{{ __('payment.id') }}: {{ $user->id }}</div>
@@ -322,11 +331,11 @@
 </div>
 
 <!-- Filters Modal -->
-<div class="modal fade" id="filtersModal" tabindex="-1">
+<div class="modal fade users-filters-modal" id="filtersModal" tabindex="-1" aria-labelledby="usersFiltersModalTitle">
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title">{{ __('payment.filter_users') }}</h5>
+                <h5 class="modal-title" id="usersFiltersModalTitle"><i class="fas fa-filter" aria-hidden="true"></i> {{ __('payment.filter_users') }}</h5>
                 <button type="button" class="close" data-dismiss="modal" aria-label="Close">
                     <span aria-hidden="true">&times;</span>
                 </button>
@@ -388,34 +397,62 @@
 
 @section('styles')
 <style>
-.users-page { --users-ink: #172b4d; --users-muted: #60718a; }
-.users-hero { border: 1px solid #dfe8f3; border-radius: 16px; box-shadow: 0 6px 22px rgba(31, 57, 91, .07); margin-bottom: 22px; overflow: hidden; }
-.users-hero-intro { background: linear-gradient(115deg, #102d5c, #17458b 58%, #1b61a2); padding: 28px 30px; }
+.users-page { --users-ink: #163047; --users-muted: #617589; }
+.users-hero { border: 0; border-radius: 18px; box-shadow: 0 12px 30px rgba(15, 72, 81, .16); margin-bottom: 22px; overflow: hidden; }
+.users-hero-intro { background: linear-gradient(115deg, #103b50, #126e70 65%, #158a76); padding: 32px; }
 .users-hero-layout { align-items: flex-start; display: flex; gap: 20px; justify-content: space-between; }
 .users-hero-intro h1 { color: #fff; font-size: clamp(26px, 2.3vw, 34px); line-height: 1.2; margin: 15px 0 8px; }
 .users-hero-intro p { color: #e0ecfc; line-height: 1.6; margin-bottom: 0; max-width: 650px; }
 .users-hero-intro .tw-max-w-2xl > span { align-items: center; border-radius: 999px; color: #fff; display: inline-flex; font-size: 11px; font-weight: 700; gap: 8px; letter-spacing: .08em; padding: 5px 10px; text-transform: uppercase; }
 .users-hero-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 0; }
 .users-hero-actions a, .users-hero-actions button { align-items: center; border: 1px solid rgba(255,255,255,.3); border-radius: 9px; display: inline-flex; font-size: 13px; font-weight: 700; gap: 8px; justify-content: center; min-height: 40px; padding: 9px 14px; text-decoration: none; }
-.users-hero-actions button { background: #fff; color: #17458b; }
+.users-hero-actions button { background: #fff; color: #145c60; }
 .users-hero-actions a { background: rgba(255,255,255,.12); color: #fff; }
 .users-stats { display: grid; gap: 16px; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 24px; }
-.users-stats > div { background: #fff; border: 1px solid #e1e9f2; border-radius: 14px; box-shadow: 0 4px 16px rgba(31,57,91,.05); min-width: 0; }
-.users-stats > div > div { padding: 18px; }
+.users-stats > div { background: #fff; border: 1px solid #dce8e8; border-radius: 16px; box-shadow: 0 5px 18px rgba(21,65,75,.06); min-width: 0; }
+.users-stats > div > div { padding: 20px; }
 .users-stats > div > div > div { align-items: center; display: flex; gap: 14px; }
-.users-stats > div > div > div > div:first-child { align-items: center; background: #eaf3ff; border-radius: 11px; color: #3475de; display: inline-flex; flex: 0 0 44px; height: 44px; justify-content: center; width: 44px; }
+.users-stats > div > div > div > div:first-child { align-items: center; border-radius: 13px; display: inline-flex; flex: 0 0 46px; height: 46px; justify-content: center; width: 46px; }
+.users-stats > div:nth-child(1) > div > div > div:first-child { background: #e3f2ff; color: #2672bd; }
+.users-stats > div:nth-child(2) > div > div > div:first-child { background: #ddf7e9; color: #188452; }
+.users-stats > div:nth-child(3) > div > div > div:first-child { background: #fff2d6; color: #a56a0a; }
+.users-stats > div:nth-child(4) > div > div > div:first-child { background: #ffe8e5; color: #c44a42; }
 .users-stats p { margin: 0; white-space: normal; }
 .users-stats p:first-child { color: var(--users-muted); font-size: 12px; font-weight: 600; }
 .users-stats p:last-child { color: var(--users-ink); font-family: inherit; font-size: 24px; font-weight: 700; line-height: 1.3; margin-top: 4px; }
-.users-table-card { border: 1px solid #e1e9f2 !important; border-radius: 14px !important; overflow: hidden; }
-.users-table-heading { border-bottom: 1px solid #eaf0f6; padding: 17px 20px; }
-.users-table-heading h2 { color: var(--users-ink); font-size: 16px; font-weight: 700; margin: 0; }
+.users-table-card { background: #fff; border: 1px solid #dce8e8 !important; border-radius: 16px !important; box-shadow: 0 8px 26px rgba(21,65,75,.06); overflow: hidden; }
+.users-table-heading { align-items: center; border-bottom: 1px solid #e4eeee; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; padding: 20px 24px; }
+.users-table-heading h2 { color: var(--users-ink); font-size: 18px; font-weight: 700; margin: 0; }
+.users-table-heading p { color: var(--users-muted); font-size: 12px; margin: 5px 0 0; }
+.users-table-filter { align-items: center; background: #eff8f6; border: 1px solid #cbe8e0; border-radius: 9px; color: #126c5a; display: inline-flex; gap: 8px; font-size: 13px; font-weight: 700; padding: 8px 12px; }
+.users-table-filter:hover { background: #ddf2eb; }
+.users-scroll-hint { display: none; }
 .users-table-card .table-responsive { overflow-x: auto; }
 .users-table-card table { min-width: 1100px; }
-.users-table-card th { color: #60718a; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
-.users-table-card th, .users-table-card td { padding-bottom: 14px; padding-top: 14px; vertical-align: middle; }
-.users-table-footer { align-items: center; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; padding: 14px 20px; }
+.users-table-card th { background: #f3f8f8; color: #60768a; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.users-table-card th, .users-table-card td { padding-bottom: 16px; padding-top: 16px; vertical-align: middle; }
+.users-table-card td { border-top: 1px solid #edf2f2; }
+.users-identity { align-items: center; display: flex; gap: 12px; }
+.users-avatar { align-items: center; background: #e2f2ef; border-radius: 12px; color: #147461; display: flex; flex: 0 0 40px; font-size: 15px; font-weight: 700; height: 40px; justify-content: center; width: 40px; }
+.users-identity-details { min-width: 0; }
+.users-identity-details > div:first-child { color: #18384b; font-size: 14px; font-weight: 700; }
+.users-identity-details > div:not(:first-child) { color: #718496; font-size: 12px; }
+.users-table-footer { align-items: center; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; padding: 16px 24px; }
 .users-table-footer > div { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; }
+.users-page #applyBulkAction { background: #147e69; border: 1px solid #147e69; border-radius: 8px; color: #fff; padding: 7px 14px; }
+.users-page select, .users-filters-modal select { border: 1px solid #cddbdc; border-radius: 8px; padding: 7px 10px; }
+.users-page select option, .users-filters-modal select option { background: #fff; color: #172b4d; }
+.users-page #bulkAction, .users-filters-modal select { background: #fff; color: #172b4d; }
+.users-filters-modal .modal-content { border: 0; border-radius: 16px; overflow: hidden; }
+.users-filters-modal .modal-header { align-items: center; background: linear-gradient(115deg, #103b50, #126e70); border: 0; display: flex; justify-content: space-between; padding: 20px 24px; }
+.users-filters-modal .modal-title, .users-filters-modal .close { color: #fff; opacity: 1; text-shadow: none; }
+.users-filters-modal .modal-title { font-size: 18px; font-weight: 700; }
+.users-filters-modal .modal-title i { margin-right: 8px; }
+.users-filters-modal .modal-body { background: #f5f9f9; padding: 20px 24px; }
+.users-filters-modal label { color: #344b5b; display: block; font-size: 13px; margin: 0 0 7px; }
+.users-filters-modal .row > div { margin-bottom: 16px; }
+.users-filters-modal select { display: block; height: 40px; width: 100%; }
+.users-filters-modal .modal-footer { border-top: 1px solid #dce8e8; padding: 16px 0 0; }
 .users-page button:focus-visible, .users-page a:focus-visible, .users-page select:focus-visible, .users-page input:focus-visible { outline: 3px solid #76a9fa; outline-offset: 2px; }
 @media (max-width: 1100px) { .users-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 767px) {
@@ -424,6 +461,10 @@
     .users-hero-layout { flex-direction: column; }
     .users-stats { gap: 10px; }
     .users-stats > div > div { padding: 14px; }
+    .users-table-heading { padding: 16px; }
+    .users-scroll-hint { color: #617589; display: block; font-size: 12px; margin: 0; padding: 10px 16px; }
+    .users-table-footer { padding: 14px 16px; }
+    .users-filters-modal .modal-header, .users-filters-modal .modal-body { padding: 16px; }
 }
 
 .avatar-sm {
@@ -440,21 +481,21 @@
 }
 
 .user-status.active {
-    background: linear-gradient(45deg, #198754, #20c997) !important;
-    color: white !important;
-    border-color: #198754;
+    background: #e5f7ed !important;
+    color: #17653c !important;
+    border-color: #b6e4c9;
 }
 
 .user-status.inactive {
-    background: linear-gradient(45deg, #ffc107, #ffca2c) !important;
-    color: #000 !important;
-    border-color: #ffc107;
+    background: #fff3dc !important;
+    color: #79500d !important;
+    border-color: #f1d59d;
 }
 
 .user-status.terminated {
-    background: linear-gradient(45deg, #dc3545, #fd7e14) !important;
-    color: white !important;
-    border-color: #dc3545;
+    background: #ffebe8 !important;
+    color: #9c2c28 !important;
+    border-color: #f2beb8;
 }
 
 .table-hover tbody tr:hover {

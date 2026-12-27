@@ -46,6 +46,424 @@ class PosMpesaSettingsTest extends TestCase
         return [$business, $user, $first, $second];
     }
 
+    public function test_mpesa_transaction_history_respects_permission_business_and_branch_access(): void
+    {
+        [$business, $user, $first, $second] = $this->fixture();
+        [$otherBusiness, , $foreign] = $this->fixture();
+        Route::middleware('web')->get('/test-mpesa-transactions', [\App\Http\Controllers\MpesaTransactionsController::class, 'index']);
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id]);
+        $this->get('/test-mpesa-transactions')->assertForbidden();
+
+        $user->givePermissionTo(Permission::findOrCreate('mpesa_transactions.view'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        foreach ([
+            ['business' => $business->id, 'location' => $first, 'code' => 'VISIBLE001', 'type' => 'sell', 'status' => 'paid'],
+            ['business' => $business->id, 'location' => $second, 'code' => 'OTHERBRANCH1', 'type' => 'sell', 'status' => 'paid'],
+            ['business' => $business->id, 'location' => null, 'code' => 'SUBSCRIPTION1', 'type' => 'subscription', 'status' => 'paid'],
+            ['business' => $business->id, 'location' => $first, 'code' => 'PURCHASE001', 'type' => 'purchase', 'status' => 'failed'],
+            ['business' => $otherBusiness->id, 'location' => $foreign, 'code' => 'FOREIGN001', 'type' => 'sell', 'status' => 'paid'],
+        ] as $item) {
+            MpesaPayment::create([
+                'business_id' => $item['business'], 'pos_location_id' => $item['location'],
+                'phone_number' => '254712345678', 'amount' => 50, 'payer_name' => '<script>alert(1)</script>',
+                'payment_type' => $item['type'], 'transaction_status' => $item['status'],
+                'mpesa_receipt_number' => $item['code'], 'account_reference' => $item['code'],
+            ]);
+        }
+        MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $first, 'phone_number' => '254712345678',
+            'amount' => 80, 'payment_type' => 'sell', 'transaction_status' => 'paid',
+            'mpesa_receipt_number' => 'DIRECTHIST1', 'c2b_receipt_id' => 'DIRECTHIST1',
+            'account_reference' => 'DIRECTHIST1',
+        ]);
+        $parent = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'HO', 'shortcode' => '7056023',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        \App\PosC2bParentConfirmation::create([
+            'parent_id' => $parent->id, 'receipt' => 'HELDHISTORY1', 'recipient' => '7056023',
+            'amount' => 50, 'paid_at' => now(), 'status' => 'held',
+        ]);
+
+        $response = $this->get('/test-mpesa-transactions')->assertOk()
+            ->assertSee('VISIBLE001')->assertSee('PURCHASE001')->assertSee('DIRECTHIST1')
+            ->assertSee('class="mpesa-summary-value">130.00</strong>', false)
+            ->assertDontSee('OTHERBRANCH1')->assertDontSee('SUBSCRIPTION1')
+            ->assertDontSee('HELDHISTORY1')->assertDontSee('FOREIGN001')
+            ->assertSee('&lt;script&gt;alert(1)&lt;/script&gt;', false);
+        $this->assertSame('no-store, private', $response->headers->get('Cache-Control'));
+        $this->get('/test-mpesa-transactions?location_id='.$second)->assertForbidden();
+        $this->get('/test-mpesa-transactions?search=VISIBLE&status=paid')
+            ->assertOk()->assertSee('VISIBLE001')->assertDontSee('PURCHASE001');
+        $this->get('/test-mpesa-transactions?status=failed')
+            ->assertOk()->assertSee('PURCHASE001')->assertDontSee('VISIBLE001');
+        $this->get('/test-mpesa-transactions?status=not_failed')
+            ->assertOk()->assertSee('VISIBLE001')->assertDontSee('PURCHASE001');
+        $this->get('/test-mpesa-transactions?search=80')
+            ->assertOk()->assertSee('DIRECTHIST1')->assertDontSee('VISIBLE001');
+        $this->get('/test-mpesa-transactions?to='.now()->format('Y-m-d'))->assertOk();
+        $this->get('/test-mpesa-transactions?from=2026-12-27&to=2026-12-26')->assertSessionHasErrors('to');
+
+        $user->givePermissionTo(Permission::findOrCreate('access_all_locations'));
+        $this->get('/test-mpesa-transactions')->assertOk()->assertSee('OTHERBRANCH1')
+            ->assertDontSee('SUBSCRIPTION1')->assertDontSee('HELDHISTORY1');
+        $user->revokePermissionTo('mpesa_transactions.view');
+        $user->assignRole(\Spatie\Permission\Models\Role::findOrCreate('Admin#'.$business->id, 'web'));
+        $this->get('/test-mpesa-transactions')->assertOk()
+            ->assertSee('VISIBLE001')->assertSee('OTHERBRANCH1')->assertSee('SUBSCRIPTION1')
+            ->assertSee('HELDHISTORY1')->assertSee('class="mpesa-summary-value">280.00</strong>', false)->assertDontSee('FOREIGN001');
+        $this->get('/test-mpesa-transactions?status=held')
+            ->assertOk()->assertSee('HELDHISTORY1')->assertDontSee('VISIBLE001');
+        $this->get('/test-mpesa-transactions?search=80')
+            ->assertOk()->assertSee('DIRECTHIST1')->assertDontSee('VISIBLE001');
+        $this->get('/test-mpesa-transactions?location_id='.$second)
+            ->assertOk()->assertSee('OTHERBRANCH1')->assertDontSee('VISIBLE001')->assertDontSee('SUBSCRIPTION1');
+        $this->withSession(['user.business_id' => $otherBusiness->id])
+            ->get('/test-mpesa-transactions')->assertForbidden();
+    }
+
+    public function test_mpesa_transaction_history_paginates_without_dropping_records(): void
+    {
+        [$business, $user, $first] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('mpesa_transactions.view'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        Route::middleware('web')->get('/test-mpesa-history-pages', [\App\Http\Controllers\MpesaTransactionsController::class, 'index']);
+        for ($i = 1; $i <= 51; $i++) {
+            MpesaPayment::create([
+                'business_id' => $business->id, 'pos_location_id' => $first, 'phone_number' => '254712345678',
+                'amount' => 50, 'payment_type' => 'sell', 'transaction_status' => 'paid',
+                'mpesa_receipt_number' => sprintf('PAGE%05d', $i), 'account_reference' => 'PAGE-'.$i,
+            ]);
+        }
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id]);
+        $this->get('/test-mpesa-history-pages')->assertOk()->assertSee('PAGE00051')->assertDontSee('PAGE00001')
+            ->assertSee('class="mpesa-summary-value">2,550.00</strong>', false);
+        $this->get('/test-mpesa-history-pages?page=2')->assertOk()->assertSee('PAGE00001')->assertDontSee('PAGE00051')
+            ->assertSee('class="mpesa-summary-value">2,550.00</strong>', false);
+    }
+
+    public function test_mpesa_history_defaults_to_today_and_totals_only_confirmed_payments_in_the_selected_period(): void
+    {
+        [$business, $user, $first, $second] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('mpesa_transactions.view'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        Route::middleware('web')->get('/test-mpesa-history-dates', [\App\Http\Controllers\MpesaTransactionsController::class, 'index']);
+        foreach ([
+            ['TODAY-PAID', 'paid', 20, $first, now()],
+            ['YESTERDAY-PAID', 'success', 40, $first, now()->subDay()],
+            ['TODAY-PENDING', 'pending', 25, $first, now()],
+            ['TODAY-FAILED', 'failed', 30, $first, now()],
+            ['OTHER-BRANCH', 'paid', 100, $second, now()],
+        ] as [$reference, $status, $amount, $location, $created]) {
+            $payment = MpesaPayment::create([
+                'business_id' => $business->id, 'pos_location_id' => $location, 'phone_number' => '254712345678',
+                'amount' => $amount, 'payment_type' => 'sell', 'transaction_status' => $status,
+                'account_reference' => $reference, 'payer_name' => $reference,
+            ]);
+            $payment->created_at = $created;
+            $payment->save();
+        }
+        $today = now()->format('d/m/Y');
+        $yesterday = now()->subDay()->format('d/m/Y');
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id]);
+        $this->get('/test-mpesa-history-dates')->assertOk()
+            ->assertSee('value="'.$today.'"', false)->assertSee('TODAY-PAID')->assertDontSee('YESTERDAY-PAID')
+            ->assertSee('class="mpesa-summary-value">20.00</strong>', false);
+        $this->get('/test-mpesa-history-dates?'.http_build_query(['from' => $yesterday, 'to' => $today]))
+            ->assertOk()->assertSee('YESTERDAY-PAID')->assertSee('class="mpesa-summary-value">60.00</strong>', false);
+        $this->get('/test-mpesa-history-dates?'.http_build_query(['from' => $yesterday, 'to' => $yesterday]))
+            ->assertOk()->assertSee('class="mpesa-summary-value">40.00</strong>', false)->assertDontSee('TODAY-PAID');
+        $this->get('/test-mpesa-history-dates?from=&to=&status=failed')
+            ->assertOk()->assertSee('TODAY-FAILED')->assertSee('class="mpesa-summary-value">0.00</strong>', false);
+        $this->get('/test-mpesa-history-dates?'.http_build_query(['from' => $today, 'to' => $yesterday]))
+            ->assertSessionHasErrors('to');
+        $this->get('/test-mpesa-history-dates?from[]=invalid')->assertSessionHasErrors('from');
+    }
+
+    public function test_failed_mpesa_deletion_requires_permission_and_rechecks_scope_and_status(): void
+    {
+        [$business, $user, $first, $second] = $this->fixture();
+        [$otherBusiness, , $foreign] = $this->fixture();
+        $make = function ($businessId, $location, $reference, $status = 'failed', $extra = []) {
+            return MpesaPayment::create(array_merge([
+                'business_id' => $businessId, 'pos_location_id' => $location, 'phone_number' => '254712345678',
+                'amount' => 50, 'payment_type' => 'sell', 'transaction_status' => $status,
+                'account_reference' => $reference, 'checkout_request_id' => 'CHECKOUT-'.$reference,
+            ], $extra));
+        };
+        $firstFailed = $make($business->id, $first, 'DELETE-FIRST');
+        $secondFailed = $make($business->id, $first, 'DELETE-SECOND');
+        $otherBranch = $make($business->id, $second, 'DELETE-BRANCH');
+        $branchless = $make($business->id, null, 'DELETE-BRANCHLESS');
+        $foreignPayment = $make($otherBusiness->id, $foreign, 'DELETE-FOREIGN');
+        $paid = $make($business->id, $first, 'DELETE-PAID', 'paid');
+        $receipt = $make($business->id, $first, 'DELETE-RECEIPT', 'failed', ['mpesa_receipt_number' => 'RECORDED01']);
+        $settled = $make($business->id, $first, 'DELETE-SETTLED', 'failed', ['paid_at' => now()]);
+        $consumed = $make($business->id, $first, 'DELETE-CONSUMED', 'failed', ['consumed_at' => now()]);
+        $user->givePermissionTo(Permission::findOrCreate('mpesa_transactions.view'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        Route::middleware('web')->delete('/test-mpesa-delete', [\App\Http\Controllers\MpesaTransactionsController::class, 'deleteFailed']);
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id]);
+        $this->deleteJson('/test-mpesa-delete', ['ids' => [$firstFailed->id]])->assertForbidden();
+        $user->givePermissionTo(Permission::findOrCreate('mpesa_transactions.delete_failed'));
+        $user->revokePermissionTo('mpesa_transactions.view');
+        $this->deleteJson('/test-mpesa-delete', ['ids' => [$firstFailed->id]])->assertForbidden();
+        $user->givePermissionTo('mpesa_transactions.view');
+        foreach ([$otherBranch, $branchless, $foreignPayment, $paid, $receipt, $settled, $consumed] as $protected) {
+            $this->deleteJson('/test-mpesa-delete', ['ids' => [$firstFailed->id, $protected->id]])
+                ->assertUnprocessable()->assertJsonValidationErrors('ids');
+            $this->assertDatabaseHas('mpesa_payments', ['id' => $firstFailed->id]);
+            $this->assertDatabaseHas('mpesa_payments', ['id' => $protected->id]);
+        }
+        $this->deleteJson('/test-mpesa-delete', ['ids' => [$firstFailed->id, $firstFailed->id]])
+            ->assertUnprocessable();
+        $this->deleteJson('/test-mpesa-delete', ['ids' => range(1, 51)])
+            ->assertUnprocessable()->assertJsonValidationErrors('ids');
+        $this->delete('/test-mpesa-delete', ['ids' => [$firstFailed->id, $secondFailed->id]])->assertRedirect();
+        $this->assertDatabaseMissing('mpesa_payments', ['id' => $firstFailed->id]);
+        $this->assertDatabaseMissing('mpesa_payments', ['id' => $secondFailed->id]);
+        $this->assertDatabaseHas('mpesa_payments', ['id' => $paid->id]);
+
+        $user->revokePermissionTo('mpesa_transactions.delete_failed');
+        $user->revokePermissionTo('mpesa_transactions.view');
+        $user->assignRole(\Spatie\Permission\Models\Role::findOrCreate('Admin#'.$business->id, 'web'));
+        $this->delete('/test-mpesa-delete', ['ids' => [$branchless->id]])->assertRedirect();
+        $this->assertDatabaseMissing('mpesa_payments', ['id' => $branchless->id]);
+        $this->assertDatabaseHas('mpesa_payments', ['id' => $foreignPayment->id]);
+    }
+
+    public function test_failed_mpesa_deletion_rejects_linked_records_and_changed_status(): void
+    {
+        [$business, $user, $first] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('mpesa_transactions.view'));
+        $user->givePermissionTo(Permission::findOrCreate('mpesa_transactions.delete_failed'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        $payment = MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $first, 'phone_number' => '254712345678',
+            'amount' => 50, 'payment_type' => 'sell', 'transaction_status' => 'failed',
+            'account_reference' => 'LINKED-FAILED', 'checkout_request_id' => 'LINKED-CHECKOUT',
+        ]);
+        $parent = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'HO', 'shortcode' => '7056023',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        $confirmation = \App\PosC2bParentConfirmation::create([
+            'parent_id' => $parent->id, 'receipt' => 'LINKEDFAIL1', 'recipient' => '7056023',
+            'amount' => 50, 'paid_at' => now(), 'status' => 'duplicate', 'mpesa_payment_id' => $payment->id,
+        ]);
+        Route::middleware('web')->delete('/test-mpesa-delete-linked', [\App\Http\Controllers\MpesaTransactionsController::class, 'deleteFailed']);
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id]);
+        $this->deleteJson('/test-mpesa-delete-linked', ['ids' => [$payment->id]])
+            ->assertUnprocessable()->assertJsonValidationErrors('ids');
+        $confirmation->delete();
+        $subscription = \App\Subscription::create([
+            'user_id' => $user->id, 'plan_name' => 'Monthly', 'billing_cycle' => 'monthly',
+            'amount' => 50, 'start_date' => now(), 'end_date' => now()->addMonth(),
+            'status' => 'pending', 'pending_mpesa_payment_id' => $payment->id,
+        ]);
+        $this->deleteJson('/test-mpesa-delete-linked', ['ids' => [$payment->id]])
+            ->assertUnprocessable()->assertJsonValidationErrors('ids');
+        $subscription->update(['pending_mpesa_payment_id' => null]);
+        $sale = \App\Transaction::create([
+            'business_id' => $business->id, 'location_id' => $first, 'type' => 'sell',
+            'status' => 'final', 'payment_status' => 'paid', 'transaction_date' => now(),
+            'total_before_tax' => 50, 'final_total' => 50, 'created_by' => $user->id,
+        ]);
+        $line = $sale->payment_lines()->create([
+            'business_id' => $business->id, 'method' => 'cash', 'amount' => 50,
+            'transaction_no' => 'LINKED-CHECKOUT', 'paid_on' => now(), 'created_by' => $user->id,
+        ]);
+        $this->deleteJson('/test-mpesa-delete-linked', ['ids' => [$payment->id]])
+            ->assertUnprocessable()->assertJsonValidationErrors('ids');
+        $line->delete();
+        $payment->update(['transaction_status' => 'paid']);
+        $this->deleteJson('/test-mpesa-delete-linked', ['ids' => [$payment->id]])
+            ->assertUnprocessable()->assertJsonValidationErrors('ids');
+        $this->assertDatabaseHas('mpesa_payments', ['id' => $payment->id, 'transaction_status' => 'paid']);
+    }
+
+    public function test_stale_callback_cannot_silently_save_a_deleted_payment(): void
+    {
+        [$business, , $first] = $this->fixture();
+        $payment = MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $first, 'phone_number' => '254712345678',
+            'amount' => 50, 'payment_type' => 'sell', 'transaction_status' => 'failed',
+            'account_reference' => 'STALE-CALLBACK',
+        ]);
+        DB::table('mpesa_payments')->where('id', $payment->id)->delete();
+        $payment->transaction_status = 'paid';
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('M-Pesa payment no longer exists');
+        app(\App\Services\MpesaReceiptGuard::class)->save($payment);
+    }
+
+    public function test_callback_for_deleted_payment_is_not_acknowledged_as_processed(): void
+    {
+        $request = \Illuminate\Http\Request::create('/mpesa/callback', 'POST', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+        ], json_encode([
+            'Body' => ['stkCallback' => [
+                'ResultCode' => 0, 'ResultDesc' => 'Success',
+                'MerchantRequestID' => 'missing-merchant', 'CheckoutRequestID' => 'missing-checkout',
+            ]],
+        ]));
+        $this->assertSame(404, app(MpesaController::class)->handleCallback($request)->getStatusCode());
+    }
+
+    public function test_select_all_failed_transactions_is_limited_to_the_current_page(): void
+    {
+        [$business, $user, $first] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('mpesa_transactions.view'));
+        $user->givePermissionTo(Permission::findOrCreate('mpesa_transactions.delete_failed'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        Route::middleware('web')->get('/test-mpesa-failed-pages', [\App\Http\Controllers\MpesaTransactionsController::class, 'index']);
+        for ($i = 1; $i <= 51; $i++) {
+            MpesaPayment::create([
+                'business_id' => $business->id, 'pos_location_id' => $first, 'phone_number' => '254712345678',
+                'amount' => 50, 'payment_type' => 'sell', 'transaction_status' => 'failed',
+                'account_reference' => 'FAILED-PAGE-'.$i,
+            ]);
+        }
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id]);
+        $firstPage = $this->get('/test-mpesa-failed-pages')->assertOk()->getContent();
+        $secondPage = $this->get('/test-mpesa-failed-pages?page=2')->assertOk()->getContent();
+        $this->assertSame(50, substr_count($firstPage, 'class="mpesa-delete-item"'));
+        $this->assertSame(1, substr_count($secondPage, 'class="mpesa-delete-item"'));
+    }
+
+    public function test_only_business_admin_can_configure_failed_mpesa_cleanup(): void
+    {
+        [$business, $user, $first] = $this->fixture();
+        [$otherBusiness] = $this->fixture();
+        $user->givePermissionTo(Permission::findOrCreate('mpesa_transactions.view'));
+        $user->givePermissionTo(Permission::findOrCreate('mpesa_transactions.delete_failed'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+        Route::middleware('web')->get('/test-mpesa-cleanup-page', [\App\Http\Controllers\MpesaTransactionsController::class, 'index']);
+        Route::middleware('web')->post('/test-mpesa-cleanup-settings', [\App\Http\Controllers\MpesaTransactionsController::class, 'updateCleanupSettings']);
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id]);
+        $this->get('/test-mpesa-cleanup-page')->assertOk()->assertDontSee('Automatic failed-transaction cleanup');
+        $this->postJson('/test-mpesa-cleanup-settings', [
+            'cleanup_enabled' => 1, 'retention_amount' => 1, 'retention_unit' => 'days',
+        ])->assertForbidden();
+
+        $user->assignRole(\Spatie\Permission\Models\Role::findOrCreate('Admin#'.$business->id, 'web'));
+        $this->get('/test-mpesa-cleanup-page')->assertOk()->assertSee('Automatic failed-transaction cleanup');
+        $this->postJson('/test-mpesa-cleanup-settings', [
+            'cleanup_enabled' => 1, 'retention_amount' => 29, 'retention_unit' => 'minutes',
+        ])->assertUnprocessable()->assertJsonValidationErrors('retention_amount');
+        $this->postJson('/test-mpesa-cleanup-settings', [
+            'cleanup_enabled' => 1, 'retention_amount' => 2147483647, 'retention_unit' => 'days',
+        ])->assertUnprocessable()->assertJsonValidationErrors('retention_amount');
+        $this->post('/test-mpesa-cleanup-settings', [
+            'cleanup_enabled' => 1, 'retention_amount' => 30, 'retention_unit' => 'minutes',
+        ])->assertRedirect();
+        $this->assertDatabaseHas('business', [
+            'id' => $business->id, 'mpesa_failed_cleanup_enabled' => 1, 'mpesa_failed_cleanup_minutes' => 30,
+        ]);
+        $this->assertDatabaseHas('business', [
+            'id' => $otherBusiness->id, 'mpesa_failed_cleanup_enabled' => 0, 'mpesa_failed_cleanup_minutes' => 1440,
+        ]);
+        $this->post('/test-mpesa-cleanup-settings', [
+            'cleanup_enabled' => 0, 'retention_amount' => 1, 'retention_unit' => 'days',
+        ])->assertRedirect();
+        $this->assertDatabaseHas('business', [
+            'id' => $business->id, 'mpesa_failed_cleanup_enabled' => 0, 'mpesa_failed_cleanup_minutes' => 1440,
+        ]);
+    }
+
+    public function test_automatic_cleanup_deletes_only_aged_unlinked_failed_payments_for_enabled_businesses(): void
+    {
+        [$business, $user, $first] = $this->fixture();
+        [$otherBusiness, , $otherLocation] = $this->fixture();
+        DB::table('business')->where('id', $business->id)->update([
+            'mpesa_failed_cleanup_enabled' => true, 'mpesa_failed_cleanup_minutes' => 30,
+        ]);
+        $make = function ($reference, $extra = []) use ($business, $first) {
+            $payment = MpesaPayment::create(array_merge([
+                'business_id' => $business->id, 'pos_location_id' => $first, 'phone_number' => '254712345678',
+                'amount' => 50, 'payment_type' => 'sell', 'transaction_status' => 'failed',
+                'account_reference' => $reference, 'checkout_request_id' => 'CLEANUP-'.$reference,
+            ], $extra));
+            DB::table('mpesa_payments')->where('id', $payment->id)->update(['updated_at' => now()->subMinutes(31)]);
+            return $payment;
+        };
+        $deleted = $make('OLD-FAILED');
+        $fresh = $make('FRESH-FAILED');
+        DB::table('mpesa_payments')->where('id', $fresh->id)->update(['updated_at' => now()->subMinutes(29)]);
+        $justFailed = $make('JUST-FAILED', ['transaction_status' => 'pending']);
+        $justFailed->update(['transaction_status' => 'failed']);
+        $missingUpdateTime = $make('MISSING-UPDATE-TIME');
+        DB::table('mpesa_payments')->where('id', $missingUpdateTime->id)->update(['updated_at' => null]);
+        $paid = $make('PAID', ['transaction_status' => 'paid']);
+        $receipt = $make('RECEIPT', ['mpesa_receipt_number' => 'CLEANUPREC1']);
+        $settled = $make('SETTLED', ['paid_at' => now()]);
+        $consumed = $make('CONSUMED', ['consumed_at' => now()]);
+        $c2b = $make('C2B', ['c2b_receipt_id' => 'CLEANUPC2B']);
+        $pendingLink = $make('PENDING-LINK');
+        $confirmationLink = $make('CONFIRMATION-LINK');
+        $transactionLink = $make('TRANSACTION-LINK');
+        $subscription = \App\Subscription::create([
+            'user_id' => $user->id, 'plan_name' => 'Monthly', 'billing_cycle' => 'monthly',
+            'amount' => 50, 'start_date' => now(), 'end_date' => now()->addMonth(),
+            'status' => 'pending', 'pending_mpesa_payment_id' => $pendingLink->id,
+        ]);
+        $directSubscription = $make('DIRECT-SUBSCRIPTION', ['subscription_id' => $subscription->id]);
+        $parent = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'HO', 'shortcode' => '7056023',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        \App\PosC2bParentConfirmation::create([
+            'parent_id' => $parent->id, 'receipt' => 'CLEANUPCONF1', 'recipient' => '7056023',
+            'amount' => 50, 'paid_at' => now(), 'status' => 'duplicate', 'mpesa_payment_id' => $confirmationLink->id,
+        ]);
+        $sale = \App\Transaction::create([
+            'business_id' => $business->id, 'location_id' => $first, 'type' => 'sell',
+            'status' => 'final', 'payment_status' => 'paid', 'transaction_date' => now(),
+            'total_before_tax' => 50, 'final_total' => 50, 'created_by' => $user->id,
+        ]);
+        $sale->payment_lines()->create([
+            'business_id' => $business->id, 'method' => 'cash', 'amount' => 50,
+            'transaction_no' => $transactionLink->checkout_request_id, 'paid_on' => now(), 'created_by' => $user->id,
+        ]);
+        $other = $make('DISABLED-BUSINESS', ['business_id' => $otherBusiness->id, 'pos_location_id' => $otherLocation]);
+        for ($i = 0; $i < 100; $i++) {
+            $lastDeleted = $make('BATCH-'.$i);
+        }
+
+        $this->artisan('mpesa:prune-failed')->assertExitCode(0);
+        $this->assertDatabaseMissing('mpesa_payments', ['id' => $deleted->id]);
+        $this->assertDatabaseMissing('mpesa_payments', ['id' => $lastDeleted->id]);
+        foreach ([$fresh, $justFailed, $missingUpdateTime, $paid, $receipt, $settled, $consumed, $c2b, $pendingLink, $confirmationLink, $transactionLink, $directSubscription, $other] as $protected) {
+            $this->assertDatabaseHas('mpesa_payments', ['id' => $protected->id]);
+        }
+
+        DB::table('business')->where('id', $business->id)->update(['mpesa_failed_cleanup_enabled' => false]);
+        DB::table('mpesa_payments')->where('id', $fresh->id)->update(['updated_at' => now()->subDay()]);
+        $this->artisan('mpesa:prune-failed')->assertExitCode(0);
+        $this->assertDatabaseHas('mpesa_payments', ['id' => $fresh->id]);
+    }
+
+    public function test_automatic_cleanup_uses_one_day_default_retention(): void
+    {
+        $this->travelTo(now()->startOfSecond());
+        [$business, , $first] = $this->fixture();
+        DB::table('business')->where('id', $business->id)->update(['mpesa_failed_cleanup_enabled' => true]);
+        $payments = [];
+        foreach (['AT-DAY' => now()->subDay(), 'BEFORE-DAY' => now()->subDay()->addSecond()] as $reference => $updatedAt) {
+            $payment = MpesaPayment::create([
+                'business_id' => $business->id, 'pos_location_id' => $first, 'phone_number' => '254712345678',
+                'amount' => 50, 'payment_type' => 'sell', 'transaction_status' => 'failed', 'account_reference' => $reference,
+            ]);
+            DB::table('mpesa_payments')->where('id', $payment->id)->update(['updated_at' => $updatedAt]);
+            $payments[$reference] = $payment;
+        }
+
+        $this->artisan('mpesa:prune-failed')->assertExitCode(0);
+        $this->assertDatabaseMissing('mpesa_payments', ['id' => $payments['AT-DAY']->id]);
+        $this->assertDatabaseHas('mpesa_payments', ['id' => $payments['BEFORE-DAY']->id]);
+    }
+
     public function test_parent_settings_shows_empty_states_when_no_accounts_or_payments_exist(): void
     {
         [$business, $user, $location] = $this->fixture();

@@ -4,14 +4,24 @@ namespace App\Services;
 
 use App\MpesaPayment;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use RuntimeException;
 
 class MpesaReceiptGuard
 {
     public function save(MpesaPayment $payment): bool
     {
         try {
-            $payment->save();
+            DB::transaction(function () use ($payment) {
+                if ($payment->exists && ! MpesaPayment::whereKey($payment->id)->lockForUpdate()->first(['id'])) {
+                    Log::warning('M-Pesa callback payment was deleted before it could be saved.', [
+                        'payment_id' => $payment->id,
+                    ]);
+                    throw new RuntimeException('M-Pesa payment no longer exists; callback requires reconciliation.');
+                }
+                $payment->save();
+            });
         } catch (QueryException $exception) {
             $receipt = $payment->mpesa_receipt_number;
             if (! $this->isUniqueViolation($exception) || empty($receipt)

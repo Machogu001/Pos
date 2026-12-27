@@ -36,46 +36,87 @@
 
 {{-- ─── Apply Update Modal (always rendered for superadmins) ───────────── --}}
 @if($isSuperadmin)
-<div id="update-modal"
-    style="display:none;position:fixed;inset:0;z-index:1050;align-items:center;justify-content:center;background:rgba(15,23,42,0.08);backdrop-filter:none;">
-    <div class="tw-bg-white tw-rounded-xl tw-shadow-2xl tw-w-full tw-mx-4 tw-flex tw-flex-col"
-         style="max-height:92vh;height:92vh;width:100%;max-width:60rem;margin-left:1rem;margin-right:1rem;display:flex;flex-direction:column;background:#fff;border-radius:0.75rem;box-shadow:0 25px 50px -12px rgba(0,0,0,0.25);">
+<style>
+    .update-hub-overlay { position: fixed; inset: 0; z-index: 1050; align-items: center; justify-content: center; padding: 18px; background: rgba(15, 23, 42, .55); }
+    .update-hub-dialog { display: flex; flex-direction: column; width: 100%; max-width: 1080px; max-height: 92vh; background: #fff; border-radius: 18px; box-shadow: 0 25px 65px rgba(15, 23, 42, .32); overflow: hidden; }
+    .update-hub-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px; background: linear-gradient(115deg, #123b50, #126f72); }
+    .update-hub-brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+    .update-hub-icon { display: flex; flex: 0 0 44px; align-items: center; justify-content: center; width: 44px; height: 44px; border: 1px solid rgba(255,255,255,.25); border-radius: 12px; background: rgba(255,255,255,.13); color: #fff; }
+    .update-hub-icon svg, .update-hub-close svg { width: 21px; height: 21px; }
+    .update-hub-header h3 { margin: 0; color: #fff; font-size: 19px; font-weight: 700; line-height: 1.3; }
+    .update-hub-header p { margin: 4px 0 0; color: #d7edeb; font-size: 13px; line-height: 1.4; }
+    .update-hub-close { display: flex; flex: 0 0 36px; align-items: center; justify-content: center; width: 36px; height: 36px; border: 0; border-radius: 9px; background: rgba(255,255,255,.13); color: #fff; cursor: pointer; }
+    .update-hub-close:hover { background: rgba(255,255,255,.25); }
+    .update-hub-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-content: start; gap: 16px; flex: 1 1 auto; min-height: 0; padding: 20px 24px; overflow-y: auto; background: #f2f7f8; }
+    .update-hub-panel { display: flex; flex-direction: column; gap: 16px; min-width: 0; padding: 20px; border: 1px solid #dce8e8; border-radius: 14px; background: #fff; box-shadow: 0 4px 16px rgba(21,65,75,.05); }
+    .update-hub-title { margin: 0 0 7px; color: #17364b; font-size: 16px; font-weight: 700; }
+    .update-hub-description { margin: 0 0 12px; color: #526779; font-size: 13px; line-height: 1.55; }
+    .update-hub-actions, .update-hub-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .update-hub-section { padding-top: 16px; border-top: 1px solid #e8eeee; }
+    .update-hub-section-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    .update-hub-section-heading > span { color: #526779 !important; font-size: 12px !important; font-weight: 700 !important; }
+    .update-hub-section p, #clients-list { font-size: 13px !important; line-height: 1.5; }
+    .update-hub-input { flex: 1 1 160px; min-width: 0; width: 100%; height: 38px; padding: 8px 10px; border: 1px solid #cbd9df; border-radius: 8px; background: #fff; color: #17364b; font-size: 13px; }
+    .update-hub-input option { background: #fff; color: #17364b; }
+    .update-hub-dialog button { min-height: 34px; font-size: 13px !important; }
+    .update-hub-actions button svg, .update-hub-footer button svg { width: 16px !important; height: 16px !important; }
+    .update-hub-actions button, .update-hub-row button, .update-hub-footer button, .update-hub-section-heading button { padding: 8px 12px !important; border-radius: 8px !important; }
+    #build-package-btn { background: #147d52 !important; }
+    #push-all-btn, #copy-download-token-btn { background: #345fbc !important; }
+    #confirm-update-btn, #regen-download-token-btn, #save-client-btn { background: #a6530b !important; }
+    #delete-package-btn { background: #b52e28 !important; }
+    .update-hub-dialog button:disabled { opacity: .6; cursor: not-allowed !important; }
+    .update-hub-dialog button:focus-visible, .update-hub-dialog input:focus-visible, .update-hub-dialog select:focus-visible { outline: 3px solid #6abec0; outline-offset: 2px; }
+    #update-log-wrap { min-height: 160px !important; max-height: 40vh; }
+    .update-hub-footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; padding: 16px 24px; border-top: 1px solid #e1eaea; background: #fff; }
+    @media (max-width: 767px) {
+        .update-hub-overlay { padding: 10px; }
+        .update-hub-dialog { max-height: 95vh; }
+        .update-hub-header { padding: 16px; }
+        .update-hub-header h3 { font-size: 16px; }
+        .update-hub-body { grid-template-columns: minmax(0, 1fr); padding: 14px; }
+        .update-hub-panel { padding: 16px; }
+        .update-hub-footer { padding: 12px 16px; }
+    }
+</style>
+<div id="update-modal" class="update-hub-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
+    <div class="update-hub-dialog">
         {{-- Modal header --}}
-        <div class="tw-flex tw-items-center tw-justify-between tw-px-6 tw-py-4 tw-border-b tw-border-gray-200">
-            <div class="tw-flex tw-items-center tw-gap-2">
-                <svg xmlns="http://www.w3.org/2000/svg" class="tw-size-5 tw-text-amber-500" viewBox="0 0 24 24"
+        <div class="update-hub-header">
+            <div class="update-hub-brand">
+                <span class="update-hub-icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
                      stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
                     <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
                     <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2"/>
                     <path d="M7 11l5 5l5 -5"/>
                     <path d="M12 4l0 12"/>
-                </svg>
-                <h3 id="update-modal-title" class="tw-text-base tw-font-semibold tw-text-gray-900">
-                    System Update — v{{ $codeVersion }}
-                </h3>
+                </svg></span>
+                <div>
+                    <h3 id="update-modal-title">System Update — v{{ $codeVersion }}</h3>
+                    <p>Manage releases and deployments from one place.</p>
+                </div>
             </div>
-            <button id="close-update-modal" type="button"
-                    class="tw-text-gray-400 hover:tw-text-gray-600 tw-transition-colors">
-                <svg xmlns="http://www.w3.org/2000/svg" class="tw-size-5" viewBox="0 0 24 24"
+            <button id="close-update-modal" type="button" class="update-hub-close" aria-label="Close">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
                      stroke-width="2" stroke="currentColor" fill="none"><path stroke="none" d="M0 0h24v24H0z" fill="none"/>
                      <path d="M18 6l-12 12"/><path d="M6 6l12 12"/></svg>
             </button>
         </div>
 
         {{-- Modal body --}}
-        <div style="padding:1.25rem 1.5rem;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:auto 1fr;gap:1rem;flex:1 1 0;min-height:0;overflow-y:auto;">
+        <div class="update-hub-body">
 
             {{-- Result from "Check for Updates" button — spans both columns --}}
             <div id="update-check-result" style="display:none;border-radius:0.5rem;padding:0.75rem 1rem;font-size:0.875rem;font-weight:500;grid-column:1/-1;"></div>
 
             {{-- ── Column 1: Build & Push ──────────────────────────────── --}}
-            <div style="border:1px solid #e5e7eb;border-radius:0.625rem;padding:1rem;display:flex;flex-direction:column;gap:0.75rem;">
+            <div class="update-hub-panel">
                 <div>
-                    <p style="font-size:0.875rem;font-weight:600;color:#111827;margin:0 0 0.375rem 0;">Build &amp; Push Update</p>
-                    <p style="font-size:0.8125rem;color:#4b5563;margin:0 0 0.75rem 0;">
+                    <p class="update-hub-title">Build &amp; Push Update</p>
+                    <p class="update-hub-description">
                         Package the current codebase <strong>(v{{ $codeVersion }})</strong> into a distributable zip and push it to all registered client servers.
                     </p>
-                    <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+                    <div class="update-hub-actions">
                         <button type="button" id="build-package-btn"
                                 style="display:inline-flex;align-items:center;gap:0.375rem;padding:0.4rem 0.875rem;font-size:0.8125rem;font-weight:600;color:#fff;background:#16a34a;border:none;border-radius:0.5rem;cursor:pointer;white-space:nowrap;"
                                 title="Package current codebase and push to all clients">
@@ -98,17 +139,17 @@
                     </div>
                 </div>
 
-                <div id="release-packages-wrap" style="padding-top:0.75rem;border-top:1px solid #f3f4f6;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.5rem;">
+                <div id="release-packages-wrap" class="update-hub-section">
+                    <div class="update-hub-section-heading">
                         <span style="font-size:0.6875rem;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:0.05em;">Stored Release Packages</span>
                         <button type="button" id="refresh-packages-btn"
                                 style="font-size:0.75rem;font-weight:500;color:#2563eb;background:none;border:none;cursor:pointer;">
                             Refresh
                         </button>
                     </div>
-                    <div style="display:flex;gap:0.5rem;align-items:center;">
-                        <select id="release-package-select"
-                                style="flex:1;min-width:10rem;font-size:0.75rem;border:1px solid #d1d5db;border-radius:0.375rem;padding:0.35rem 0.5rem;">
+                    <div class="update-hub-row">
+                        <select id="release-package-select" aria-label="Stored release packages"
+                                class="update-hub-input">
                             <option value="">Loading packages...</option>
                         </select>
                         <button type="button" id="delete-package-btn"
@@ -118,8 +159,8 @@
                     </div>
                 </div>
 
-                <div id="download-token-wrap" style="padding-top:0.75rem;border-top:1px solid #f3f4f6;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.5rem;">
+                <div id="download-token-wrap" class="update-hub-section">
+                    <div class="update-hub-section-heading">
                         <span style="font-size:0.6875rem;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:0.05em;">Client Pull Auth Token</span>
                         <button type="button" id="regen-download-token-btn"
                                 style="font-size:0.75rem;font-weight:600;color:#fff;background:#b45309;border:none;border-radius:0.375rem;padding:0.35rem 0.625rem;cursor:pointer;">
@@ -127,10 +168,10 @@
                         </button>
                     </div>
                     <p id="download-token-status" style="font-size:0.75rem;color:#6b7280;margin:0 0 0.5rem 0;">Checking token status...</p>
-                    <div style="display:flex;gap:0.5rem;align-items:center;">
-                        <input id="download-token-value" type="text" readonly
+                    <div class="update-hub-row">
+                        <input id="download-token-value" type="text" readonly aria-label="Client pull authentication token"
                                placeholder="Generate a token to reveal it once"
-                               style="flex:1;min-width:10rem;font-size:0.75rem;border:1px solid #d1d5db;border-radius:0.375rem;padding:0.35rem 0.5rem;background:#f9fafb;color:#111827;">
+                               class="update-hub-input">
                         <button type="button" id="show-download-token-btn"
                                 style="font-size:0.75rem;font-weight:600;background:#6b7280;color:#fff;border:none;border-radius:0.375rem;padding:0.35rem 0.625rem;cursor:pointer;">
                             Show
@@ -147,8 +188,8 @@
 
                 @if($hasClientRegistry)
                 {{-- Registered Clients panel --}}
-                <div id="update-clients-wrap" style="flex:1;padding-top:0.75rem;border-top:1px solid #f3f4f6;overflow-y:auto;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.5rem;">
+                <div id="update-clients-wrap" class="update-hub-section">
+                    <div class="update-hub-section-heading">
                         <span style="font-size:0.6875rem;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:0.05em;">Registered Client Servers</span>
                         <button type="button" id="add-client-btn"
                                 style="display:inline-flex;align-items:center;gap:0.25rem;font-size:0.75rem;font-weight:500;color:#b45309;background:none;border:none;cursor:pointer;">
@@ -157,9 +198,9 @@
                         </button>
                     </div>
                     <div id="add-client-form" style="display:none;gap:0.5rem;margin-bottom:0.75rem;flex-wrap:wrap;">
-                        <input id="new-client-name" type="text" placeholder="Name"
+                        <input id="new-client-name" type="text" placeholder="Name" aria-label="Client name"
                                style="flex:1;min-width:5rem;font-size:0.75rem;border:1px solid #d1d5db;border-radius:0.25rem;padding:0.25rem 0.5rem;">
-                        <input id="new-client-url" type="url" placeholder="https://client.example.com"
+                        <input id="new-client-url" type="url" placeholder="https://client.example.com" aria-label="Client URL"
                                style="flex:2;min-width:10rem;font-size:0.75rem;border:1px solid #d1d5db;border-radius:0.25rem;padding:0.25rem 0.5rem;">
                         <button type="button" id="save-client-btn"
                                 style="font-size:0.75rem;font-weight:500;background:#f59e0b;color:#fff;border:none;border-radius:0.25rem;padding:0.25rem 0.75rem;cursor:pointer;">Save</button>
@@ -182,10 +223,10 @@
             </div>
 
             {{-- ── Column 2: Apply System Update ───────────────────────── --}}
-            <div style="border:1px solid #e5e7eb;border-radius:0.625rem;padding:1rem;display:flex;flex-direction:column;gap:0.75rem;min-height:0;">
+            <div class="update-hub-panel">
                 <div id="update-pre-run">
-                    <p style="font-size:0.875rem;font-weight:600;color:#111827;margin:0 0 0.375rem 0;">Apply System Update — v{{ $codeVersion }}</p>
-                    <p style="font-size:0.875rem;color:#4b5563;margin:0 0 0.375rem 0;">
+                    <p class="update-hub-title">Apply System Update — v{{ $codeVersion }}</p>
+                    <p class="update-hub-description">
                         This will run <code style="font-family:monospace;background:#f3f4f6;padding:0.125rem 0.25rem;border-radius:0.25rem;">php artisan pos:deploy</code>
                         on the server — it applies database migrations, re-seeds permissions, and refreshes cached assets.
                         The operation is safe to run on a live database and takes ~30–90 seconds.
@@ -221,7 +262,7 @@
         </div>
 
         {{-- Modal footer --}}
-        <div style="display:flex;align-items:center;justify-content:flex-end;gap:0.625rem;padding:0.875rem 1.5rem;border-top:1px solid #e5e7eb;">
+        <div class="update-hub-footer">
             <button id="cancel-update-btn" type="button"
                     style="padding:0.5rem 1rem;font-size:0.875rem;font-weight:500;color:#374151;background:#f3f4f6;border:none;border-radius:0.5rem;cursor:pointer;">
                 Cancel

@@ -66,6 +66,7 @@
         <hr>
 
         @include('role.partials.business_central_permissions')
+        @include('role.partials.mpesa_transactions_permission')
         <div class="row check_group">
         <div class="col-md-1">
           <h4>@lang( 'role.user' )</h4>

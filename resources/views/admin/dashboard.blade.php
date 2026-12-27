@@ -461,20 +461,21 @@
     </div>
 
     <!-- User Management Modal -->
-    <div class="modal fade" id="userManagementModal" tabindex="-1" role="dialog">
+    <div class="modal fade ops-admin-modal" id="userManagementModal" tabindex="-1" role="dialog" aria-labelledby="userManagementModalLabel">
         <div class="modal-dialog modal-xl" role="document">
             <div class="modal-content">
-                <div class="modal-header bg-primary text-white">
-                    <h5 class="modal-title">
-                        <i class="fas fa-users me-2"></i>
-                        {{ __('payment.user_management') }}
-                    </h5>
-                    <button type="button" class="close text-white" data-dismiss="modal" onclick="$('#userManagementModal').modal('hide')">
+                <div class="modal-header ops-admin-modal-header">
+                    <span class="ops-admin-modal-icon"><i class="fas fa-users" aria-hidden="true"></i></span>
+                    <div class="ops-admin-modal-heading">
+                        <h5 class="modal-title" id="userManagementModalLabel">{{ __('payment.user_management') }}</h5>
+                        <p>{{ __('payment.manage_users_businesses') }}</p>
+                    </div>
+                    <button type="button" class="close" data-dismiss="modal" aria-label="{{ __('payment.close') }}" onclick="$('#userManagementModal').modal('hide')">
                         <span aria-hidden="true">&times;</span>
                     </button>
                 </div>
-                <div class="modal-body p-0">
-                    <div class="table-responsive">
+                <div class="modal-body ops-admin-table-body">
+                    <div class="table-responsive ops-admin-table">
                         <table class="table table-hover align-middle mb-0">
                             <thead class="table-light">
                                 <tr>
@@ -497,7 +498,7 @@
                                                   method="POST" class="ajax-form d-flex align-items-center">
                                                 @csrf
                                                 @method('PATCH')
-                                                <select name="is_active" class="form-select form-select-sm me-2">
+                                                <select name="is_active" class="form-select form-select-sm me-2" aria-label="{{ __('payment.business_status') }}">
                                                     <option value="1" {{ $user->business->is_active ? 'selected' : '' }}>{{ __('payment.active') }}</option>
                                                     <option value="0" {{ !$user->business->is_active ? 'selected' : '' }}>{{ __('payment.inactive') }}</option>
                                                 </select>
@@ -523,7 +524,7 @@
                                                   method="POST" class="ajax-form user-status-form d-flex align-items-center">
                                                 @csrf
                                                 @method('PATCH')
-                                                <select name="status" class="form-select form-select-sm me-2">
+                                                <select name="status" class="form-select form-select-sm me-2" aria-label="{{ __('payment.user_status') }}">
                                                     <option value="active" {{ $user->status === 'active' ? 'selected' : '' }}>{{ __('payment.active') }}</option>
                                                     <option value="inactive" {{ $user->status === 'inactive' ? 'selected' : '' }}>{{ __('payment.inactive') }}</option>
                                                     <option value="terminated" {{ $user->status === 'terminated' ? 'selected' : '' }}>{{ __('payment.terminated') }}</option>
@@ -2570,51 +2571,49 @@
     </div>
 
     <!-- M-Pesa Credentials Modal -->
-    <div class="modal fade" id="mpesaCredentialsModal" tabindex="-1" aria-labelledby="mpesaCredentialsModalLabel" aria-hidden="true">
+    <div class="modal fade ops-admin-modal" id="mpesaCredentialsModal" tabindex="-1" aria-labelledby="mpesaCredentialsModalLabel" aria-hidden="true">
         <div class="modal-dialog modal-lg">
             <div class="modal-content">
-                <div class="modal-header bg-primary text-white">
-                    <h5 class="modal-title" id="mpesaCredentialsModalLabel">
-                        <i class="fas fa-mobile-alt me-2"></i>{{ __('payment.subscription_mpesa_credentials') }}
-                    </h5>
-                    <button type="button" class="close text-white" data-dismiss="modal" aria-label="{{ __('payment.close') }}">
+                <div class="modal-header ops-admin-modal-header">
+                    <span class="ops-admin-modal-icon"><i class="fas fa-mobile-alt" aria-hidden="true"></i></span>
+                    <div class="ops-admin-modal-heading">
+                        <h5 class="modal-title" id="mpesaCredentialsModalLabel">{{ __('payment.subscription_mpesa_credentials') }}</h5>
+                        <p>{{ __('payment.configure_subscription_mpesa_credentials') }}</p>
+                    </div>
+                    <button type="button" class="close" data-dismiss="modal" aria-label="{{ __('payment.close') }}">
                         <span aria-hidden="true">&times;</span>
                     </button>
                 </div>
                 <form action="{{ route('admin.settings.update-subscription-mpesa') }}" method="POST" id="mpesa-credentials-form">
                     @csrf
-                    <div class="modal-body">
-                        <div class="alert alert-info">
-                            <i class="fas fa-info-circle me-2"></i>
-                            {{ __('payment.configure_subscription_mpesa_credentials_help') }}
+                    <div class="modal-body ops-admin-modal-body">
+                        <div class="ops-admin-notice">
+                            <i class="fas fa-info-circle" aria-hidden="true"></i>
+                            <span>{{ __('payment.configure_subscription_mpesa_credentials_help') }}</span>
                         </div>
-
-                        <div class="row g-3 mb-3">
-                            <div class="col-md-6">
+                        <div class="ops-admin-fields">
+                            <div class="ops-admin-field">
                                 <label for="subscription_mpesa_consumer_key" class="form-label fw-medium">{{ __('payment.consumer_key') }}</label>
                                 <input type="text" class="form-control" id="subscription_mpesa_consumer_key" 
                                        name="subscription_mpesa_consumer_key" 
                                        value="{{ $settings->subscription_mpesa_consumer_key ?? '' }}"
                                     placeholder="{{ __('payment.enter_mpesa_consumer_key') }}">
                             </div>
-                            <div class="col-md-6">
+                            <div class="ops-admin-field">
                                 <label for="subscription_mpesa_consumer_secret" class="form-label fw-medium">{{ __('payment.consumer_secret') }}</label>
                                 <input type="password" class="form-control" id="subscription_mpesa_consumer_secret" 
                                        name="subscription_mpesa_consumer_secret" 
                                        value="{{ $settings->subscription_mpesa_consumer_secret ?? '' }}"
                                     placeholder="{{ __('payment.enter_mpesa_consumer_secret') }}">
                             </div>
-                        </div>
-
-                        <div class="row g-3 mb-3">
-                            <div class="col-md-3">
+                            <div class="ops-admin-field">
                                 <label for="subscription_mpesa_shortcode" class="form-label fw-medium">{{ __('payment.shortcode') }}</label>
                                 <input type="text" class="form-control" id="subscription_mpesa_shortcode" 
                                        name="subscription_mpesa_shortcode" 
                                        value="{{ $settings->subscription_mpesa_shortcode ?? '' }}"
                                     placeholder="{{ __('payment.shortcode_example') }}">
                             </div>
-                            <div class="col-md-3">
+                            <div class="ops-admin-field">
                                 <label for="subscription_mpesa_shortcode_type" class="form-label fw-medium">{{ __('payment.shortcode_type') }}</label>
                                 <select class="form-select" id="subscription_mpesa_shortcode_type" name="subscription_mpesa_shortcode_type"
                                         onchange="document.getElementById('sub_store_number_row').style.display = this.value === 'till' ? '' : 'none'">
@@ -2626,7 +2625,7 @@
                                     </option>
                                 </select>
                             </div>
-                            <div class="col-md-3" id="sub_store_number_row" style="display: {{ ($settings->subscription_mpesa_shortcode_type ?? 'paybill') === 'till' ? '' : 'none' }}">
+                            <div class="ops-admin-field" id="sub_store_number_row" style="display: {{ ($settings->subscription_mpesa_shortcode_type ?? 'paybill') === 'till' ? '' : 'none' }}">
                                 <label for="subscription_mpesa_store_number" class="form-label fw-medium">Store Number</label>
                                 <input type="text" class="form-control" id="subscription_mpesa_store_number"
                                        name="subscription_mpesa_store_number"
@@ -2634,14 +2633,14 @@
                                        placeholder="e.g. 5426425">
                                 <small class="text-muted">Head-office / agent number (PartyB)</small>
                             </div>
-                            <div class="col-md-3">
+                            <div class="ops-admin-field">
                                 <label for="subscription_mpesa_passkey" class="form-label fw-medium">{{ __('payment.passkey') }}</label>
                                 <input type="password" class="form-control" id="subscription_mpesa_passkey" 
                                        name="subscription_mpesa_passkey" 
                                        value="{{ $settings->subscription_mpesa_passkey ?? '' }}"
                                     placeholder="{{ __('payment.enter_mpesa_passkey') }}">
                             </div>
-                            <div class="col-md-3">
+                            <div class="ops-admin-field">
                                 <label for="subscription_mpesa_callback" class="form-label fw-medium">{{ __('payment.callback_url') }}</label>
                                 <input type="url" class="form-control" id="subscription_mpesa_callback" 
                                        name="subscription_mpesa_callback" 
@@ -2650,7 +2649,7 @@
                             </div>
                         </div>
 
-                        <div class="d-flex justify-content-start">
+                        <div class="ops-admin-extra-action">
                             <button type="button" class="btn btn-sm btn-outline-secondary" id="toggle-password-visibility">
                                 <i class="fas fa-eye"></i> {{ __('payment.show_credentials') }}
                             </button>
@@ -2673,32 +2672,34 @@
     </div>
 
     <!-- Manual Subscription Modal -->
-    <div class="modal fade" id="manualSubscriptionModal" tabindex="-1" aria-labelledby="manualSubscriptionModalLabel" aria-hidden="true">
+    <div class="modal fade ops-admin-modal" id="manualSubscriptionModal" tabindex="-1" aria-labelledby="manualSubscriptionModalLabel" aria-hidden="true">
         <div class="modal-dialog modal-lg">
             <div class="modal-content">
-                <div class="modal-header bg-success text-white">
-                    <h5 class="modal-title" id="manualSubscriptionModalLabel">
-                        <i class="fas fa-hand-holding-usd me-2"></i>{{ __('payment.manual_subscription_management') }}
-                    </h5>
-                    <button type="button" class="close text-white" data-dismiss="modal" aria-label="{{ __('payment.close') }}">
+                <div class="modal-header ops-admin-modal-header">
+                    <span class="ops-admin-modal-icon"><i class="fas fa-hand-holding-usd" aria-hidden="true"></i></span>
+                    <div class="ops-admin-modal-heading">
+                        <h5 class="modal-title" id="manualSubscriptionModalLabel">{{ __('payment.manual_subscription_management') }}</h5>
+                        <p>{{ __('payment.manual_subscription_without_mpesa') }}</p>
+                    </div>
+                    <button type="button" class="close" data-dismiss="modal" aria-label="{{ __('payment.close') }}">
                         <span aria-hidden="true">&times;</span>
                     </button>
                 </div>
                 <form action="{{ route($manualSubscriptionRoute) }}" method="POST" class="ajax-form" id="manual-subscription-form">
                     @csrf
-                    <div class="modal-body">
-                        <div class="alert alert-info">
-                            <i class="fas fa-info-circle me-2"></i>
-                            <span class="fw-semibold">{{ __('payment.quick_creation') }}</span> {{ __('payment.manual_subscription_quick_creation_help') }}
+                    <div class="modal-body ops-admin-modal-body">
+                        <div class="ops-admin-notice">
+                            <i class="fas fa-info-circle" aria-hidden="true"></i>
+                            <span><strong>{{ __('payment.quick_creation') }}</strong> {{ __('payment.manual_subscription_quick_creation_help') }}</span>
                         </div>
 
-                        <div class="row g-3 mb-3">
-                            <div class="col-md-6">
-                                <label class="form-label fw-medium">
+                        <div class="ops-admin-fields">
+                            <div class="ops-admin-field">
+                                <label for="manual-subscription-user" class="form-label fw-medium">
                                     <i class="fas fa-user me-1 text-primary"></i>
                                     {{ __('payment.select_user') }} <span class="text-danger">*</span>
                                 </label>
-                                <select class="form-select" name="user_id" required>
+                                <select class="form-select" id="manual-subscription-user" name="user_id" required>
                                     <option value="">{{ __('payment.select_user') }}</option>
                                     @foreach($manualSubscriptionUsers ?? [] as $user)
                                     <option value="{{ $user->id }}">
@@ -2707,28 +2708,25 @@
                                     @endforeach
                                 </select>
                             </div>
-                            <div class="col-md-6">
-                                <label class="form-label fw-medium">
+                            <div class="ops-admin-field">
+                                <label for="manual-subscription-cycle" class="form-label fw-medium">
                                     <i class="fas fa-calendar-alt me-1 text-success"></i>
                                     {{ __('payment.billing_cycle') }} <span class="text-danger">*</span>
                                 </label>
-                                <select class="form-select" name="billing_cycle" required>
+                                <select class="form-select" id="manual-subscription-cycle" name="billing_cycle" required>
                                     <option value="monthly">{{ __('payment.monthly') }} - Ksh {{ number_format($settings->monthly_price ?? 0, 2) }}</option>
                                     <option value="quarterly">{{ __('payment.quarterly') }} - Ksh {{ number_format($settings->quarterly_price ?? 0, 2) }}</option>
                                     <option value="yearly">{{ __('payment.yearly') }} - Ksh {{ number_format($settings->yearly_price ?? 0, 2) }}</option>
                                 </select>
                             </div>
-                        </div>
-
-                        <div class="row g-3">
-                            <div class="col-md-12">
-                                <label class="form-label fw-medium">
+                            <div class="ops-admin-field ops-admin-field-wide">
+                                <label for="manual-subscription-amount" class="form-label fw-medium">
                                     <i class="fas fa-money-bill-wave me-1 text-warning"></i>
                                     {{ __('payment.custom_amount') }} ({{ __('payment.ksh') }})
                                 </label>
                                 <div class="input-group">
                                     <span class="input-group-text bg-light fw-semibold">{{ __('payment.ksh') }}</span>
-                                    <input type="number" step="0.01" class="form-control" name="custom_amount" placeholder="{{ __('payment.optional') }}">
+                                    <input type="number" step="0.01" class="form-control" id="manual-subscription-amount" name="custom_amount" placeholder="{{ __('payment.optional') }}">
                                 </div>
                                 <small class="text-muted d-block mt-1">
                                     <i class="fas fa-lightbulb me-1"></i>
@@ -2829,6 +2827,132 @@
             .ops-stats > div > div, .ops-cards > div > div, .ops-cards > a > div { padding: 14px; }
         }
         @media (max-width: 480px) { .ops-cards, .ops-quick-grid { grid-template-columns: 1fr; } }
+
+        .dashboard-wrapper .modal select,
+        .dashboard-wrapper .modal select option {
+            color: #172b4d !important;
+            background-color: #fff !important;
+        }
+        .dashboard-wrapper .modal select:disabled { color: #64748b !important; background-color: #f1f5f9 !important; }
+        .ops-admin-modal .modal-content {
+            overflow: hidden;
+            border: 0;
+            border-radius: 16px;
+            box-shadow: 0 24px 70px rgba(15, 23, 42, .25);
+        }
+        .ops-admin-modal .ops-admin-modal-header {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            padding: 20px 24px;
+            border: 0;
+            background: linear-gradient(120deg, #12355f, #176b75);
+        }
+        .ops-admin-modal-icon {
+            display: flex;
+            flex: 0 0 44px;
+            align-items: center;
+            justify-content: center;
+            width: 44px;
+            height: 44px;
+            border: 1px solid rgba(255, 255, 255, .22);
+            border-radius: 12px;
+            background: rgba(255, 255, 255, .13);
+            color: #fff;
+            font-size: 19px;
+        }
+        .ops-admin-modal-heading { flex: 1; min-width: 0; }
+        .ops-admin-modal .ops-admin-modal-heading .modal-title { margin: 0; color: #fff; font-size: 19px; font-weight: 700; line-height: 1.3; }
+        .ops-admin-modal-heading p { margin: 4px 0 0; color: #dcecf4; font-size: 13px; line-height: 1.4; }
+        .ops-admin-modal .ops-admin-modal-header .close {
+            flex: 0 0 36px;
+            width: 36px;
+            height: 36px;
+            margin: 0;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, .13);
+            color: #fff;
+            font-size: 24px;
+            line-height: 1;
+            opacity: 1;
+            text-shadow: none;
+        }
+        .ops-admin-modal .ops-admin-modal-header .close:hover { background: rgba(255, 255, 255, .25); }
+        .ops-admin-modal .ops-admin-modal-body { padding: 24px; background: #f5f8fc; }
+        .ops-admin-notice {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            margin-bottom: 20px;
+            padding: 13px 15px;
+            border: 1px solid #cce4f5;
+            border-radius: 10px;
+            background: #edf7ff;
+            color: #275b7b;
+            font-size: 13px;
+            line-height: 1.5;
+        }
+        .ops-admin-notice > i { margin-top: 3px; color: #1674a9; }
+        .ops-admin-fields {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 18px;
+            padding: 20px;
+            border: 1px solid #e1e9f2;
+            border-radius: 12px;
+            background: #fff;
+        }
+        .ops-admin-field { min-width: 0; }
+        .ops-admin-field-wide { grid-column: 1 / -1; }
+        .ops-admin-field label { display: block; margin-bottom: 7px; color: #34465c; font-size: 13px; font-weight: 700; }
+        .ops-admin-field .form-control, .ops-admin-field .form-select {
+            display: block;
+            width: 100%;
+            height: 42px;
+            padding: 8px 11px;
+            border: 1px solid #cdd9e5;
+            border-radius: 8px;
+            background: #fff;
+            color: #172b4d;
+            font-size: 14px;
+        }
+        .ops-admin-field select.form-select { padding-right: 28px; }
+        .ops-admin-field .form-control:focus, .ops-admin-field .form-select:focus {
+            border-color: #16877b;
+            outline: 0;
+            box-shadow: 0 0 0 3px rgba(22, 135, 123, .15);
+        }
+        .ops-admin-field .input-group { display: flex; width: 100%; }
+        .ops-admin-field .input-group-text {
+            display: flex;
+            align-items: center;
+            padding: 0 12px;
+            border: 1px solid #cdd9e5;
+            border-right: 0;
+            border-radius: 8px 0 0 8px;
+            color: #52657a;
+        }
+        .ops-admin-field .input-group .form-control { flex: 1; min-width: 0; border-radius: 0 8px 8px 0; }
+        .ops-admin-field small { display: block; margin-top: 6px; line-height: 1.4; }
+        .ops-admin-extra-action { margin-top: 16px; }
+        .ops-admin-modal .ops-admin-table-body { padding: 20px 24px; background: #f5f8fc; }
+        .ops-admin-table { overflow-x: auto; border: 1px solid #e1e9f2; border-radius: 12px; background: #fff; }
+        .ops-admin-table .table { margin: 0; }
+        .ops-admin-table .table th { padding: 12px 15px; background: #f0f5fa; color: #52657a; font-size: 11px; }
+        .ops-admin-table .table td { padding: 13px 15px; color: #24364b; }
+        .ops-admin-table .ajax-form { display: flex; align-items: center; gap: 8px; }
+        .ops-admin-table select.form-select { height: 36px; padding: 5px 8px; border: 1px solid #cdd9e5; border-radius: 7px; }
+        .ops-admin-modal .modal-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; padding: 16px 24px; border-top: 1px solid #e1e9f2; background: #fff; }
+        .ops-admin-modal .modal-footer .btn { margin: 0; padding: 9px 16px; font-weight: 600; }
+        .ops-admin-modal .modal-footer .btn-secondary, .ops-admin-extra-action .btn { border: 1px solid #cdd9e5; background: #fff; color: #34465c; }
+        @media (max-width: 767px) {
+            .ops-admin-modal .ops-admin-modal-header { padding: 16px; }
+            .ops-admin-modal .ops-admin-modal-heading .modal-title { font-size: 16px; }
+            .ops-admin-modal .ops-admin-modal-body, .ops-admin-modal .ops-admin-table-body { padding: 16px; }
+            .ops-admin-fields { grid-template-columns: 1fr; gap: 14px; padding: 16px; }
+            .ops-admin-field-wide { grid-column: auto; }
+            .ops-admin-modal .modal-footer { padding: 14px 16px; }
+        }
 
         /* eTIMS setup */
         .etims-modal {

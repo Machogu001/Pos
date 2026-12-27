@@ -549,6 +549,10 @@ class MpesaController extends Controller
 
         // Find payment by checkout request ID
         $payment = MpesaPayment::where('checkout_request_id', $checkoutRequestID)->first();
+        if (! $payment) {
+            Log::warning('M-Pesa callback payment not found.', ['checkout_request_id' => $checkoutRequestID]);
+            return response()->json(['error' => 'Payment not found'], 404);
+        }
 
         if ($resultCode == 0) {
             // ✅ Successful payment
