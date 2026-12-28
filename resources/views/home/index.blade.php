@@ -17,16 +17,6 @@
                                 {{ __('home.welcome_message', ['name' => Session::get('user.first_name')]) }}
                             </h1>
                         </div>
-                        @if (auth()->check() && auth()->user()->hasAnyPermissionSafe(['sell.create', 'direct_sell.access']))
-                            <div class="tw-mt-2 sm:tw-w-1/3 md:tw-w-auto tw-text-right">
-                                <a href="{{ action([\App\Http\Controllers\SellPosController::class, 'create']) }}"
-                                    class="tw-inline-flex tw-items-center tw-justify-center tw-gap-2 tw-px-3 tw-py-2 tw-text-sm tw-font-medium tw-text-white tw-transition-all tw-duration-200 tw-bg-primary-600 hover:tw-bg-primary-700 tw-rounded-lg">
-                                    <i class="fa fa-bolt" aria-hidden="true"></i>
-                                    <span>{{ __('Quick Sale') }}</span>
-                                </a>
-                            </div>
-                        @endif
-
                         @if (auth()->user()->can('dashboard.data'))
                             @if ($is_admin)
                                 <div class="tw-mt-2 sm:tw-w-1/3 md:tw-w-1/4 ">

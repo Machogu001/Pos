@@ -135,9 +135,6 @@ class MpesaTransactionsController extends Controller
             throw ValidationException::withMessages(['retention_amount' => __('payment.mpesa_cleanup_invalid_period')]);
         }
         $minutes = (int) $data['retention_amount'] * $factor;
-        if ($minutes < 30) {
-            throw ValidationException::withMessages(['retention_amount' => __('payment.mpesa_cleanup_invalid_period')]);
-        }
 
         DB::transaction(function () use ($businessId, $data, $minutes) {
             abort_unless(DB::table('business')->where('id', $businessId)->lockForUpdate()->first(), 403);

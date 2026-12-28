@@ -604,7 +604,10 @@ see branchless payments and held parent confirmations. Records without a
 business ID cannot be attributed safely and are not listed. The date range
 defaults to today and uses day/month/year; the confirmed total follows the
 filters across all pages, includes held C2B confirmations, and excludes failed
-and pending attempts. The page is
+and pending attempts. Filters are collapsed by default. Status, location and
+date changes apply automatically;
+search applies after four characters and clearing it restores the results for
+the other filters. The Filter button also supports manual submission. The page is
 read-only unless a business admin or a role with both **View M-Pesa transactions**
 and **Delete failed M-Pesa transactions** selects failed records for permanent
 deletion. Select all applies only to the current page. Records with a receipt,
@@ -612,7 +615,7 @@ payment, sale, or other linked record cannot be deleted. Deleting a failed
 request prevents later callbacks from updating it; verify its outcome first.
 The **Hide failed** status filter hides failed records without deleting them.
 Business admins can configure **Automatic failed-transaction cleanup** on the
-M-Pesa transactions page. The minimum retention is 30 minutes, measured from
+M-Pesa transactions page. The minimum retention is 1 minute, measured from
 the record's last update while failed. When enabled, cleanup runs about every
 five minutes and applies the same receipt and linked-record protections as
 manual deletion. When disabled, manual deletion remains available. A late

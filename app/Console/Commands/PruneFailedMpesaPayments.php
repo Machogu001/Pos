@@ -48,7 +48,7 @@ class PruneFailedMpesaPayments extends Command
                     return ['last_id' => null, 'count' => 0, 'deleted' => []];
                 }
                 $minutes = (int) $business->mpesa_failed_cleanup_minutes;
-                if ($minutes < 30) {
+                if ($minutes < 1) {
                     throw new \RuntimeException('Invalid failed M-Pesa cleanup retention for business '.$businessId);
                 }
                 $payments = DB::table('mpesa_payments as p')

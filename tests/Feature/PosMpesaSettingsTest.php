@@ -350,16 +350,16 @@ class PosMpesaSettingsTest extends TestCase
         $user->assignRole(\Spatie\Permission\Models\Role::findOrCreate('Admin#'.$business->id, 'web'));
         $this->get('/test-mpesa-cleanup-page')->assertOk()->assertSee('Automatic failed-transaction cleanup');
         $this->postJson('/test-mpesa-cleanup-settings', [
-            'cleanup_enabled' => 1, 'retention_amount' => 29, 'retention_unit' => 'minutes',
+            'cleanup_enabled' => 1, 'retention_amount' => 0, 'retention_unit' => 'minutes',
         ])->assertUnprocessable()->assertJsonValidationErrors('retention_amount');
         $this->postJson('/test-mpesa-cleanup-settings', [
             'cleanup_enabled' => 1, 'retention_amount' => 2147483647, 'retention_unit' => 'days',
         ])->assertUnprocessable()->assertJsonValidationErrors('retention_amount');
         $this->post('/test-mpesa-cleanup-settings', [
-            'cleanup_enabled' => 1, 'retention_amount' => 30, 'retention_unit' => 'minutes',
+            'cleanup_enabled' => 1, 'retention_amount' => 1, 'retention_unit' => 'minutes',
         ])->assertRedirect();
         $this->assertDatabaseHas('business', [
-            'id' => $business->id, 'mpesa_failed_cleanup_enabled' => 1, 'mpesa_failed_cleanup_minutes' => 30,
+            'id' => $business->id, 'mpesa_failed_cleanup_enabled' => 1, 'mpesa_failed_cleanup_minutes' => 1,
         ]);
         $this->assertDatabaseHas('business', [
             'id' => $otherBusiness->id, 'mpesa_failed_cleanup_enabled' => 0, 'mpesa_failed_cleanup_minutes' => 1440,
@@ -462,6 +462,28 @@ class PosMpesaSettingsTest extends TestCase
         $this->artisan('mpesa:prune-failed')->assertExitCode(0);
         $this->assertDatabaseMissing('mpesa_payments', ['id' => $payments['AT-DAY']->id]);
         $this->assertDatabaseHas('mpesa_payments', ['id' => $payments['BEFORE-DAY']->id]);
+    }
+
+    public function test_automatic_cleanup_respects_one_minute_retention(): void
+    {
+        $this->travelTo(now()->startOfSecond());
+        [$business, , $first] = $this->fixture();
+        DB::table('business')->where('id', $business->id)->update([
+            'mpesa_failed_cleanup_enabled' => true, 'mpesa_failed_cleanup_minutes' => 1,
+        ]);
+        $payments = [];
+        foreach (['AT-MINUTE' => now()->subMinute(), 'BEFORE-MINUTE' => now()->subSeconds(59)] as $reference => $updatedAt) {
+            $payment = MpesaPayment::create([
+                'business_id' => $business->id, 'pos_location_id' => $first, 'phone_number' => '254712345678',
+                'amount' => 50, 'payment_type' => 'sell', 'transaction_status' => 'failed', 'account_reference' => $reference,
+            ]);
+            DB::table('mpesa_payments')->where('id', $payment->id)->update(['updated_at' => $updatedAt]);
+            $payments[$reference] = $payment;
+        }
+
+        $this->artisan('mpesa:prune-failed')->assertExitCode(0);
+        $this->assertDatabaseMissing('mpesa_payments', ['id' => $payments['AT-MINUTE']->id]);
+        $this->assertDatabaseHas('mpesa_payments', ['id' => $payments['BEFORE-MINUTE']->id]);
     }
 
     public function test_parent_settings_shows_empty_states_when_no_accounts_or_payments_exist(): void
