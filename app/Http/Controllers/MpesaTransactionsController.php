@@ -3,7 +3,9 @@
 namespace App\Http\Controllers;
 
 use App\BusinessLocation;
+use App\Exports\MpesaTransactionsExport;
 use App\Services\FailedMpesaPaymentDeletion;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -11,6 +13,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Maatwebsite\Excel\Facades\Excel;
 
 class MpesaTransactionsController extends Controller
 {
@@ -37,6 +40,7 @@ class MpesaTransactionsController extends Controller
             'from' => 'nullable|date_format:d/m/Y',
             'to' => 'nullable|date_format:d/m/Y'.(! empty($input['from']) ? '|after_or_equal:from' : ''),
             'location_id' => 'nullable|integer',
+            'export' => ['nullable', Rule::in(['xlsx', 'pdf'])],
         ])->validate();
         $permitted = $user->permitted_locations($businessId);
         $locations = BusinessLocation::where('business_id', $businessId)
@@ -114,8 +118,38 @@ class MpesaTransactionsController extends Controller
         }
 
         $confirmedTotal = (clone $query)->whereIn(DB::raw('LOWER(status)'), ['paid', 'success', 'held'])->sum('amount');
-        $transactions = $query->orderByDesc('created_at')->orderBy('record_kind')->orderByDesc('id')
-            ->paginate(50)->appends($request->query());
+        $query->orderByDesc('created_at')->orderBy('record_kind')->orderByDesc('id');
+        if (! empty($filters['export'])) {
+            $all = __('payment.mpesa_transactions_all');
+            $location = ! empty($filters['location_id'])
+                ? $locations->firstWhere('id', (int) $filters['location_id'])->name
+                : $all;
+            $export = new MpesaTransactionsExport($query, [
+                __('payment.mpesa_transactions_from') => $filters['from'] ?? $all,
+                __('payment.mpesa_transactions_to') => $filters['to'] ?? $all,
+                __('messages.location') => $location,
+                __('messages.status') => ! empty($filters['status']) ? __('payment.mpesa_transactions_status_'.$filters['status']) : $all,
+                __('payment.mpesa_transactions_export_search') => ! empty($filters['search']) ? trim($filters['search']) : $all,
+            ]);
+            if ($filters['export'] === 'xlsx') {
+                $response = Excel::download($export, 'mpesa-transactions.xlsx');
+                $response->headers->set('Cache-Control', 'private, no-store');
+
+                return $response;
+            }
+
+            $rows = $query->get()->map(fn ($transaction) => $export->map($transaction));
+
+            return Pdf::loadView('mpesa.transactions-pdf', [
+                'headings' => $export->columns(),
+                'filters' => $export->filters(),
+                'rows' => $rows,
+                'confirmedTotal' => $confirmedTotal,
+            ])->setPaper('a4', 'landscape')->download('mpesa-transactions.pdf')
+                ->header('Cache-Control', 'private, no-store');
+        }
+
+        $transactions = $query->paginate(50)->appends($request->query());
 
         return response()->view('mpesa.transactions', compact('transactions', 'locations', 'filters', 'isAdmin', 'canDelete', 'confirmedTotal', 'cleanupSettings'))
             ->header('Cache-Control', 'private, no-store');

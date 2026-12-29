@@ -142,6 +142,132 @@ class PosMpesaSettingsTest extends TestCase
             ->assertSee('class="mpesa-summary-value">2,550.00</strong>', false);
     }
 
+    public function test_mpesa_exports_follow_filters_and_permissions_across_all_pages(): void
+    {
+        [$business, $user, $first, $second] = $this->fixture();
+        [$otherBusiness, , $foreign] = $this->fixture();
+        Route::middleware('web')->get('/test-mpesa-export', [\App\Http\Controllers\MpesaTransactionsController::class, 'index']);
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id]);
+        $this->get('/test-mpesa-export?export=xlsx')->assertForbidden();
+        $this->get('/test-mpesa-export?export=pdf')->assertForbidden();
+        $user->givePermissionTo(Permission::findOrCreate('mpesa_transactions.view'));
+        $user->givePermissionTo(Permission::findOrCreate('location.'.$first));
+
+        for ($i = 1; $i <= 51; $i++) {
+            $payment = MpesaPayment::create([
+                'business_id' => $business->id, 'pos_location_id' => $first,
+                'phone_number' => '0712345678', 'payer_name' => '=1+1', 'amount' => 50,
+                'payment_type' => 'sell', 'transaction_status' => 'paid',
+                'mpesa_receipt_number' => sprintf('EXPORT%05d', $i),
+                'account_reference' => 'EXPORT-'.$i,
+            ]);
+            DB::table('mpesa_payments')->where('id', $payment->id)->update(['phone_number' => '0712345678']);
+            if ($i === 1) {
+                DB::table('mpesa_payments')->where('id', $payment->id)->update(['created_at' => now()->subDay()]);
+            }
+        }
+        foreach ([
+            [$business->id, $second, 'OTHERBRANCH'],
+            [$business->id, null, 'NO-BRANCH'],
+            [$otherBusiness->id, $foreign, 'OTHERBUSINESS'],
+        ] as [$businessId, $location, $receipt]) {
+            MpesaPayment::create([
+                'business_id' => $businessId, 'pos_location_id' => $location,
+                'phone_number' => '0712345678', 'amount' => 100, 'payment_type' => 'sell',
+                'transaction_status' => 'paid', 'mpesa_receipt_number' => $receipt,
+                'account_reference' => $receipt,
+            ]);
+        }
+        MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $first,
+            'phone_number' => '0712345678', 'amount' => 100, 'payment_type' => 'sell',
+            'transaction_status' => 'failed', 'mpesa_receipt_number' => 'FAILED-EXPORT',
+            'account_reference' => 'FAILED-EXPORT',
+        ]);
+        $from = now()->subDay()->format('d/m/Y');
+        $to = now()->format('d/m/Y');
+        $query = http_build_query(['status' => 'paid', 'location_id' => $first, 'from' => $from, 'to' => $to, 'search' => '=1+1', 'page' => 2]);
+        $response = $this->get('/test-mpesa-export?'.$query.'&export=xlsx')->assertOk();
+        $this->assertSame('no-store, private', $response->headers->get('Cache-Control'));
+        $sheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($response->baseResponse->getFile()->getPathname())->getActiveSheet();
+        $this->assertSame(59, $sheet->getHighestRow());
+        $this->assertContains('A1:I1', $sheet->getMergeCells());
+        $this->assertContains('B3:I3', $sheet->getMergeCells());
+        $this->assertTrue($sheet->getStyle('A8')->getFont()->getBold());
+        $this->assertSame('A9', $sheet->getFreezePane());
+        $this->assertSame($from, $sheet->getCell('B3')->getValue());
+        $this->assertSame($to, $sheet->getCell('B4')->getValue());
+        $this->assertSame('First', $sheet->getCell('B5')->getValue());
+        $this->assertSame('Paid', $sheet->getCell('B6')->getValue());
+        $this->assertSame('=1+1', $sheet->getCell('B7')->getValue());
+        $this->assertSame(\PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING, $sheet->getCell('B7')->getDataType());
+        $this->assertSame('EXPORT00051', $sheet->getCell('G9')->getValue());
+        $this->assertSame('EXPORT00001', $sheet->getCell('G59')->getValue());
+        $this->assertSame('=1+1', $sheet->getCell('D9')->getValue());
+        $this->assertSame(\PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING, $sheet->getCell('D9')->getDataType());
+        $this->assertSame('0712345678', $sheet->getCell('E9')->getValue());
+        $this->assertSame(\PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING, $sheet->getCell('E9')->getDataType());
+        $this->assertEquals(50, $sheet->getCell('F9')->getValue());
+        unlink($response->baseResponse->getFile()->getPathname());
+
+        $pdf = $this->get('/test-mpesa-export?'.$query.'&export=pdf')->assertOk();
+        $this->assertStringStartsWith('%PDF-', $pdf->getContent());
+        $this->assertSame('no-store, private', $pdf->headers->get('Cache-Control'));
+        $this->get('/test-mpesa-export?export=pdf&location_id='.$second)->assertForbidden();
+        $this->get('/test-mpesa-export?export=invalid')->assertSessionHasErrors('export');
+
+        $page = $this->get('/test-mpesa-export?from=&to=&page=2')->assertOk()->getContent();
+        $this->assertMatchesRegularExpression('/href="([^"]*export=xlsx[^"]*)"/', $page);
+        preg_match('/href="([^"]*export=xlsx[^"]*)"/', $page, $matches);
+        parse_str(parse_url(html_entity_decode($matches[1]), PHP_URL_QUERY), $exportParams);
+        $this->assertSame('', $exportParams['from']);
+        $this->assertSame('', $exportParams['to']);
+        $this->assertArrayNotHasKey('page', $exportParams);
+    }
+
+    public function test_mpesa_pdf_export_uses_the_same_filtered_admin_rows(): void
+    {
+        [$business, $user, $first] = $this->fixture();
+        $user->assignRole(\Spatie\Permission\Models\Role::findOrCreate('Admin#'.$business->id, 'web'));
+        Route::middleware('web')->get('/test-mpesa-export-admin', [\App\Http\Controllers\MpesaTransactionsController::class, 'index']);
+        $parent = \App\PosC2bParent::create([
+            'business_id' => $business->id, 'name' => 'HO', 'shortcode' => '7056023',
+            'consumer_key' => 'key', 'consumer_secret' => 'secret',
+        ]);
+        \App\PosC2bParentConfirmation::create([
+            'parent_id' => $parent->id, 'receipt' => 'HELD-EXPORT', 'recipient' => '7056023',
+            'amount' => 50, 'paid_at' => now(), 'status' => 'held', 'payer_name' => '<script>test</script>',
+        ]);
+        MpesaPayment::create([
+            'business_id' => $business->id, 'pos_location_id' => $first, 'phone_number' => '0712345678',
+            'amount' => 100, 'payment_type' => 'sell', 'transaction_status' => 'paid',
+            'mpesa_receipt_number' => 'PAID-EXPORT',
+            'account_reference' => 'PAID-EXPORT',
+        ]);
+        $pdf = \Mockery::mock(\Barryvdh\DomPDF\PDF::class);
+        $pdf->shouldReceive('setPaper')->once()->with('a4', 'landscape')->andReturnSelf();
+        $pdf->shouldReceive('download')->once()->with('mpesa-transactions.pdf')->andReturn(response('%PDF-test'));
+        \Barryvdh\DomPDF\Facade\Pdf::shouldReceive('loadView')->once()
+            ->withArgs(function ($view, $data) {
+                $this->assertSame('mpesa.transactions-pdf', $view);
+                $this->assertCount(1, $data['rows']);
+                $this->assertSame('HELD-EXPORT', $data['rows'][0][6]);
+                $this->assertEquals(50, $data['confirmedTotal']);
+                $this->assertSame('Held', $data['filters'][__('messages.status')]);
+                $this->assertSame('All', $data['filters'][__('messages.location')]);
+                $this->assertSame(now()->format('d/m/Y'), $data['filters'][__('payment.mpesa_transactions_from')]);
+                $html = view($view, $data)->render();
+                $this->assertStringContainsString('Applied filters', $html);
+                $this->assertStringContainsString('&lt;script&gt;test&lt;/script&gt;', $html);
+                $this->assertStringNotContainsString('<script>test</script>', $html);
+                $this->assertStringNotContainsString('PAID-EXPORT', $html);
+
+                return true;
+            })->andReturn($pdf);
+        $this->actingAs($user)->withSession(['user.business_id' => $business->id])
+            ->get('/test-mpesa-export-admin?export=pdf&status=held')->assertOk();
+    }
+
     public function test_mpesa_history_defaults_to_today_and_totals_only_confirmed_payments_in_the_selected_period(): void
     {
         [$business, $user, $first, $second] = $this->fixture();

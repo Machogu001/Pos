@@ -608,6 +608,9 @@ and pending attempts. Filters are collapsed by default. Status, location and
 date changes apply automatically;
 search applies after four characters and clearing it restores the results for
 the other filters. The Filter button also supports manual submission. The page is
+exportable to Excel or PDF using the current filters across all pages; exports
+identify the applied date range, location, status and search, and respect the
+same business and branch permissions as the list. The page is
 read-only unless a business admin or a role with both **View M-Pesa transactions**
 and **Delete failed M-Pesa transactions** selects failed records for permanent
 deletion. Select all applies only to the current page. Records with a receipt,

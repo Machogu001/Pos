@@ -77,6 +77,9 @@
     .mpesa-toolbar { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 23px 26px; }
     .mpesa-toolbar > .mpesa-title-with-help { position: relative; }
     .mpesa-toolbar > .mpesa-title-with-help .mpesa-help { position: static; }
+    .mpesa-toolbar-actions { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: flex-end; gap: 12px; }
+    .mpesa-export-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+    .mpesa-export-link[aria-disabled="true"] { pointer-events: none; opacity: .5; }
     .mpesa-delete-tools { text-align: right; }
     .mpesa-delete-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
     .mpesa-selection { color: #64748b; font-size: 12px; font-weight: 600; }
@@ -125,6 +128,7 @@
         .mpesa-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .mpesa-date-feedback { grid-column: 1 / -1; }
         .mpesa-delete-tools { width: 100%; text-align: left; }
+        .mpesa-toolbar-actions { justify-content: flex-start; }
         .mpesa-delete-row { justify-content: flex-start; }
         .mpesa-delete-tools details { margin-left: 0; }
         .mpesa-page .mpesa-delete-tools details p { right: auto; left: 0; width: min(320px, 100%); }
@@ -286,6 +290,17 @@
                     <p>@lang('payment.mpesa_transactions_list_help')</p>
                 </details>
             </div>
+            <div class="mpesa-toolbar-actions">
+            @php
+                $exportFilters = array_merge(\Illuminate\Support\Arr::only($filters, ['search', 'status', 'location_id']), [
+                    'from' => $filters['from'] ?? '',
+                    'to' => $filters['to'] ?? '',
+                ]);
+            @endphp
+            <div class="mpesa-export-tools">
+                <a class="btn btn-default mpesa-btn mpesa-export-link" href="{{ route('mpesa.transactions', array_merge($exportFilters, ['export' => 'xlsx'])) }}"><i class="fas fa-file-excel" aria-hidden="true"></i> @lang('payment.mpesa_transactions_export_excel')</a>
+                <a class="btn btn-default mpesa-btn mpesa-export-link" href="{{ route('mpesa.transactions', array_merge($exportFilters, ['export' => 'pdf'])) }}"><i class="fas fa-file-pdf" aria-hidden="true"></i> @lang('payment.mpesa_transactions_export_pdf')</a>
+            </div>
             @if ($canDelete)
                 <div class="mpesa-delete-tools">
                     <div class="mpesa-delete-row">
@@ -303,6 +318,7 @@
                     </details>
                 </div>
             @endif
+            </div>
         </div>
             <p class="mpesa-scroll-hint">@lang('payment.mpesa_transactions_scroll_hint') <i class="fas fa-arrow-right" aria-hidden="true"></i></p>
             <div class="table-responsive mpesa-table-wrap" role="region" aria-label="{{ __('payment.mpesa_transactions') }}" tabindex="0">
@@ -393,6 +409,16 @@ document.addEventListener('DOMContentLoaded', function () {
         feedback.classList.toggle('is-error', !!isError);
     }
 
+    function setExportsAvailable(available) {
+        document.querySelectorAll('.mpesa-export-link').forEach(function (link) {
+            link.setAttribute('aria-disabled', String(!available));
+            link.tabIndex = available ? 0 : -1;
+        });
+    }
+    document.addEventListener('click', function (event) {
+        if (event.target.closest('.mpesa-export-link[aria-disabled="true"]')) event.preventDefault();
+    });
+
     function parseFilterDate(value) {
         if (!value) return null;
         const parts = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value);
@@ -406,6 +432,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     function scheduleFilter(delay) {
+        setExportsAvailable(false);
         const version = ++filterVersion;
         clearTimeout(filterTimer);
         if (filterRequest) {
@@ -431,6 +458,7 @@ document.addEventListener('DOMContentLoaded', function () {
         params.set('search', Array.from(term).length >= 4 ? term : '');
         const query = params.toString();
         if (query === appliedQuery) {
+            setExportsAvailable(true);
             showFilterFeedback('', false);
             return;
         }
