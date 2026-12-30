@@ -107,6 +107,8 @@ return [
     'c2b_parent_assigned' => 'Payment reconciled. If it was already recorded as an STK payment, no second receipt was created.',
     'c2b_parent_none_held' => 'No held parent payments.',
     'c2b_parent_overview' => 'Direct payments',
+    'c2b_parent_intro' => 'Manage parent accounts, branch mappings and payments that need review in one place.',
+    'c2b_parent_safety_title' => 'Before you connect',
     'c2b_parent_accounts' => 'Parent accounts',
     'c2b_parent_accounts_help' => 'Manage callback registration and verified branch mappings for each parent.',
     'c2b_parent_empty' => 'No parent accounts yet',

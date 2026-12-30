@@ -3,39 +3,54 @@
 
 @section('styles')
 <style>
-    .c2b-page { --c2b-ink: #172b3b; --c2b-muted: #607586; --c2b-border: #dce7e9; max-width: 1540px; margin: 0 auto; padding: 26px 28px 48px; color: var(--c2b-ink); }
+    .c2b-page { --c2b-ink: #172b3b; --c2b-muted: #526977; --c2b-border: #dce8e4; max-width: 1540px; margin: 0 auto; padding: 26px 28px 48px; color: var(--c2b-ink); }
     .c2b-page * { box-sizing: border-box; }
-    .c2b-page .c2b-hero { position: relative; overflow: hidden; display: flex; justify-content: space-between; gap: 30px; padding: 30px 34px; border-radius: 22px; background: linear-gradient(120deg, #10293b 0%, #125b5f 100%); color: #fff; box-shadow: 0 16px 35px rgba(17, 58, 68, .15); }
-    .c2b-page .c2b-hero::after { content: ''; position: absolute; right: -80px; top: -130px; width: 340px; height: 340px; border: 1px solid rgba(255,255,255,.1); border-radius: 50%; pointer-events: none; }
+    .c2b-page .c2b-back { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 15px; color: #49675f; font-size: 13px; font-weight: 700; text-decoration: none; }
+    .c2b-page .c2b-back:hover { color: #116e4f; }
+    .c2b-page .c2b-hero { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 20px 26px; border: 1px solid #d5e9dd; border-radius: 20px; background: linear-gradient(115deg, #effaf3 0%, #fff 48%, #eaf3ff 100%); box-shadow: 0 10px 28px rgba(20, 69, 47, .08); }
     .c2b-page .c2b-hero-copy { position: relative; z-index: 1; max-width: 760px; }
-    .c2b-page .c2b-eyebrow { display: inline-flex; align-items: center; gap: 7px; color: #b6e5d7; font-size: 11px; font-weight: 700; letter-spacing: .13em; text-transform: uppercase; }
-    .c2b-page .c2b-hero h1 { margin: 10px 0 9px; color: #fff; font-size: 29px; font-weight: 700; letter-spacing: -.025em; line-height: 1.2; }
-    .c2b-page .c2b-hero p { margin: 0; color: #d4e7e5; font-size: 14px; line-height: 1.65; }
-    .c2b-page .c2b-back { display: inline-flex; align-items: center; gap: 8px; margin-top: 20px; color: #fff; font-size: 13px; font-weight: 600; text-decoration: none; }
-    .c2b-page .c2b-back:hover { color: #c6f4e4; }
-    .c2b-page .c2b-stats { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(3, minmax(100px, 1fr)); align-self: end; gap: 9px; min-width: 375px; }
-    .c2b-page .c2b-stat { padding: 14px; border: 1px solid rgba(255,255,255,.16); border-radius: 14px; background: rgba(255,255,255,.09); }
-    .c2b-page .c2b-stat strong { display: block; color: #fff; font-size: 24px; line-height: 1.1; }
-    .c2b-page .c2b-stat span { display: block; margin-top: 6px; color: #d0e7e2; font-size: 11px; line-height: 1.35; }
-    .c2b-page .c2b-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 370px); gap: 22px; align-items: start; margin-top: 22px; }
+    .c2b-page .c2b-eyebrow { display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border-radius: 999px; background: #e3f5e9; color: #176f49; font-size: 11px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; }
+    .c2b-page .c2b-title-row { display: flex; align-items: center; gap: 10px; }
+    .c2b-page .c2b-hero h1 { margin: 9px 0 6px; color: #143b2d; font-size: 27px; font-weight: 800; letter-spacing: -.025em; line-height: 1.2; }
+    .c2b-page .c2b-hero p { max-width: 580px; margin: 0; color: #526977; font-size: 14px; line-height: 1.6; }
+    .c2b-page .c2b-help { position: relative; flex: 0 0 auto; }
+    .c2b-page .c2b-help summary { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; color: #177553; font-size: 15px; list-style: none; cursor: pointer; }
+    .c2b-page .c2b-help summary::-webkit-details-marker { display: none; }
+    .c2b-page .c2b-help summary:hover, .c2b-page .c2b-help summary:focus { background: #d7f0e2; outline: 2px solid #16866a; outline-offset: 2px; }
+    .c2b-page .c2b-help p { position: absolute; z-index: 5; top: calc(100% + 8px); right: -12px; width: min(360px, calc(100vw - 48px)); max-width: none; margin: 0; padding: 14px 16px; border: 1px solid #d5e5dc; border-radius: 12px; background: #fff; box-shadow: 0 10px 28px rgba(17, 58, 45, .18); color: #354e46; font-size: 12px; line-height: 1.6; }
+    .c2b-page .c2b-hero-action { margin-top: 10px; }
+    .c2b-page .c2b-stats { display: grid; grid-template-columns: repeat(3, minmax(120px, 1fr)); gap: 10px; min-width: 420px; }
+    .c2b-page .c2b-stat { min-width: 0; padding: 12px; border: 1px solid #cce9d5; border-radius: 14px; background: linear-gradient(145deg, #e2f6e9, #f8fffa); box-shadow: 0 4px 14px rgba(18, 74, 45, .06); }
+    .c2b-page .c2b-stat:nth-child(2) { border-color: #f0dba9; background: linear-gradient(145deg, #fff0cf, #fffaf0); }
+    .c2b-page .c2b-stat:nth-child(3) { border-color: #cfe2fa; background: linear-gradient(145deg, #e2efff, #f7fbff); }
+    .c2b-page .c2b-stat-icon { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 9px; background: #e8f6ed; color: #188452; font-size: 13px; }
+    .c2b-page .c2b-stat:nth-child(2) .c2b-stat-icon { background: #ffe4a8; color: #885600; }
+    .c2b-page .c2b-stat:nth-child(3) .c2b-stat-icon { background: #d5e7ff; color: #235d9e; }
+    .c2b-page .c2b-stat strong { display: block; margin-top: 8px; color: #153f30; font-size: 23px; line-height: 1.1; }
+    .c2b-page .c2b-stat-label { display: block; margin-top: 5px; color: #526977; font-size: 12px; font-weight: 600; line-height: 1.35; }
+    .c2b-page .c2b-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 370px); gap: 20px; align-items: start; margin-top: 20px; }
     .c2b-page .c2b-main, .c2b-page .c2b-side { display: grid; gap: 22px; min-width: 0; }
-    .c2b-page .c2b-card { min-width: 0; overflow: hidden; border: 1px solid var(--c2b-border); border-radius: 18px; background: #fff; box-shadow: 0 6px 24px rgba(22, 57, 68, .05); }
+    .c2b-page .c2b-card { min-width: 0; overflow: hidden; scroll-margin-top: 210px; border: 1px solid var(--c2b-border); border-radius: 18px; background: #fff; box-shadow: 0 8px 26px rgba(20, 69, 47, .05); }
     .c2b-page .c2b-card-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 23px 24px 18px; }
+    .c2b-page .c2b-card-accounts .c2b-card-header { background: linear-gradient(110deg, #e8f8ee, #f8fefa); }
+    .c2b-page .c2b-card-held .c2b-card-header { background: linear-gradient(110deg, #fff2d8, #fffdf8); }
+    .c2b-page .c2b-card-add .c2b-card-header { background: linear-gradient(110deg, #e8f2ff, #f8fbff); }
+    .c2b-page .c2b-card-add .c2b-icon { background: #d8eaff; color: #2764a4; }
     .c2b-page .c2b-heading { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
     .c2b-page .c2b-icon { display: inline-flex; flex: 0 0 40px; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 12px; background: #e8f6f1; color: #138165; font-size: 16px; }
     .c2b-page .c2b-icon-warning { background: #fff4dc; color: #b97709; }
     .c2b-page h2, .c2b-page h3, .c2b-page h4 { color: var(--c2b-ink); }
-    .c2b-page .c2b-card-header h2 { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.35; }
+    .c2b-page .c2b-card-header h2 { margin: 0; font-size: 18px; font-weight: 800; line-height: 1.35; }
     .c2b-page .c2b-subtitle { margin: 5px 0 0; color: var(--c2b-muted); font-size: 13px; line-height: 1.55; }
     .c2b-page .c2b-count { display: inline-flex; align-items: center; justify-content: center; min-width: 29px; height: 29px; padding: 0 9px; border-radius: 10px; background: #eef5f5; color: #526f74; font-size: 12px; font-weight: 700; }
-    .c2b-page .c2b-card-body { padding: 0 24px 24px; }
+    .c2b-page .c2b-card-body { padding: 18px 24px 24px; }
     .c2b-page .c2b-empty { padding: 28px 20px; border: 1px dashed #ccdddd; border-radius: 14px; background: #f9fcfb; text-align: center; }
     .c2b-page .c2b-empty-icon { display: inline-flex; align-items: center; justify-content: center; width: 46px; height: 46px; border-radius: 50%; background: #eaf5f1; color: #58a18e; font-size: 18px; }
     .c2b-page .c2b-empty h3 { margin: 12px 0 4px; font-size: 14px; font-weight: 700; }
     .c2b-page .c2b-empty p { max-width: 420px; margin: 0 auto; color: var(--c2b-muted); font-size: 13px; line-height: 1.55; }
-    .c2b-page .c2b-account { margin-top: 14px; overflow: hidden; border: 1px solid #e1ecea; border-radius: 15px; }
+    .c2b-page .c2b-account { margin-top: 14px; overflow: hidden; border: 1px solid #dcebe3; border-radius: 15px; }
     .c2b-page .c2b-account:first-child { margin-top: 0; }
-    .c2b-page .c2b-account-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 18px; background: #f7fbfa; }
+    .c2b-page .c2b-account-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 19px; background: #f2f9f5; }
     .c2b-page .c2b-account-name { display: flex; align-items: center; gap: 12px; min-width: 0; }
     .c2b-page .c2b-account-name h3 { margin: 0; overflow-wrap: anywhere; font-size: 16px; font-weight: 700; }
     .c2b-page .c2b-account-code { display: block; margin-top: 4px; color: var(--c2b-muted); font-size: 12px; }
@@ -43,17 +58,21 @@
     .c2b-page .c2b-status-registered { background: #e1f5ea; color: #24784d; }
     .c2b-page .c2b-status-unverified { background: #fff4dc; color: #855b12; }
     .c2b-page .c2b-status i { font-size: 8px; }
-    .c2b-page .c2b-account-section { padding: 18px; border-top: 1px solid #edf2f1; }
-    .c2b-page .c2b-section-title { margin: 0 0 4px; font-size: 14px; font-weight: 700; }
+    .c2b-page .c2b-account-section { padding: 20px; border-top: 1px solid #edf2f1; }
+    .c2b-page .c2b-section-title { margin: 0 0 5px; font-size: 15px; font-weight: 800; }
     .c2b-page .c2b-section-help { margin: 0 0 15px; color: var(--c2b-muted); font-size: 12px; line-height: 1.55; }
+    .c2b-page .c2b-registration-note { display: flex; align-items: flex-start; gap: 9px; margin: 10px 0 14px; padding: 12px; border-radius: 10px; background: #fff8e9; color: #805711; }
+    .c2b-page .c2b-registration-note i { margin-top: 2px; }
+    .c2b-page .c2b-registration-note p { margin: 0; font-size: 12px; line-height: 1.55; }
     .c2b-page .c2b-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
     .c2b-page .c2b-field { min-width: 0; margin-bottom: 14px; }
     .c2b-page .c2b-field label { display: block; margin-bottom: 6px; color: #405962; font-size: 12px; font-weight: 700; }
     .c2b-page .c2b-field .form-control { width: 100%; height: 42px; padding: 9px 12px; border: 1px solid #d5e2e1; border-radius: 9px; background: #fff; color: var(--c2b-ink); box-shadow: none; font-size: 13px; }
     .c2b-page .c2b-field .form-control:focus { border-color: #198e72; outline: 0; box-shadow: 0 0 0 3px rgba(25,142,114,.14); }
+    .c2b-page select.form-control option { background: #fff; color: #172b3b; }
     .c2b-page .c2b-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 39px; padding: 9px 14px; border: 1px solid #cddedb; border-radius: 9px; background: #fff; color: #285d56; font-size: 12px; font-weight: 700; text-decoration: none; transition: background .15s, border-color .15s; }
     .c2b-page .c2b-button:hover { border-color: #8dbfb1; background: #f2faf7; color: #195e4d; }
-    .c2b-page .c2b-button:focus-visible, .c2b-page a:focus-visible { outline: 3px solid #67c8aa; outline-offset: 3px; }
+    .c2b-page .c2b-button:focus-visible, .c2b-page .c2b-remove:focus-visible, .c2b-page a:focus-visible { outline: 3px solid #67c8aa; outline-offset: 3px; }
     .c2b-page .c2b-button-primary { border-color: #16866a; background: #16866a; color: #fff; }
     .c2b-page .c2b-button-primary:hover { border-color: #106e57; background: #106e57; color: #fff; }
     .c2b-page .c2b-button-warning { border-color: #edd39b; background: #fff8e9; color: #855b12; }
@@ -78,25 +97,45 @@
     .c2b-page .c2b-details dd { margin-top: 3px; color: #334e4b; font-size: 13px; overflow-wrap: anywhere; }
     .c2b-page .c2b-alert { margin-top: 20px; padding: 14px 18px; border: 1px solid #f1c8c3; border-radius: 12px; background: #fff4f3; color: #993e35; }
     .c2b-page .c2b-alert ul { margin: 0; padding-left: 20px; }
-    @media (max-width: 1050px) { .c2b-page .c2b-hero { flex-direction: column; } .c2b-page .c2b-stats { align-self: stretch; min-width: 0; } }
-    @media (max-width: 800px) { .c2b-page { padding: 18px 15px 35px; } .c2b-page .c2b-layout { grid-template-columns: minmax(0, 1fr); } .c2b-page .c2b-hero { padding: 24px; } .c2b-page .c2b-hero h1 { font-size: 24px; } }
-    @media (max-width: 480px) { .c2b-page .c2b-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } .c2b-page .c2b-stat { padding: 10px; } .c2b-page .c2b-stat strong { font-size: 20px; } .c2b-page .c2b-card-header { padding: 19px 18px 16px; } .c2b-page .c2b-card-body { padding: 0 18px 18px; } .c2b-page .c2b-fields, .c2b-page .c2b-details { grid-template-columns: minmax(0, 1fr); } }
+    .c2b-page .c2b-empty-action { margin-top: 14px; }
+    @media (max-width: 1050px) {
+        .c2b-page .c2b-hero { align-items: stretch; flex-direction: column; gap: 8px; padding: 10px 16px; }
+        .c2b-page .c2b-hero-copy { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+        .c2b-page .c2b-eyebrow, .c2b-page .c2b-hero-copy > p, .c2b-page .c2b-stat-icon { display: none; }
+        .c2b-page .c2b-hero h1 { margin: 0; font-size: 18px; }
+        .c2b-page .c2b-hero-action { min-height: 34px; margin: 0; padding: 6px 10px; }
+        .c2b-page .c2b-help { position: static; }
+        .c2b-page .c2b-help p { top: calc(100% + 8px); right: auto; left: 0; width: min(360px, calc(100vw - 64px)); }
+        .c2b-page .c2b-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; min-width: 0; }
+        .c2b-page .c2b-stat { display: flex; align-items: center; gap: 6px; padding: 6px 9px; }
+        .c2b-page .c2b-stat strong { margin: 0; font-size: 16px; }
+        .c2b-page .c2b-stat-label { margin: 0; font-size: 10px; overflow-wrap: anywhere; }
+    }
+    @media (max-width: 800px) { .c2b-page { padding: 18px 15px 35px; } .c2b-page .c2b-layout { grid-template-columns: minmax(0, 1fr); } }
+    @media (max-width: 480px) { .c2b-page .c2b-hero h1 { font-size: 16px; } .c2b-page .c2b-stat { padding: 5px 6px; } .c2b-page .c2b-card-header { padding: 19px 18px 16px; } .c2b-page .c2b-card-body { padding: 16px 18px 18px; } .c2b-page .c2b-fields, .c2b-page .c2b-details { grid-template-columns: minmax(0, 1fr); } }
 </style>
 @endsection
 
 @section('content')
 <section class="content c2b-page">
+    <a class="c2b-back" href="{{ route('business.getBusinessSettings') }}"><i class="fas fa-arrow-left" aria-hidden="true"></i> @lang('messages.back')</a>
     <header class="c2b-hero">
         <div class="c2b-hero-copy">
             <span class="c2b-eyebrow"><i class="fas fa-wallet" aria-hidden="true"></i> @lang('payment.c2b_parent_overview')</span>
-            <h1>@lang('payment.c2b_parent_title')</h1>
-            <p>@lang('payment.c2b_parent_help')</p>
-            <a class="c2b-back" href="{{ route('business.getBusinessSettings') }}"><i class="fas fa-arrow-left" aria-hidden="true"></i> @lang('messages.back')</a>
+            <div class="c2b-title-row">
+                <h1>@lang('payment.c2b_parent_title')</h1>
+                <details class="c2b-help">
+                    <summary aria-label="{{ __('payment.c2b_parent_safety_title') }}" title="{{ __('payment.c2b_parent_safety_title') }}"><i class="fas fa-info-circle" aria-hidden="true"></i></summary>
+                    <p>@lang('payment.c2b_parent_help')</p>
+                </details>
+            </div>
+            <p>@lang('payment.c2b_parent_intro')</p>
+            <a class="c2b-button c2b-button-primary c2b-hero-action" href="#c2b-add-parent"><i class="fas fa-plus" aria-hidden="true"></i> @lang('payment.c2b_parent_add')</a>
         </div>
         <div class="c2b-stats">
-            <div class="c2b-stat"><strong>{{ $parents->count() }}</strong><span>@lang('payment.c2b_parent_accounts')</span></div>
-            <div class="c2b-stat"><strong>{{ $confirmations->count() }}</strong><span>@lang('payment.c2b_parent_held_short')</span></div>
-            <div class="c2b-stat"><strong>{{ $locations->where('is_active', true)->count() }}</strong><span>@lang('payment.c2b_parent_branches')</span></div>
+            <div class="c2b-stat"><span class="c2b-stat-icon"><i class="fas fa-building" aria-hidden="true"></i></span><strong>{{ $parents->count() }}</strong><span class="c2b-stat-label">@lang('payment.c2b_parent_accounts')</span></div>
+            <div class="c2b-stat"><span class="c2b-stat-icon"><i class="fas fa-inbox" aria-hidden="true"></i></span><strong>{{ $confirmations->count() }}</strong><span class="c2b-stat-label">@lang('payment.c2b_parent_held_short')</span></div>
+            <div class="c2b-stat"><span class="c2b-stat-icon"><i class="fas fa-map-marker-alt" aria-hidden="true"></i></span><strong>{{ $locations->where('is_active', true)->count() }}</strong><span class="c2b-stat-label">@lang('payment.c2b_parent_branches')</span></div>
         </div>
     </header>
 
@@ -108,7 +147,7 @@
 
     <div class="c2b-layout">
         <div class="c2b-main">
-            <section class="c2b-card" aria-labelledby="c2b-accounts-title">
+            <section class="c2b-card c2b-card-accounts" aria-labelledby="c2b-accounts-title">
                 <div class="c2b-card-header">
                     <div class="c2b-heading">
                         <span class="c2b-icon"><i class="fas fa-building" aria-hidden="true"></i></span>
@@ -159,7 +198,7 @@
                             </div>
                             <div class="c2b-account-section">
                                 <h4 class="c2b-section-title">@lang('payment.c2b_parent_registration')</h4>
-                                <p class="c2b-section-help">@lang('payment.c2b_parent_registration_help')</p>
+                                <div class="c2b-registration-note"><i class="fas fa-exclamation-triangle" aria-hidden="true"></i><p>@lang('payment.c2b_parent_registration_help')</p></div>
                                 <form method="post" action="{{ route('business.pos-c2b-parents.register', $parent->id) }}"
                                       data-confirm="{{ __('payment.c2b_parent_register_confirm') }}"
                                       onsubmit="if (!window.confirmParentC2bAction) { if (!confirm(this.dataset.confirm)) { event.stopPropagation(); return false; } return true; } return window.confirmParentC2bAction(event, this)">
@@ -221,13 +260,13 @@
                             <span class="c2b-empty-icon"><i class="fas fa-building" aria-hidden="true"></i></span>
                             <h3>@lang('payment.c2b_parent_empty')</h3>
                             <p>@lang('payment.c2b_parent_empty_help')</p>
-                            <a class="c2b-button" style="margin-top: 14px" href="#c2b-add-parent">@lang('payment.c2b_parent_add')</a>
+                            <a class="c2b-button c2b-empty-action" href="#c2b-add-parent">@lang('payment.c2b_parent_add')</a>
                         </div>
                     @endforelse
                 </div>
             </section>
 
-            <section class="c2b-card" aria-labelledby="c2b-held-title">
+            <section class="c2b-card c2b-card-held" aria-labelledby="c2b-held-title">
                 <div class="c2b-card-header">
                     <div class="c2b-heading">
                         <span class="c2b-icon c2b-icon-warning"><i class="fas fa-inbox" aria-hidden="true"></i></span>
@@ -270,7 +309,7 @@
         </div>
 
         <aside class="c2b-side">
-            <section class="c2b-card" id="c2b-add-parent" aria-labelledby="c2b-add-title">
+            <section class="c2b-card c2b-card-add" id="c2b-add-parent" aria-labelledby="c2b-add-title">
                 <div class="c2b-card-header">
                     <div class="c2b-heading">
                         <span class="c2b-icon"><i class="fas fa-plus" aria-hidden="true"></i></span>

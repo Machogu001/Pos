@@ -622,7 +622,11 @@ class PosMpesaSettingsTest extends TestCase
         $this->actingAs($user)->withSession(['user.business_id' => $business->id])
             ->get('/test-empty-parent-settings')->assertOk()
             ->assertSee(__('payment.c2b_parent_empty'))
-            ->assertSee(__('payment.c2b_parent_none_held'));
+            ->assertSee(__('payment.c2b_parent_none_held'))
+            ->assertSee(__('payment.c2b_parent_safety_title'))
+            ->assertSee(__('payment.c2b_parent_help'))
+            ->assertSee('<details class="c2b-help">', false)
+            ->assertSee('href="#c2b-add-parent"', false);
     }
 
     public function test_parent_registration_uses_each_parents_own_encrypted_credentials(): void
