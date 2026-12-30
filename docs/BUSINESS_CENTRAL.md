@@ -342,6 +342,14 @@ Items that no longer have an open quantity in BC are reset to zero in the mapped
 
 Only finalized `sell` transactions are synchronized. Subscription invoices are excluded.
 
+When **Capture customer KRA PIN per invoice** is enabled, POS and Add Sale accept
+an optional 11-character PIN for the current sale. POS stores it on that sale
+record; BreMacPOS extension **1.19.12.0+** writes it directly to the sales
+document's **VAT Registration No.** and does not validate the field that can
+update the customer card. The posted invoice retains the entered value; it is
+not intended to become the customer's saved PIN. Publish the required extension
+before enabling this setting.
+
 ### Add Sale invoices versus POS counter sales
 
 With BC enabled, **Add Sale** posts an invoice on credit; Post and Post & Print do not collect a payment or mark it paid. Only **POS** records over-the-counter payments in the current register. Add Sale payment fields are unavailable, and local invoice/customer-payment entry cannot settle these invoices. With BC disabled, normal POS payment behavior is unchanged.

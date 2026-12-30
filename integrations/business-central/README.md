@@ -77,6 +77,12 @@ unscoped gift markers still block all priced checkout. Update POS first, keep
 pricing checkout off during the upgrade, publish the extension, then
 synchronize prices again.
 
+Version **1.19.12.0** assigns an entered KRA PIN directly to the new sales
+document instead of validating the field. This avoids the Sales Header field
+validation path that can copy the invoice value back to the BC customer card.
+The PIN remains on the POS sale and its BC sales invoice only. Publish this
+extension version before using per-invoice KRA PIN capture.
+
 The `2026_12_16_000001_create_bc_price_snapshots.php` migration and
 snapshot service provide storage for validated legacy or extended prices, customer
 contexts, default item prices and their VAT settings, item unit conversions, VAT/currency configuration

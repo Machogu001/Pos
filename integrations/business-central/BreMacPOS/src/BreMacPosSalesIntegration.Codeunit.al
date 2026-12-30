@@ -922,7 +922,7 @@ codeunit 50603 "BreMac POS Sales Integration"
         SalesHeader.Validate("Document Date", PostingDate);
         SalesHeader.Validate("External Document No.", ExternalDocumentNumber);
         if CustomerKraPin <> '' then
-            SalesHeader.Validate("VAT Registration No.", CopyStr(CustomerKraPin, 1, MaxStrLen(SalesHeader."VAT Registration No.")));
+            SalesHeader."VAT Registration No." := CopyStr(CustomerKraPin, 1, MaxStrLen(SalesHeader."VAT Registration No."));
         SalesHeader.Validate("Salesperson Code", SalespersonCode);
         SalesHeader.Validate("Location Code", LocationCode);
         SalesHeader."Location Code" := LocationCode;

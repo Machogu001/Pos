@@ -1059,7 +1059,7 @@
                                         <div class="bc-toggle-card mt-3">
                                             <div class="bc-toggle-copy">
                                                 <label class="fw-bold mb-1" for="businessCentralCustomerKraPinEnabled">Capture customer KRA PIN per invoice</label>
-                                                <small class="text-muted d-block">Shows the KRA PIN field during POS and Add Sale checkout and sends it to BC VAT Registration No. Entries must use exactly 11 characters: one letter, nine digits, then one letter. Requires BreMacPOS 1.19.9.0 or later.</small>
+                                                <small class="text-muted d-block">Shows the KRA PIN field during POS and Add Sale checkout and sends it to the BC sales invoice VAT Registration No. without changing the customer card. Entries must use exactly 11 characters: one letter, nine digits, then one letter. Requires BreMacPOS 1.19.12.0 or later.</small>
                                             </div>
                                             <div class="bc-toggle-control">
                                                 <input class="bc-toggle-input" type="checkbox"
