@@ -114,16 +114,14 @@ Documentation:
 - [Business Central user and administrator guide](docs/BUSINESS_CENTRAL.md)
 - [Business Central AL extension and deployment guide](integrations/business-central/README.md)
 
-## MPESA Integrations
+## M-Pesa payments
 
-This project adds support for using separate MPESA credentials for subscription payments versus regular POS/sell payments.
+- Subscription and registration payments can use credentials configured in the admin dashboard; otherwise they use the default credentials.
+- POS sales can use separate business-level credentials from **Business Settings → POS M-Pesa Settings**. When those settings are disabled, the default credentials apply. Till and child PayBill setups may also require branch-specific numbers.
+- Direct customer payments can be matched to POS sales. Optional parent Till callbacks use separate credentials and require Safaricom verification before branch mappings are trusted.
+- **Sale → M-Pesa transactions** provides permission- and branch-limited history, filters, Excel/PDF exports and controlled failed-payment cleanup.
 
-- Subscriptions can use dedicated MPESA credentials stored in admin settings
-- Regular POS/sell payments continue to use the default `.env` credentials
-- Admin can configure subscription MPESA credentials from the dashboard
-
-For full details and implementation notes, see:
-- DUAL_MPESA_CREDENTIALS.md
+See the [M-Pesa checkout and direct payments guide](docs/BUSINESS_CENTRAL.md#confirmed-pos-m-pesa-payments), [parent Till guidance](docs/BUSINESS_CENTRAL.md#optional-parent-till-callbacks), and [credential history and configuration](DUAL_MPESA_CREDENTIALS.md).
 
 ## PWA (Progressive Web App)
 
@@ -158,6 +156,14 @@ The system supports mapping individual payments (including Sell and Purchase pay
 
 Any future schema or accounting-related changes should be accompanied by a brief note in this section or in a dedicated Markdown file.
 
+## Stocktakes
+
+Stocktake entry supports browser autosave and recovery. Completion compares each
+count with the current stock for its variation, location and applicable lot/expiry,
+then records the signed adjustment and stock history. Completion is transactional:
+an error that stops processing rolls back the operation rather than leaving a
+partially completed stocktake. Check the reported error before retrying.
+
 ## Auto-Close Cash Register
 
 Registers can be automatically closed at the configured time:
@@ -180,6 +186,13 @@ Every installation can poll a central update server for new releases:
 Run a manual check: `php artisan pos:fetchRemoteVersion`
 
 ## Changelog (Highlights)
+
+### December 2026
+- Added parent Till callback management with verified branch mappings, held-payment review and duplicate-receipt protection. The Direct payments page now has a sticky summary header and connection guidance tooltip.
+- Added M-Pesa transaction permissions, filters, Excel/PDF exports with applied filters, and optional failed-payment cleanup with receipt and linked-record safeguards.
+- Strengthened POS checkout so STK payments require confirmed receipt metadata, concurrent requests remain separate, and used receipts cannot fund another sale. Direct receipt visibility is restricted by business, branch and user role.
+- Restricted cashier changes to BC-synchronized sales and retained the administrator reconciliation workflow for uncertain or previously posted sales.
+- Improved stocktake quantity and adjustment consistency and reduced contention between BC inventory sync and checkout.
 
 ### July 2026
 - Stabilized Accounting account detail pages so Journal Entries reflect live ledger data from `account_transactions`, including deployment-safe handling for schemas without `deleted_at`.

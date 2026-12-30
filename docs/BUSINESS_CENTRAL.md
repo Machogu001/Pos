@@ -122,6 +122,11 @@ Suspended POS sales remain in POS and are not posted or retried in BC until comp
 
 Unfinished POS items are saved in the current tab's browser session and restored after a refresh, including the original sale reference. This is not a saved draft: closing the tab, clearing browser data, or switching devices can lose it. In-app navigation shows a recovery-aware confirmation; refresh and tab closure retain the browser's own warning, whose wording is controlled by the browser. Check restored quantities and prices; payment details and attachments are not saved and must be entered again. Check M-Pesa receipts before prompting again. If a submission was interrupted, the cashier must check the sales list and confirm the outcome before resuming or clearing the browser copy. If the saved sale, customer, or branch can no longer be verified, checkout is blocked until the browser copy is reviewed or discarded.
 
+After successful checkout, the restored-sale notice is cleared. A cashier cannot
+edit or delete a sale synchronized to BC, even with ordinary sale change
+permissions; ask an administrator to reconcile it. Administrator actions remain
+subject to the existing permissions and safeguards.
+
 Supervisor approval is disabled by default. Enable it under **Business Settings > Supervisor settings** to require approval for POS quantity reductions, line removal, cancellation, and deleting a suspended sale. Quantity reductions include changes through the line subtotal or unit selector, and the approval prompt shows the old and new quantities in base units. Designate supervisors on the user edit page or grant the **Approve POS line removal and cancellation** role permission; turning off the user switch does not remove a role permission. Supervisors need an active login and access to the sale location. An administrator with user password reset permission can set a separate six-digit supervisor PIN on the user edit page. At approval, enter either the supervisor's login password or PIN without a username; duplicate matching credentials must be changed before they can be used. Approval attempts are rate-limited. Saved line quantity reductions and removals, and suspended-sale deletions, are verified server-side; unsaved line changes and cancellation of an unsaved sale exist only in the browser and cannot be enforced against a deliberately modified browser. Fingerprint approval is not available until a compatible scanner and integration are identified.
 
 If a suspended sale was already posted to BC before this change, POS blocks editing and deletion and asks an administrator to reconcile it; this update does not reverse posted BC invoices.
@@ -490,6 +495,14 @@ an STK prompt alone never posts a payment. Subscription payments, unconfirmed
 payments and Add Sale's BC-managed credit invoices are excluded. Disabled BC
 keeps the existing POS payment flow.
 
+At POS checkout, finalizing an M-Pesa line without a selected direct receipt or
+confirmed STK payment can initiate its STK prompt. Wait for the result rather
+than sending repeated prompts. A successful status query without callback receipt
+metadata remains pending and cannot confirm the sale payment. If the outcome is
+unclear, check the payment and sale records before retrying or collecting again.
+Separate checkout requests remain separate even for the same phone number;
+a confirmed receipt already used by another sale cannot be reused.
+
 The Safaricom receipt becomes the BC payment document number, and the posted
 invoice number becomes its external document number. Retrying verifies the
 existing receipt's customer, invoice and amount rather than posting it again.
@@ -555,6 +568,11 @@ a code. Use
 the authorized sale branch and unclaimed shared PayBill receipts are available.
 Selecting one fixes the payment line to its confirmed amount. For a smaller
 receipt, use **Multipay / split payment** for the remaining balance.
+Users without the business's Admin role can find only today's eligible direct
+receipts; users with that role can also find older eligible receipts. Search
+returns at most the 25 most recent matches. Confirm the full amount and transaction
+code with the customer before selecting a receipt; finalization verifies the
+payment amount and business/branch.
 An overpayment produces cash change when change posting is enabled (or BC
 automatic payment posting is disabled). With automatic posting enabled and the
 M-Pesa change switch off, excess is retained in BC instead. Finalization requires
@@ -571,6 +589,9 @@ consumer key and secret; the credentials are encrypted and never used for STK.
 Register a parent only after confirming the change with Safaricom and the owner
 of any existing callbacks. Registration is an explicit action and can replace
 another system's URLs. PayBill registration and routing remain unchanged.
+The page's sticky summary shows parent accounts, held payments and accessible
+branches while scrolling. Open **Before you connect** beside the title for the
+Safaricom verification guidance; **Add parent** goes to the entry form.
 
 An administrator with access to every mapped branch can delete a parent only
 when it has no recorded confirmations. Deletion also removes its branch mappings

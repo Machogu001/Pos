@@ -1,18 +1,26 @@
 # Dual M-Pesa Credentials Feature
 
 ## Overview
-This feature allows the system to use different M-Pesa credentials for subscription payments versus regular POS/sell payments.
+The system can use different M-Pesa credentials for subscription/registration
+payments and POS sales. Current POS and direct-payment setup is documented in
+the [M-Pesa guide](docs/BUSINESS_CENTRAL.md#confirmed-pos-m-pesa-payments).
 
 ### Use Case
-- **Subscription Payments**: Use admin-configured credentials (stored in database)
-- **POS/Sell Payments**: Use default credentials (stored in `.env` file)
+- **Subscription and registration payments**: Use configured admin credentials,
+  falling back to the default configuration when they are unavailable.
+- **POS/sell payments**: Use enabled business-level POS credentials; otherwise
+  use the default configuration. Till and child PayBill setups may require a
+  store number or child PayBill for the sale's permitted location.
+- **Parent Till C2B callbacks**: Use separate parent credentials, not STK
+  credentials. Confirm forwarding and recipient values with Safaricom before
+  setting up branch mappings.
 
 ## Implementation Details
 
 ### Database Changes
 **Migration**: `2026_01_09_000000_add_subscription_mpesa_credentials_to_admin_settings.php`
 
-Added the following columns to `admin_settings` table:
+The original migration added the following columns to `admin_settings`:
 - `subscription_mpesa_consumer_key` (nullable)
 - `subscription_mpesa_consumer_secret` (nullable)
 - `subscription_mpesa_shortcode` (nullable)
@@ -21,59 +29,16 @@ Added the following columns to `admin_settings` table:
 
 ### Code Changes
 
-#### 1. AdminSetting Model (`app/AdminSetting.php`)
-Added the 5 new fields to the `$fillable` array to allow mass assignment.
+`MpesaController::applySubscriptionCredentials()` loads the admin settings
+and applies complete credentials, falling back to defaults if unavailable.
+Subscription payment initiation calls this helper. The admin dashboard submits
+the credential form to `admin.settings.update-subscription-mpesa`; its controller
+requires all five credential fields when any are provided.
 
-#### 2. MpesaController (`app/Http/Controllers/MpesaController.php`)
-Added `setCustomCredentials()` method that allows runtime switching of M-Pesa credentials:
-
-```php
-public function setCustomCredentials($consumerKey, $consumerSecret, $shortCode, $passkey, $callbackUrl)
-{
-    $this->consumerKey = $consumerKey;
-    $this->consumerSecret = $consumerSecret;
-    $this->shortCode = $shortCode;
-    $this->passkey = $passkey;
-    $this->callbackUrl = $callbackUrl;
-}
-```
-
-#### 3. SubscriptionController (`app/Http/Controllers/SubscriptionController.php`)
-Updated all subscription payment initiation points (3 locations: lines ~313, ~577, ~814) to check for and use subscription-specific credentials:
-
-```php
-$mpesaController = new MpesaController();
-
-// Use subscription-specific credentials if available
-$settings = AdminSetting::first();
-if ($settings && $settings->subscription_mpesa_consumer_key) {
-    $mpesaController->setCustomCredentials(
-        $settings->subscription_mpesa_consumer_key,
-        $settings->subscription_mpesa_consumer_secret,
-        $settings->subscription_mpesa_shortcode,
-        $settings->subscription_mpesa_passkey,
-        $settings->subscription_mpesa_callback
-    );
-}
-
-$response = $mpesaController->initiatePaymentDirect(...);
-```
-
-#### 4. Admin Dashboard UI (`resources/views/admin/dashboard.blade.php`)
-Added a new card section after the "Subscription Enforcement Toggle" with:
-- 5 input fields for M-Pesa credentials
-- Password visibility toggle button
-- AJAX form submission with SweetAlert feedback
-- Validation requiring all 5 fields if any are filled
-
-#### 5. AdminController (`app/Http/Controllers/AdminController.php`)
-Added `updateSubscriptionMpesaCredentials()` method that:
-- Validates the input fields
-- Enforces "all or nothing" rule (all 5 fields must be filled if configuring)
-- Returns JSON response for AJAX handling
-
-#### 6. Routes (`routes/web.php`)
-Added route: `admin.settings.update-subscription-mpesa`
+The dashboard also displays shortcode type and Till store number fields, but
+the current subscription-credentials update action validates and saves only the
+five fields listed above. Do not assume changes to those two fields have been
+saved; verify the Till configuration in a test environment before relying on it.
 
 ## Configuration
 
@@ -91,25 +56,25 @@ Added route: `admin.settings.update-subscription-mpesa`
 ### Behavior
 - **If credentials are configured**: All subscription payments will use the admin-configured credentials
 - **If credentials are NOT configured**: All subscription payments will fall back to the `.env` credentials (backward compatible)
-- **POS/Sell payments**: Always use `.env` credentials regardless of subscription settings
+- **POS/Sell payments**: Use enabled business POS credentials when configured;
+otherwise use the default `.env` credentials. Subscription settings do not
+replace the POS credentials.
 
 ## Testing
 
 ### Test Subscription Payment
-1. Configure subscription M-Pesa credentials in admin dashboard
-2. Register a new user or renew an existing subscription
-3. Initiate M-Pesa payment
-4. Verify the payment uses the configured shortcode (check M-Pesa logs or callback)
+1. In a Safaricom-approved test environment, configure subscription credentials.
+2. Test registration or subscription payment and verify the configured shortcode.
 
 ### Test POS Payment
-1. Make a sale through POS
-2. Pay with M-Pesa
-3. Verify the payment uses the `.env` shortcode (should be different from subscription shortcode)
+1. In a test environment, make a POS sale and verify the configured POS shortcode.
+2. If business POS settings are disabled, verify the default configuration is used.
 
 ### Test Fallback
-1. Clear all subscription M-Pesa credentials in admin dashboard
-2. Initiate a subscription payment
-3. Verify the payment uses the `.env` credentials
+In a test environment, clear the test subscription credentials and verify that
+a subscription payment uses the default credentials.
+
+Do not clear production credentials or initiate real payments merely to test.
 
 ## Security Notes
 - Credentials are stored in the database (ensure proper backup procedures)
@@ -119,8 +84,8 @@ Added route: `admin.settings.update-subscription-mpesa`
 
 ## Backward Compatibility
 - Existing installations without subscription credentials configured will continue to work
-- All payments will use `.env` credentials until admin configures subscription-specific ones
-- No migration is required for existing data
+- Subscription and registration payments use default credentials until subscription credentials are configured. POS sales can independently use enabled business POS credentials.
+- Apply the relevant application migrations before configuring the newer settings; existing payment data does not require entering new credentials.
 
 ## Migration Command
 ```bash
